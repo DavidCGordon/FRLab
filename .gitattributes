@@ -1,0 +1,4 @@
+# git fills in .git_archival.txt when it makes an archive (GitHub's "Download
+# ZIP" and release source archives), so setuptools-scm can read the version
+# from a copy without git history.
+.git_archival.txt  export-subst

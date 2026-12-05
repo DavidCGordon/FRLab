@@ -1,0 +1,486 @@
+"""CD's jobs on each push, and branch-policy's verdict on a PR.
+
+Each function follows "CD: what happens on a push" or "What branch-policy
+checks" in ``docs/Branch and Release Policy.md``. They work on a local clone
+whose ``origin/*`` refs mirror the repository, and publish with ordinary
+pushes: never forced. CD pushes only tags and ``repair/`` branches, and deletes
+only side branches: it never pushes to, creates or deletes a mainline.
+
+For a push that merged a PR, CD's jobs run in order, each only if the one
+before it succeeded: ``cd_repair``, ``cd_tag``, ``cd_sync``, ``cd_cleanup``.
+Each job works out what to do from the repository alone, so running one again
+changes nothing, and each waits while a repair is pending. A release tag that
+``cd_tag`` pushes starts ``publish.yml``, which builds the package from the tag
+and runs ``cd_publish``.
+"""
+import re
+from dataclasses import dataclass
+
+from release_tools import changelog
+from release_tools.gitcmd import Git
+from release_tools.github import GitHubError, Hub, PullRequest
+from release_tools.policy import (
+    can_judge,
+    changelog_problems,
+    conflict_markers,
+    foreign_commits,
+    is_mainline,
+    merge_method,
+    release_problems,
+    repair_branch,
+    repair_number,
+    source_problems,
+    staged_problems,
+    sync_route,
+)
+from release_tools.versions import (
+    Version,
+    hotfix_branch_version,
+    latest_release,
+    next_candidate_tag,
+    staged_branch_version,
+)
+
+_CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #(\d+)\b", re.IGNORECASE)
+_POLICY = "docs/Branch and Release Policy.md"
+
+
+class FlowError(RuntimeError):
+    """CD cannot go ahead. The message says why, and what to do."""
+
+
+@dataclass
+class Repo:
+    """The repository CD and CI work on.
+
+    :param git: a local clone; ``origin/*`` refs mirror the repository
+    :param hub: the GitHub API
+    :param remote: the URL (or, in tests, path) to fetch from and push to
+    :param bot: the App's commit name
+    """
+
+    git: Git
+    hub: Hub
+    remote: str
+    bot: str
+
+    def refresh(self):
+        """Mirror the repository's branches and tags."""
+        self.git.run("fetch", "--quiet", "--prune", "--force", self.remote,
+                     "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*")
+
+    def fetch_pull(self, number: int) -> str:
+        """Fetch a PR's head commit, which outlives its branch, and return it."""
+        self.git.run("fetch", "--quiet", self.remote, f"refs/pull/{number}/head")
+        return self.git.sha("FETCH_HEAD")
+
+    def tip(self, branch: str) -> str | None:
+        """A branch's commit, or None if it does not exist."""
+        ref = f"refs/remotes/origin/{branch}"
+        return self.git.sha(ref) if self.git.exists(ref) else None
+
+    def branches(self) -> list[str]:
+        """The repository's branch names."""
+        return self.git.out("for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin").splitlines()
+
+    def push(self, *refspecs: str):
+        """Publish ref updates atomically, never forcing, then refresh."""
+        result = self.git.run("push", "--atomic", "--porcelain", self.remote, *refspecs, check=False)
+        if result.returncode != 0:
+            raise FlowError("A branch moved while CD ran, so nothing was changed; run the job again.\n"
+                            + result.stdout + result.stderr)
+        self.refresh()
+
+    def open_pulls(self) -> list[PullRequest]:
+        """The open PRs from this repository's own branches."""
+        return [pull for pull in self.hub.open_pulls() if not pull.from_fork]
+
+    def latest(self) -> Version | None:
+        """The latest release, from the tags; None before the first."""
+        return latest_release(self.git.tags())
+
+
+def staged_branches(repo: Repo) -> list[str]:
+    """The staged releases: test branches whose version is higher than the latest release, and untagged."""
+    latest, tags = repo.latest(), repo.git.tags()
+    return [branch for branch in repo.branches()
+            if (version := staged_branch_version(branch)) is not None
+            and (latest is None or version > latest) and version.tag not in tags]
+
+
+# ── Which PR a push merged ───────────────────────────────────────────────────
+
+def merged_pull(repo: Repo, branch: str, sha: str) -> PullRequest | None:
+    """The PR whose merge made the pushed commit ``sha`` on ``branch``, if any.
+
+    When a merge also completes another PR, as merging a ``sync/`` branch
+    completes the PR it resolved, GitHub marks both merged at that commit; the
+    one merged with its button is the one whose head is not a mainline.
+    """
+    pulls = [pull for pull in repo.hub.commit_pulls(sha)
+             if pull.state == "merged" and pull.merge_sha == sha and pull.base == branch]
+    pulls.sort(key=lambda pull: is_mainline(pull.head))
+    return pulls[0] if pulls else None
+
+
+def _needs_repair(repo: Repo, pull: PullRequest) -> bool:
+    """Whether a merged PR needed a merge commit but was squashed."""
+    return merge_method(pull.head) == "merge" and len(repo.git.parents(pull.merge_sha)) == 1
+
+
+def _acting(repo: Repo, pull: PullRequest) -> PullRequest:
+    """The PR a merge acts for: a repair acts for the PR it repairs."""
+    number = repair_number(pull.head)
+    return repo.hub.pull(number) if number is not None else pull
+
+
+def _settled(repo: Repo, branch: str, sha: str) -> tuple[PullRequest | None, PullRequest | None]:
+    """The PR a push merged and the one it acts for, or Nones if there is none
+    or it waits for a repair."""
+    repo.refresh()
+    pull = merged_pull(repo, branch, sha)
+    if pull is None or _needs_repair(repo, pull):
+        return None, None
+    return pull, _acting(repo, pull)
+
+
+# ── CD: repair ───────────────────────────────────────────────────────────────
+
+def cd_repair(repo: Repo, branch: str, sha: str) -> list[str]:
+    """Repair a PR that needed a merge commit but was squashed.
+
+    The repair is a PR, ``History repair for #N`` from ``repair/N``, with one
+    commit: the squash's files exactly, with the squashed PR's head as its
+    second parent. It changes no files, and records the history the squash
+    left out. CD turns on auto-merge for it; the later jobs wait until it has
+    merged.
+
+    :param repo: the repository
+    :type repo: Repo
+    :param branch: the branch pushed to
+    :type branch: str
+    :param sha: the pushed commit
+    :type sha: str
+    :return: summary lines
+    :rtype: list[str]
+    """
+    repo.refresh()
+    pull = merged_pull(repo, branch, sha)
+    if pull is None or not _needs_repair(repo, pull):
+        return []
+    git, repair = repo.git, repair_branch(pull.number)
+    if repo.tip(repair) is not None:
+        return [f"#{pull.number} is being repaired on {repair}."]
+    if not git.exists(pull.head_sha):
+        repo.fetch_pull(pull.number)
+    commit = git.commit(git.tree(sha), [sha, pull.head_sha],
+                        f"History repair for #{pull.number}\n\n#{pull.number} needed a merge commit but was "
+                        f"squashed. This commit changes no files: it records that {branch} contains "
+                        f"{pull.head_sha}, as the merge commit would have.\n")
+    repo.push(f"{commit}:refs/heads/{repair}")
+    number = repo.hub.create_pull(repair, branch, f"History repair for #{pull.number}",
+                                  f"#{pull.number} needed a merge commit but was squashed, so `{branch}` has its "
+                                  "changes but not its history, and the next merge between these branches would "
+                                  "treat them as new. This PR records the history and changes no files. It merges "
+                                  f"itself once its checks pass; then CD tags, syncs and cleans up for #{pull.number}."
+                                  f" See \"Which merge button to use\" in `{_POLICY}`.")
+    repo.hub.enable_auto_merge(number)
+    return [f"#{pull.number} was squashed but needed a merge commit: opened #{number} to repair it."]
+
+
+# ── CD: tag, then publish ────────────────────────────────────────────────────
+
+def cd_tag(repo: Repo, branch: str, sha: str) -> tuple[list[str], str | None]:
+    """Tag a candidate or a release.
+
+    - A PR merged into a staged test branch: the next candidate of its version.
+      A test branch's creation merges no PR, so it is not tagged.
+    - A test branch or a hotfix merged into ``main``, or the repair of one:
+      the release, ``vM.m.p``, on the pushed commit. Pushing a release tag
+      starts ``publish.yml``.
+
+    Nothing else is tagged: CD does not run on hotfix branches, whose
+    candidates, if wanted, a maintainer tags by hand.
+
+    :param repo: the repository
+    :type repo: Repo
+    :param branch: the branch pushed to
+    :type branch: str
+    :param sha: the pushed commit
+    :type sha: str
+    :return: summary lines, and the new tag, or None if nothing was tagged
+    :rtype: tuple[list[str], str | None]
+    """
+    repo.refresh()
+    tags = repo.git.tags()
+    pull, acting = _settled(repo, branch, sha)
+    if pull is None:
+        return ["No PR to tag for."], None
+    if branch in staged_branches(repo):
+        return _tag(repo, next_candidate_tag(staged_branch_version(branch), tags), sha)
+    if branch == "main":
+        version = staged_branch_version(acting.head) or hotfix_branch_version(acting.head)
+        if version is not None and version.tag not in tags:
+            return _tag(repo, version.tag, sha)
+    return [f"Nothing to tag for #{pull.number}."], None
+
+
+def _tag(repo: Repo, tag: str, sha: str) -> tuple[list[str], str]:
+    existing = [name for name in repo.git.out("tag", "--points-at", sha).splitlines() if name.startswith("v")]
+    if existing:
+        return [f"{sha[:12]} is already {existing[0]}."], None
+    repo.push(f"{sha}:refs/tags/{tag}")
+    return [f"Tagged {sha[:12]} as {tag}."], tag
+
+
+def cd_publish(repo: Repo, tag: str, files: list[str]) -> list[str]:
+    """Publish a release's GitHub Release, and close the issues it fixes.
+
+    ``publish.yml`` runs this when a release tag is pushed, after building the
+    package from the tag, and uploads the build to PyPI itself. The GitHub
+    Release has the release's notes as its text and the built files attached;
+    a release from a test branch also closes the issues named by ``Fixes #N``
+    in the commits it brought (a hotfix PR's own close through GitHub). A
+    candidate tag is never published.
+
+    :param repo: the repository
+    :type repo: Repo
+    :param tag: the tag ``cd_tag`` made
+    :type tag: str
+    :param files: the built sdist and wheel, to attach
+    :type files: list[str]
+    :return: summary lines
+    :rtype: list[str]
+    """
+    repo.refresh()
+    if "-rc" in tag:
+        return [f"{tag} is a candidate: candidates are never published."]
+    git, version = repo.git, tag[1:]
+    sha = git.sha(tag)
+    notes = git.read(sha, changelog.path(version)) or f"FRLab {version}\n"
+    lines = [f"Published {tag}."]
+    pull = merged_pull(repo, "main", sha)
+    acting = _acting(repo, pull) if pull is not None else None
+    if acting is not None and staged_branch_version(acting.head) is not None:
+        messages = git.run("log", "--format=%B", sha, f"^{sha}^1").stdout
+        for number in sorted({int(found) for found in _CLOSES.findall(messages)}):
+            if repo.hub.close_issue(number, f"Released in {tag}."):
+                lines.append(f"Closed #{number}.")
+    repo.hub.create_release(tag, f"FRLab {version}", notes.strip() + "\n", files)
+    return lines
+
+
+# ── CD: sync ─────────────────────────────────────────────────────────────────
+
+def cd_sync(repo: Repo, branch: str, sha: str) -> list[str]:
+    """Open the PR from ``main`` that brings a release or a hotfix back.
+
+    - A release reached ``main``: into ``dev``.
+    - A hotfix reached ``main``: into the staged release, or ``dev`` if none.
+    - A PR from ``main``, or a ``sync/main-to-…`` PR, merged into a branch
+      that still lacks ``main``'s tip (``main`` moved meanwhile): the next PR
+      into that branch.
+
+    :param repo: the repository
+    :type repo: Repo
+    :param branch: the branch pushed to
+    :type branch: str
+    :param sha: the pushed commit
+    :type sha: str
+    :return: summary lines
+    :rtype: list[str]
+    """
+    pull, acting = _settled(repo, branch, sha)
+    if pull is None:
+        return []
+    if branch == "main":
+        if staged_branch_version(acting.head) is not None:
+            return _sync_from_main(repo, "dev")
+        if hotfix_branch_version(acting.head) is not None:
+            staged = staged_branches(repo)
+            return _sync_from_main(repo, staged[0] if len(staged) == 1 else "dev")
+        return []
+    route = sync_route(acting.head)
+    if acting.head == "main" or (route is not None and route[0] == "main"):
+        return _sync_from_main(repo, branch)
+    return []
+
+
+def on_test_branch_deleted(repo: Repo, branch: str) -> list[str]:
+    """After a test branch is deleted: if no release is staged, bring ``dev`` any hotfix it lacks.
+
+    A hotfix shipped while a release was staged went only into that release;
+    if it was abandoned, ``dev`` takes the hotfix from ``main`` instead.
+    """
+    repo.refresh()
+    if staged_branches(repo):
+        return []
+    return _sync_from_main(repo, "dev")
+
+
+def _sync_from_main(repo: Repo, destination: str) -> list[str]:
+    """Open a PR from ``main`` itself into ``destination``, with auto-merge, unless it is not needed."""
+    if repo.git.is_ancestor(repo.tip("main"), repo.tip(destination)):
+        return [f"{destination} already contains main."]
+    for pull in repo.open_pulls():
+        if pull.head == "main" and pull.base == destination:
+            return [f"The PR from main into {destination}, #{pull.number}, is open; it follows main."]
+    try:
+        number = repo.hub.create_pull("main", destination, f"Sync: main -> {destination}",
+                                      f"Brings what `main` has shipped into `{destination}`. Without a conflict, "
+                                      "it merges itself, with a merge commit, once its checks pass. With a "
+                                      f"conflict, resolve it on a `sync/` branch made from `{destination}`; this "
+                                      f"PR then closes by itself. See \"PRs from main\" in `{_POLICY}`.")
+    except GitHubError as error:
+        raise FlowError(f"Could not open the PR from main into {destination}: {error}") from error
+    repo.hub.enable_auto_merge(number)
+    return [f"Opened #{number}, from main into {destination}."]
+
+
+# ── CD: clean up ─────────────────────────────────────────────────────────────
+
+def cd_cleanup(repo: Repo, branch: str, sha: str) -> list[str]:
+    """Delete a merged PR's side branch; after a release, close the PRs into its test branch.
+
+    A repair's merge also cleans up for the PR it repaired. A branch that moved
+    on after its merge is left alone, and a mainline is never deleted: a
+    released test branch stays as it was released.
+
+    :param repo: the repository
+    :type repo: Repo
+    :param branch: the branch pushed to
+    :type branch: str
+    :param sha: the pushed commit
+    :type sha: str
+    :return: summary lines
+    :rtype: list[str]
+    """
+    pull, acting = _settled(repo, branch, sha)
+    if pull is None:
+        return []
+    lines = []
+    for merged in {pull.number: pull, acting.number: acting}.values():
+        if staged_branch_version(merged.head) is not None and branch == "main":
+            for other in repo.open_pulls():
+                if other.base == merged.head:
+                    repo.hub.comment(other.number, f"Closed: {merged.head} shipped in #{merged.number}, and takes "
+                                                   "no more changes. Open this change against dev instead.")
+                    repo.hub.update_pull(other.number, state="closed")
+                    lines.append(f"Closed #{other.number}.")
+        if merged.from_fork or is_mainline(merged.head) or merged.head.startswith("test/"):
+            continue
+        if repo.tip(merged.head) == merged.head_sha:
+            repo.push(f":refs/heads/{merged.head}")
+            lines.append(f"Deleted {merged.head}.")
+    return lines
+
+
+# ── CI: branch-policy ────────────────────────────────────────────────────────
+
+def policy_verdict(repo: Repo, pull: PullRequest) -> dict:
+    """Judge a PR, reading it only as git objects and text.
+
+    CI runs this first on every PR, from ``main``'s copy of this code, so it
+    never checks out, installs or runs anything from the PR.
+
+    :param repo: the repository
+    :type repo: Repo
+    :param pull: the PR
+    :type pull: PullRequest
+    :return: ``{"ok": bool, "merge": "squash" | "merge", "problems": [...],
+        "summary": str}``; the summary lists, for a PR that brings ``dev`` into
+        a test branch, the PRs it brings in
+    :rtype: dict
+    """
+    problems = source_problems(pull.base, pull.head)
+    method = merge_method(pull.head)
+    if not can_judge(pull.base, pull.head):
+        return {"ok": False, "merge": method, "problems": problems, "summary": ""}
+    repo.refresh()
+    git = repo.git
+    head = repo.fetch_pull(pull.number)
+    base = f"refs/remotes/origin/{pull.base}"
+    route, repaired = sync_route(pull.head), repair_number(pull.head)
+    side = not is_mainline(pull.head) and route is None and repaired is None
+    tags, latest = git.tags(), repo.latest()
+    staged = staged_branches(repo)
+    summary = ""
+
+    if side:
+        others = [branch for branch in ["main", "dev", *staged] if branch != pull.base]
+        if foreign_commits(git, base, head, [f"refs/remotes/origin/{branch}" for branch in others]):
+            problems.append(f"this branch brings in commits already on another mainline: start it from "
+                            f"{pull.base}, and move your commits onto it")
+    if pull.base == "dev":
+        problems += changelog_problems("dev", git.changed_files(git.out("merge-base", base, head), head), tags)
+    if staged_branch_version(pull.base) is not None:
+        problems += staged_problems(pull.base, latest, tags, [branch for branch in staged if branch != pull.base])
+        if pull.head == "dev" or (route is not None and route[0] == "dev"):
+            summary = _staging_summary(repo, base, head)
+    if route is not None and route[1] == pull.base:
+        problems += _sync_problems(repo, route[0], base, head)
+    if repaired is not None:
+        problems += _repair_problems(repo, pull, base, head, repaired)
+    if pull.base == "main" and repaired is None:
+        if staged_branch_version(pull.head) or hotfix_branch_version(pull.head):
+            problems += release_problems(pull.head, pull.title, latest, tags, git.files(head, changelog.DIRECTORY))
+        if staged_branch_version(pull.head) is not None and not git.is_ancestor(repo.tip("main"), head):
+            problems.append("this branch does not contain main's tip, which has a hotfix: merge the PR from main "
+                            "into the test branch first")
+        for other in repo.open_pulls():
+            if other.base == "main" and repair_number(other.head) is not None:
+                problems.append(f"main holds a release that is not tagged yet: wait for its repair #{other.number}, "
+                                "which merges itself")
+    return {"ok": not problems, "merge": method, "problems": problems, "summary": summary}
+
+
+def _sync_problems(repo: Repo, source: str, base: str, head: str) -> list[str]:
+    """A ``sync/`` branch brings the source's commits the base lacks, and nothing else."""
+    git = repo.git
+    source_tip = repo.tip(source)
+    if source_tip is None:
+        return [f"{source} does not exist"]
+    brought = git.out("rev-list", head, f"^{base}").split()
+    if not [commit for commit in brought if git.is_ancestor(commit, source_tip)]:
+        return [f"this branch brings no commit of {source} that the base lacks: there is nothing to sync; close it"]
+    problems = []
+    own = set(git.first_parent_chain(base, head))
+    stray = [commit for commit in brought if commit not in own and not git.is_ancestor(commit, source_tip)]
+    if stray:
+        problems.append(f"this branch brings {len(stray)} commit(s) that are not part of this sync, neither "
+                        f"{source}'s nor made on it: create it from the destination, and merge only {source}")
+    for path in git.changed_files(git.out("merge-base", base, head), head):
+        content = git.read(head, path)
+        if content is not None and conflict_markers(content):
+            problems.append(f"{path} still has conflict markers")
+    return problems
+
+
+def _repair_problems(repo: Repo, pull: PullRequest, base: str, head: str, number: int) -> list[str]:
+    """A ``repair/N`` branch is one commit that records #N's head without changing files."""
+    git = repo.git
+    squashed = repo.hub.pull_for_number(number)
+    if (squashed is None or squashed.state != "merged" or squashed.base != pull.base
+            or merge_method(squashed.head) != "merge" or len(git.parents(squashed.merge_sha)) != 1):
+        return [f"#{number} is not a PR squashed into {pull.base} that needed a merge commit"]
+    chain = git.first_parent_chain(base, head)
+    parents = git.parents(chain[0]) if len(chain) == 1 else []
+    if not (len(parents) == 2 and parents[1] == squashed.head_sha and git.tree(chain[0]) == git.tree(parents[0])):
+        return [f"this branch must be one commit that records {squashed.head_sha[:12]} without changing any files"]
+    return []
+
+
+def _staging_summary(repo: Repo, base: str, head: str) -> str:
+    """The feature/ and bugfix/ PRs that a PR brings into a test branch, for the release notes."""
+    git = repo.git
+    entries, seen = [], set()
+    for subject in reversed(git.out("log", "--format=%s", head, f"^{base}").splitlines()):
+        number = changelog.pr_number(subject)
+        if number is None or number in seen:
+            continue
+        seen.add(number)
+        merged = repo.hub.pull_for_number(number)
+        if merged is not None and merged.state == "merged" and merged.base == "dev":
+            entries.append(changelog.Entry(number, merged.title, merged.head.split("/", 1)[0],
+                                           "breaking" in merged.labels))
+    return changelog.block(entries, "PRs this brings in") or "This brings in no feature/ or bugfix/ PRs."

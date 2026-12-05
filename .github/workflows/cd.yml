@@ -1,0 +1,220 @@
+name: CD
+# What CD reacted to: "CD: main (a1b2c3d)", "CD: deleted test/0.4.0".
+run-name: >-
+  CD: ${{ github.event_name == 'delete' && format('deleted {0}', github.event.ref)
+  || format('{0} ({1})', github.ref_name, github.sha) }}
+
+# CD reacts to every push to a mainline, and to every deleted test branch. See
+# "CD: what happens on a push" in docs/Branch and Release Policy.md. For a push
+# that merged a PR, its jobs run in order, each only if the one before it
+# succeeded:
+#
+#   repair   a PR that needed a merge commit was squashed: open its repair PR.
+#            The later jobs then wait, and run for the repair's own merge.
+#   tag      tag the next candidate, or the release. A release tag starts
+#            publish.yml, which builds and publishes it.
+#   sync     after a release or a hotfix, open the PR from main.
+#   cleanup  delete the merged side branch; after a release, close the PRs into
+#            its test branch, which stays.
+#
+# Which copy of this file runs: for a push, GitHub runs the pushed commit's copy,
+# so CD runs only on branches that take changes through PRs, never on hotfix
+# branches, which people push to directly. Every copy that runs here, holding
+# the App's key, arrived through a merged PR; a deleted branch runs main's copy.
+# Every job also checks out main and runs main's copy of the tooling, and reads
+# event text only from environment variables. No job runs a PR's code. CD never
+# pushes to, creates or deletes a mainline: it pushes tags and repair/ branches,
+# and deletes side branches.
+
+on:
+  push:
+    branches: [main, dev, "test/**"]
+  delete:
+
+permissions: {}
+
+# Pushes to one branch are handled one at a time, in order.
+concurrency:
+  group: cd-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  repair:
+    name: Repair a mistaken squash
+    if: github.event_name == 'push' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Get the bot's token
+        id: bot
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          # A repair records commits that can change workflow files.
+          permission-workflows: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Repair
+        env:
+          PYTHONPATH: .github/scripts
+          TOKEN: ${{ steps.bot.outputs.token }}
+          BOT_SLUG: ${{ steps.bot.outputs.app-slug }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: python -m release_tools repair
+
+  tag:
+    name: Tag a candidate or release
+    needs: repair
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Get the bot's token
+        id: bot
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Tag
+        env:
+          PYTHONPATH: .github/scripts
+          TOKEN: ${{ steps.bot.outputs.token }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: python -m release_tools tag
+
+  sync:
+    name: Open the PR from main
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Get the bot's token
+        id: bot
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Sync
+        env:
+          PYTHONPATH: .github/scripts
+          TOKEN: ${{ steps.bot.outputs.token }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: python -m release_tools sync
+
+  cleanup:
+    name: Clean up after the merge
+    needs: sync
+    if: ${{ !cancelled() && needs.sync.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Get the bot's token
+        id: bot
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Clean up
+        env:
+          PYTHONPATH: .github/scripts
+          TOKEN: ${{ steps.bot.outputs.token }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: python -m release_tools cleanup
+
+  test-deleted:
+    name: Bring dev the hotfixes of an abandoned release
+    if: >-
+      github.event_name == 'delete' && github.event.ref_type == 'branch'
+      && startsWith(github.event.ref, 'test/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Get the bot's token
+        id: bot
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Open a PR from main into dev, if needed
+        env:
+          PYTHONPATH: .github/scripts
+          TOKEN: ${{ steps.bot.outputs.token }}
+          BRANCH: ${{ github.event.ref }}
+        run: python -m release_tools test-deleted

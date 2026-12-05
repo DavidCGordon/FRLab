@@ -1,0 +1,27 @@
+{
+  "name": "Release tags: only CD creates them",
+  "target": "tag",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "refs/tags/v*"
+      ],
+      "exclude": [
+        "refs/tags/v*-rc*"
+      ]
+    }
+  },
+  "bypass_actors": [
+    {
+      "actor_id": "BOT_APP_ID",
+      "actor_type": "Integration",
+      "bypass_mode": "always"
+    }
+  ],
+  "rules": [
+    {
+      "type": "creation"
+    }
+  ]
+}

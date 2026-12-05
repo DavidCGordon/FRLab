@@ -1,0 +1,30 @@
+{
+  "name": "Branch names",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "~ALL"
+      ],
+      "exclude": [
+        "refs/heads/main",
+        "refs/heads/dev",
+        "refs/heads/test/**",
+        "refs/heads/sync/**",
+        "refs/heads/repair/**",
+        "refs/heads/feature/**",
+        "refs/heads/bugfix/**",
+        "refs/heads/chore/**",
+        "refs/heads/testfix/**",
+        "refs/heads/hotfix/**"
+      ]
+    }
+  },
+  "bypass_actors": [],
+  "rules": [
+    {
+      "type": "creation"
+    }
+  ]
+}

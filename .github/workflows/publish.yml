@@ -1,0 +1,113 @@
+name: Publish
+run-name: "Publish ${{ github.ref_name }}"
+
+# Turns a release tag into published files. See "Publishing" in
+# docs/Branch and Release Policy.md.
+#
+#   build    build the tagged commit; setuptools-scm gives it the tag's version.
+#   release  publish its GitHub Release, with the notes and the built files, and
+#            close the issues the release fixes.
+#   pypi     upload the build to PyPI (off until PyPI is set up; see below).
+#
+# It starts only for a release tag, vM.m.p, never a candidate. Only CD creates
+# release tags, on commits of main, and nobody can move one; so the copy of this
+# file that runs is a release commit's, which came into main through a PR. It
+# holds no secret: the GitHub Release uses the run's own token, and PyPI trusts
+# this file through a short-lived identity token, in the pypi job only.
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build the release
+    if: ${{ !contains(github.ref_name, '-rc') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # The tagged commit, with the whole history and every tag: setuptools-scm
+      # reads the version from the tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build the sdist and wheel
+        run: |
+          python -m pip install --quiet build
+          python -m build --outdir "$RUNNER_TEMP/dist"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
+  release:
+    name: Publish the GitHub Release
+    needs: build
+    if: ${{ !contains(github.ref_name, '-rc') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist
+
+      - name: Publish
+        env:
+          PYTHONPATH: .github/scripts
+          TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          DIST: ${{ runner.temp }}/dist
+        run: python -m release_tools publish
+
+  pypi:
+    name: Upload to PyPI
+    needs: build
+    # Off until PyPI's trusted publishing is set up: then set the repository
+    # variable PYPI_PUBLISHING to "true" (see "Repository setup" in the policy).
+    if: ${{ vars.PYPI_PUBLISHING == 'true' && !contains(github.ref_name, '-rc') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # PyPI trusts this file, publish.yml, in the environment "pypi", through a
+    # short-lived identity token: there is no password or API token to store.
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: ${{ runner.temp }}/dist
+          # PyPI never accepts the same version twice; a rerun skips it.
+          skip-existing: true

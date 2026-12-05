@@ -1,0 +1,863 @@
+# Branch and Release Policy
+
+**Status:** draft. The release tooling in `.github/` implements this document;
+it has not yet been rehearsed on GitHub, and publishing to PyPI is not yet set
+up (see [Repository setup](#repository-setup)). It replaces
+[Branching and Releases](Branching%20and%20Releases.md), which describes the
+tooling's earlier design, once it has been rehearsed.
+
+This document says how a change becomes a release: what you do, in what order,
+and what happens automatically. The common tasks come first, then reference
+material, then edge cases. If a question is not answered here, treat that as a
+gap in this document and raise it.
+
+## Contents
+
+- [Principles](#principles)
+- [The branches](#the-branches)
+- Common tasks
+  - [Make a change](#make-a-change)
+  - [Release a version](#release-a-version)
+  - [Ship a hotfix](#ship-a-hotfix)
+  - [PRs from main](#prs-from-main)
+  - [Resolve a conflict between mainlines](#resolve-a-conflict-between-mainlines)
+- Reference
+  - [Which merge button to use](#which-merge-button-to-use)
+  - [CI: checks on every PR](#ci-checks-on-every-pr)
+  - [CD: what happens on a push](#cd-what-happens-on-a-push)
+  - [Publishing](#publishing)
+  - [Versions](#versions)
+  - [Release notes](#release-notes)
+  - [Tags and candidates](#tags-and-candidates)
+  - [Documentation site](#documentation-site)
+- [Problems and questions](#problems-and-questions)
+- [Why the rules are what they are](#why-the-rules-are-what-they-are)
+- [Repository setup](#repository-setup)
+
+## Principles
+
+1. **Every change goes through a pull request.** Nobody pushes commits directly
+   to `dev`, a test branch, or `main`. You merge each PR yourself once its
+   checks pass. The exceptions are PRs that CD opens and nobody has to decide
+   on: PRs from `main` without a conflict, and repairs. Those merge themselves.
+2. **There are three kinds of long-lived branch, the mainlines.** `dev` holds
+   ongoing work. `test/M.m.0` holds a release being prepared; at most one is
+   staged at a time, and once its release ships it stays as it was released.
+   `main` holds releases.
+3. **Squash into a mainline; merge commit between mainlines.** A side branch is
+   squashed into the mainline it was made from. A PR that brings one
+   mainline's work into another is merged with a merge commit, and so are
+   `sync/` and `repair/` branches, which carry that work. The check
+   `merge-policy`, shown just above the merge button, names the button.
+4. **A release starts from `main`.** You create the test branch at `main`'s
+   tip, then merge `dev` into it.
+5. **What reaches `main` comes back.** After a release or a hotfix, CD opens a
+   PR from `main` into `dev`, or into the staged release. Without a conflict it
+   merges itself.
+6. **A conflict between mainlines is resolved on a `sync/` branch**, made from
+   the destination, that merges the source.
+7. **Automation checks and reacts.** Three workflows, and nothing else. CI
+   checks every PR. CD reacts to every push to a mainline: it repairs, tags,
+   opens PRs, and deletes merged side branches; it never pushes commits to
+   `dev`, a test branch, or `main`. Publish turns each release tag into a
+   GitHub Release and a release on PyPI. Candidates are never published.
+
+## The branches
+
+| Branch | What it is | Created by | Accepts PRs from |
+|---|---|---|---|
+| `dev` | Ongoing work. | exists permanently | `feature/`, `bugfix/`, `chore/`; `main`; `sync/…-to-dev`; `repair/` |
+| `test/M.m.0` | The release `M.m.0`. At most one is staged; once released, it stays as it was released. | you, at `main`'s tip | while staged: `testfix/`, `chore/`; `dev` and `main`; `sync/…-to-M.m.0`; `repair/`. Once released: none |
+| `main` | Releases. | exists permanently | `test/M.m.0`, `hotfix/M.m.p`, `repair/` |
+| `feature/<name>`, `bugfix/<name>`, `chore/<name>` | A change for `dev`. | you, from `dev` | — |
+| `testfix/<name>`, `chore/<name>` | A change for the staged release. | you, from `test/M.m.0` | — |
+| `hotfix/M.m.p` | An urgent fix for `main`. `p` is 1 or more. | you, from `main` | — |
+| `sync/<source>-to-<destination>` | Resolves a conflict between two mainlines: `sync/main-to-dev`, `sync/main-to-0.4.0`, `sync/dev-to-0.4.0`. | you, from the destination | — |
+| `repair/<number>` | Records what PR `#number`'s mistaken squash left out. | CD | — |
+
+`dev`, the test branches, and `main` are the **mainlines**. The others are
+**side branches**: each starts from a mainline and goes back into the same
+mainline. A branch with any other name cannot be created.
+
+In a `sync/` branch's name, a test branch is written as its version, so
+`sync/dev-to-0.4.0` goes into `test/0.4.0`.
+
+## Common tasks
+
+Commands assume a local clone whose remote is `origin`. Steps marked
+**(CD)** happen without you.
+
+### Make a change
+
+1. Create a side branch from `dev`:
+   ```
+   git fetch origin
+   git switch -c feature/my-change origin/dev
+   ```
+   Use `bugfix/` for a fix and `chore/` for maintenance.
+2. Commit, push, and open a PR into `dev`. GitHub suggests `main`, the default
+   branch, as the base: change it to `dev`.
+3. When the checks pass, use **Squash and merge**.
+4. **(CD)** Deletes the side branch.
+
+To close an issue when your change is released, write `Fixes #12` in the PR
+description. CD closes the issue when the release that contains the change
+reaches `main`.
+
+### Release a version
+
+A release goes through six steps. Steps 3 to 5 can repeat and happen in any
+order.
+
+#### 1. Start the release
+
+1. Choose the version. It has the form `M.m.0` and is higher than the latest
+   release. After `0.3.1`, choose `0.4.0` or `1.0.0`.
+2. Create the test branch at `main`'s tip:
+   ```
+   git fetch origin
+   git push origin origin/main:refs/heads/test/0.4.0
+   ```
+
+Nothing checks the branch when you create it. Every PR into it is checked
+instead (see [CI: checks on every PR](#ci-checks-on-every-pr)), and fails if:
+- its name is not of the form `test/M.m.0`;
+- its version, `0.4.0` for `test/0.4.0`, is not higher than the latest
+  release, or already has a tag;
+- another release is staged.
+
+So a branch that breaks a rule can receive nothing. Delete it, and create it
+again correctly.
+
+Nothing can check that the branch starts at `main`'s tip, since git does not
+record where a branch started. Start it there anyway: it then has every release
+and hotfix and nothing else, and `dev`'s work reaches it only through a PR that
+shows what is being staged.
+
+#### 2. Start the notes
+
+The branch's name is the release's version: nothing else sets it (see
+[Versions](#versions)).
+
+1. Create a side branch from the test branch:
+   ```
+   git fetch origin
+   git switch -c chore/notes-0.4.0 origin/test/0.4.0
+   ```
+2. Create `docs/changelog/0.4.0.md` from this template:
+   ```
+   # 0.4.0
+
+   ## Highlights
+
+   <!-- Summarize this release here. -->
+   ```
+3. Delete any other file in `docs/changelog/` whose version has no release tag.
+   Such a file is left over from an abandoned release.
+4. Push, open a PR into `test/0.4.0`, and use **Squash and merge** once the
+   checks pass.
+5. **(CD)** Tags the first candidate, `v0.4.0-rc1`.
+
+#### 3. Bring in the work from `dev`
+
+1. Open a PR with base `test/0.4.0` and compare `dev`.
+2. Read the `branch-policy` run summary. It lists the `feature/` and `bugfix/`
+   PRs that this brings in. Add them to the release notes (step 4).
+3. When the checks pass, use **Create a merge commit**.
+4. **(CD)** Tags the next candidate.
+
+If GitHub says the PR has conflicts, see
+[Resolve a conflict between mainlines](#resolve-a-conflict-between-mainlines).
+Repeat this step whenever you want the newest `dev` work in the release.
+
+#### 4. Fix problems and edit the notes
+
+For a fix:
+
+1. Create a side branch from the test branch:
+   ```
+   git fetch origin
+   git switch -c testfix/my-fix origin/test/0.4.0
+   ```
+2. Push, open a PR into `test/0.4.0`, and use **Squash and merge** once the
+   checks pass.
+3. **(CD)** Tags the next candidate.
+
+For the notes, do the same with a `chore/` branch, editing
+`docs/changelog/0.4.0.md`. Write the highlights, and add, reword, or remove lines
+as you like. The file is published exactly as it stands.
+
+Fixes made here reach `dev` when the release does.
+
+#### 5. Try a candidate
+
+Every change to the test branch gets a candidate tag: `v0.4.0-rc1`,
+`v0.4.0-rc2`, and so on. Candidates are not published to PyPI; install one by
+its tag:
+```
+pip install "frlab @ git+https://github.com/DavidCGordon/FRLab@v0.4.0-rc2"
+```
+It reports its version as `0.4.0rc2`.
+
+#### 6. Ship it
+
+1. Open a PR with base `main` and compare `test/0.4.0`.
+2. Title it `Release 0.4.0`. The description is up to you.
+3. When the checks pass, use **Create a merge commit**.
+4. **(CD)** On the push to `main`:
+   - tags the merge commit `v0.4.0`;
+   - opens a PR from `main` into `dev` (see [PRs from main](#prs-from-main));
+   - closes any PRs still open into `test/0.4.0`. The branch stays, as it was
+     released, and takes no more changes.
+5. **(Publish)** On the tag `v0.4.0` (see [Publishing](#publishing)):
+   - builds the package, which takes its version from the tag;
+   - publishes a GitHub Release, with `docs/changelog/0.4.0.md` as its text and
+     the built package attached, and closes the issues named by `Fixes #N` in
+     the PRs that the release contains;
+   - uploads the package to PyPI.
+
+If GitHub says the release PR's branch is out of date, a hotfix reached `main`
+after the test branch was created. Merge the PR from `main` into the test
+branch first.
+
+### Ship a hotfix
+
+1. Choose the version: the next patch of the latest release. After `0.4.0`, it
+   is `0.4.1`.
+2. Create the branch from `main`:
+   ```
+   git fetch origin
+   git switch -c hotfix/0.4.1 origin/main
+   ```
+3. Make the fix, and create `docs/changelog/0.4.1.md` with notes for it. The
+   branch's name is the version: nothing else sets it.
+4. Push, and open a PR into `main` titled `Release 0.4.1`. CI checks it like
+   any PR. CD does not run on hotfix branches, so nothing is tagged yet.
+5. To share the hotfix for testing before it ships, a repository admin may tag
+   a candidate by hand, and testers install it by that tag:
+   ```
+   git tag v0.4.1-rc1 origin/hotfix/0.4.1
+   git push origin v0.4.1-rc1
+   ```
+   Nothing publishes a candidate, and no tag can be moved or deleted once
+   pushed. Otherwise, testers install the hotfix by its commit (see
+   [Versions](#versions)).
+6. When the checks pass, use **Squash and merge**.
+7. **(CD)** On the push to `main`:
+   - tags the commit `v0.4.1`. GitHub itself closes the issues named by
+     `Fixes #N` in the hotfix PR's description, because `main` is the default
+     branch;
+   - opens a PR from `main` into the staged release if there is one, and
+     otherwise into `dev`;
+   - deletes `hotfix/0.4.1`.
+8. **(Publish)** On the tag `v0.4.1`: builds the package, publishes its GitHub
+   Release, and uploads it to PyPI.
+
+A hotfix can ship while a release is staged. The staged release receives the fix
+through the PR from `main`, and `dev` receives it when that release ships. If
+that release is abandoned instead, CD opens a PR from `main` into `dev` then.
+
+### PRs from main
+
+After a release or a hotfix, CD opens a PR whose head is `main` itself, titled
+`Sync: main -> dev` or `Sync: main -> test/0.5.0`, and turns on GitHub's
+auto-merge for it, with a merge commit.
+
+- **Without a conflict, it merges itself** once its checks pass. You do
+  nothing.
+- **With a conflict, GitHub never merges it.** Resolve the conflict on a
+  `sync/` branch (see below). When that is merged, the destination contains
+  `main`, and GitHub marks CD's PR as merged by itself.
+
+Its head is `main`, so the PR always shows `main` as it is now: a later hotfix
+joins the open PR, and CD never opens a second one into the same branch.
+
+| After | PR from `main` into | It brings |
+|---|---|---|
+| a release | `dev` | the release's test fixes, notes and version, and any hotfixes it received |
+| a hotfix, with a release staged | the staged release | the hotfix |
+| a hotfix, with nothing staged | `dev` | the hotfix, and any earlier hotfix `dev` lacks |
+| a staged release abandoned | `dev`, if it lacks `main` | the hotfixes that only the abandoned release had received |
+
+### Resolve a conflict between mainlines
+
+A PR from one mainline into another conflicts when both edited the same lines
+since they last shared history. For example, a test fix and a later `dev`
+change both edited one function, and the release now comes back into `dev`.
+
+Do not use GitHub's **Resolve conflicts** button on such a PR. Its head is a
+mainline, and the button would commit to it, which the rulesets refuse.
+Resolve it on a `sync/` branch instead:
+
+1. Create the branch from the **destination**, named for the move, and merge
+   the **source** into it:
+   ```
+   git fetch origin
+   git switch -c sync/main-to-dev origin/dev
+   git merge origin/main
+   ```
+   For `dev` into a staged release: `sync/dev-to-0.4.0` from `origin/test/0.4.0`,
+   merging `origin/dev`. For `main` into a staged release: `sync/main-to-0.4.0`
+   from `origin/test/0.4.0`, merging `origin/main`.
+2. Fix the conflicts, then commit and push:
+   ```
+   git add <fixed files>
+   git commit --no-edit
+   git push -u origin sync/main-to-dev
+   ```
+3. Open a PR into the destination. Look over its **Files changed** tab: it shows
+   exactly what the destination gains, your resolution included.
+4. When the checks pass, use **Create a merge commit**.
+5. **(CD)** Deletes the `sync/` branch.
+
+The original PR then closes by itself: GitHub marks it merged once the
+destination contains its head. If its source moved on meanwhile, it stays open
+with only the newer commits.
+
+`branch-policy` checks a `sync/` PR more closely than a `chore/` PR, because it
+carries another mainline's history (see
+[CI: checks on every PR](#ci-checks-on-every-pr)).
+
+## Reference
+
+### Which merge button to use
+
+| PR | Button |
+|---|---|
+| a side branch into its mainline: `feature/`, `bugfix/`, `chore/`, `testfix/`, `hotfix/` | **Squash and merge** |
+| a mainline into another: `dev` into a test branch, a test branch into `main`, `main` into `dev` or a test branch | **Create a merge commit** |
+| `sync/` and `repair/` | **Create a merge commit** |
+
+The rule: if the PR's head is a mainline, a `sync/` branch or a `repair/`
+branch, create a merge commit; otherwise, squash. The check `merge-policy`
+names the button on every PR. GitHub lists it just above the merge button.
+Rebase merging is turned off.
+
+**If a PR that needed a merge commit is squashed**, the destination has the
+changes but not the history, and the next merge between those branches would
+treat changes already brought in as new. CD repairs it before doing anything
+else: it opens a PR titled `History repair for #12`, from the branch
+`repair/12`, that records the history the squash left out and changes no files,
+and turns on auto-merge for it. Once it merges, CD tags, syncs and cleans up for
+#12 as usual.
+
+**If a side branch is merged with a merge commit** instead of squashed, nothing
+breaks: the mainline's history has the branch's individual commits as well as
+the change. Nothing repairs it, because removing them would mean rewriting the
+mainline's history.
+
+### CI: checks on every PR
+
+Every PR runs the workflow **CI**, in this order:
+
+1. `branch-policy` checks branch names, versions, notes, and `sync/` and
+   `repair/` branches. It never runs code from the PR. It also posts
+   `merge-policy`.
+2. `maintainer approval` runs only for PRs from forks. A maintainer approves it
+   before any of the PR's code runs.
+3. The code checks run: `pytest`, `docs-build`, `package`, and the advisory
+   `type-check and lint`.
+4. `tests-passed` passes when `pytest`, `docs-build`, and `package` all pass.
+
+If `branch-policy` fails, the later checks are skipped. A PR can be merged only
+when `branch-policy` and `tests-passed` pass.
+
+**What `branch-policy` checks.** It lists every problem at once, in the run
+summary.
+
+| PR | Check | If it fails |
+|---|---|---|
+| any | the source branch's name is allowed for the target ([The branches](#the-branches)) | use an allowed name |
+| side branch | it brings only its own commits, none from another mainline. A released test branch does not count: its commits reach `dev` with its release | create the branch from the target, and move your commits onto it |
+| into `dev` | it does not add or edit notes of an unreleased version | edit those notes on the test branch |
+| into a test branch | its name has the form `test/M.m.0` | delete the branch, and create it with a correct name |
+| into `test/M.m.0` | `M.m.0` is higher than the latest release, and has no tag | if `M.m.0` has shipped, open the PR into `dev` instead; otherwise delete the branch, and create it with a new version |
+| into `test/M.m.0` | no other release is staged | ship or delete the other one; after a version change, delete the old branch |
+| `sync/` PR | its name's destination is the PR's base, and its source is another mainline | rename the branch |
+| `sync/` PR | it brings commits of the source that the base lacks | there is nothing to sync; close it |
+| `sync/` PR | it brings nothing else: every commit is the source's, or one made on the branch | create the branch from the destination, and merge only the source |
+| `sync/` PR | no changed file still holds conflict markers | finish resolving, and push |
+| `repair/N` PR | PR #N was squashed into this base, though it needed a merge commit | — (CD made it; report a fault) |
+| `repair/N` PR | the branch is one commit that records #N's head without changing files | — (CD made it; report a fault) |
+| a test branch into `main` | it contains `main`'s tip, hotfixes included | merge the PR from `main` into the test branch first |
+| into `main` | titled `Release M.m.p`, with the branch's version | edit the title |
+| into `main` | the version is higher than the latest release, and has no tag | choose a new version |
+| into `main` | `docs/changelog/M.m.p.md` exists, and no other unreleased version's notes exist | add the file, or delete the leftover one |
+| a hotfix into `main` | the version is the next patch of the latest release | rename the branch |
+| into `main` | no repair PR into `main` is open | wait for it: it merges itself within minutes. Until then `main` holds a release that is not tagged yet, so the latest release, which a hotfix's version follows, is not settled |
+
+GitHub also requires a PR into `main` to be up to date with `main`. For a test
+branch, that is the same rule as the row above; `branch-policy` repeats it so
+that the failure says what to do. Because of it, a PR into `main` can never
+conflict, so nothing ever needs a `sync/` branch into `main`.
+
+A test branch is **staged** while its name has the form `test/M.m.0` and its
+version is higher than the latest release and has no tag. At most one may be.
+
+### CD: what happens on a push
+
+The workflow **CD** runs once for every push to `dev`, a test branch, or
+`main`, and once for every deleted test branch. It does not run on hotfix
+branches (see [Which copy runs](#which-copy-runs)).
+
+For a push that merged a PR, CD finds the PR, then runs these jobs in order.
+Each runs only if the one before it succeeded or had nothing to do:
+
+1. **repair**: if the PR needed a merge commit and was squashed, open its
+   repair PR, and stop. The run for the repair PR's merge does the rest, for
+   both PRs.
+2. **tag**: tag the next candidate (a test branch), or the release (`main`). A
+   release tag starts [Publish](#publishing).
+3. **sync**: after a release or a hotfix, open the PR from `main` (see
+   [PRs from main](#prs-from-main)).
+4. **clean up**: delete the PR's side branch, or, after a release, close the
+   PRs still open into the released test branch.
+
+| Push | CD does |
+|---|---|
+| a PR merged into a test branch | tags the next candidate; deletes the side branch |
+| a release merged into `main` | tags `vM.m.0` on the merge commit; opens the PR from `main` into `dev`; closes PRs into the test branch, which stays |
+| a hotfix merged into `main` | tags `vM.m.p`; opens the PR from `main` into the staged release, or into `dev`; deletes the hotfix branch |
+| a PR merged into `dev` | deletes the side branch |
+| a PR that needed a merge commit was squashed | opens its repair PR, and nothing else |
+| a PR from `main`, or a `sync/main-to-…` PR, merged into `dev` or a test branch | if the branch still lacks `main`'s tip, opens the next PR from `main`; deletes a `sync/` branch |
+| a test branch deleted | if no release is staged and `dev` lacks `main`'s tip, opens a PR from `main` into `dev` |
+
+A repair PR into `main` never falls behind `main`: while one is open, no other
+PR into `main` can pass `branch-policy`.
+
+**Test branches are yours.** CD never creates or deletes one. Anyone with write
+access may delete a test branch:
+- a released one, once it is no longer useful. It is no longer staged, so it
+  does not stop the next release being staged, receives no PRs from `main` or
+  candidate tags, and refuses PRs; the release's tags and commits stay without
+  it;
+- a staged one, to abandon its release;
+- one that breaks a rule, which can receive nothing until it is replaced;
+- the old one, after a version change.
+
+**What CD never does:** push commits to `dev`, a test branch, or `main`,
+force-push, or move or delete a release tag. It merges no PR itself: PRs from
+`main` and repair PRs are merged by GitHub's auto-merge, once their checks
+pass. The only branches it creates are `repair/` branches, and it never creates
+or deletes a test branch.
+
+#### Which copy runs
+
+GitHub runs a different copy of a workflow file depending on what starts it:
+
+| Workflow | Started by | The copy of the file that runs |
+|---|---|---|
+| CI | a PR (`pull_request_target`) | `main`'s, whatever the PR's base |
+| CD | a push to `dev`, a test branch or `main` | the pushed commit's |
+| CD | a deleted test branch (`delete`) | `main`'s |
+| Publish | a release tag | the tagged commit's, which is on `main` |
+
+So every copy that runs arrived through a merged PR. CD runs only on branches
+that take changes through PRs, and holds the App's key only there; it does
+not run on hotfix branches, because people push to those directly, and a copy
+of `cd.yml` edited on one would otherwise run with the key. Publish runs only
+for release tags, which only CD creates, on commits of `main`. CD's jobs also
+check out `main` and run `main`'s copy of the tooling.
+
+A change to CI, or to the tooling, takes effect when it reaches `main`, with
+the next release; one that cannot wait ships as a hotfix. Anyone with write
+access can still merge their own PR that changes a workflow: requiring reviews
+is what narrows that further.
+
+### Publishing
+
+The workflow **Publish** (`publish.yml`) starts when a release tag, `vM.m.p`,
+is pushed. CD pushes it when a release or a hotfix reaches `main`. Publish
+never starts for a candidate tag, and every job in it checks that again.
+
+1. **build**: builds the sdist and wheel from the tagged commit, with its whole
+   history, so they take the tag's version. This job holds nothing that can
+   write.
+2. **release**: publishes the GitHub Release, with the version's notes as its
+   text and the built files attached, and, for a release from a test branch,
+   closes the issues named by `Fixes #N` in the PRs it contains. It uses the
+   run's own token.
+3. **pypi**: uploads the built files to PyPI, through PyPI's trusted
+   publishing. It is the only job that can ask for PyPI's token, and it runs
+   in the environment `pypi`. It is skipped until PyPI is set up (see
+   [Repository setup](#repository-setup)). PyPI never accepts the same version
+   twice, so a rerun skips files already there.
+
+Publish holds no secret. Candidates, whether CD tagged them on a test branch or
+an admin tagged them by hand on a hotfix branch, are never published: install
+one by its tag.
+
+### Versions
+
+**The version comes from the tags.** No file holds it: `pyproject.toml` declares
+it `dynamic`, and `setuptools-scm` reads it from git when the package is built.
+You choose a version only by naming a branch, `test/0.4.0` or `hotfix/0.4.1`;
+`branch-policy` checks the name, and CD makes the tags.
+
+| Built from | Version |
+|---|---|
+| a release tag, `v0.4.0` | `0.4.0` |
+| a candidate tag, `v0.4.0-rc2` | `0.4.0rc2` |
+| any other commit | the nearest tag's version and the commit: `0.4.0+g0195616` |
+| a working tree with uncommitted changes | the same, with the date: `0.4.0+g0195616.d20261205` |
+| a source archive without git history or the archive file below | `0+unknown` |
+
+- A tagged commit gets exactly its tag's version. Only release tags are
+  published, so every version on PyPI is a release.
+- Any other commit's version says which release or candidate it follows, and
+  which commit it is. It cannot be mistaken for a release, and no two commits
+  share one. Install such a commit by its hash:
+  `pip install "frlab @ git+https://github.com/DavidCGordon/FRLab@<commit>"`.
+- An editable install (`pip install -e .`) works its version out when you run
+  it, and keeps it until you reinstall.
+- A source archive downloaded from GitHub ("Download ZIP", or the source
+  archives on a Release) has no git history. The file `.git_archival.txt`,
+  which git fills in when it makes the archive, gives `setuptools-scm` the same
+  information.
+- Versions follow semantic versioning. A staged release's version is always
+  `M.m.0`; patch versions, `M.m.p` with `p` of 1 or more, come only from
+  hotfixes, and a hotfix's is the next patch of the latest release. While the
+  major version is `0`, a minor release may break the API, and a patch release
+  never does. Label PRs with breaking changes `breaking`.
+- Nothing increments versions automatically. To change a staged release's
+  version, see [Problems and questions](#problems-and-questions).
+
+**Installing**
+
+| What | Command |
+|---|---|
+| the latest release | `pip install frlab` |
+| a release | `pip install frlab==0.4.0` |
+| a candidate | `pip install "frlab @ git+https://github.com/DavidCGordon/FRLab@v0.4.0-rc2"` |
+| any commit | `pip install "frlab @ git+https://github.com/DavidCGordon/FRLab@<commit>"` |
+
+### Release notes
+
+- Each version has one file: `docs/changelog/M.m.p.md`.
+- A release's notes are written on its test branch. A hotfix's notes are
+  written on its hotfix branch.
+- People write the notes. The `branch-policy` summary on a PR that brings
+  `dev` into a test branch lists the `feature/` and `bugfix/` PRs it brings
+  in, to copy from.
+- List PRs labelled `breaking` first.
+- The file is published as it stands: as the GitHub Release text, and on the
+  documentation's Changelog page.
+- `dev` receives the notes from the PR from `main` after the release, when they
+  are final.
+
+### Tags and candidates
+
+| Tag | Created | On |
+|---|---|---|
+| `vM.m.0` | when a release is merged into `main` | the merge commit on `main` |
+| `vM.m.p` | when a hotfix is merged into `main` | the squash commit on `main` |
+| `vM.m.0-rcN` | by CD, on every PR merged into a staged test branch | the test branch's newest commit |
+| `vM.m.p-rcN` | by a repository admin, by hand, if a hotfix is to be shared for testing | the hotfix branch's commit to share |
+
+- A tag is a version: `v0.4.0` builds as `0.4.0`, and `v0.4.0-rc2` as
+  `0.4.0rc2`. Only release tags are published.
+- `N` is one more than the highest existing candidate of that version, so
+  staging an abandoned version again continues its numbering. By hand, take
+  the next number too.
+- Only CD creates release tags. Candidate tags are created by CD, or by an
+  admin by hand. Nobody can move or delete a `v` tag, so a version always names
+  the same code.
+- A test branch's creation is not tagged: it starts at a release commit, which
+  already has its release tag.
+- A candidate names a build to try. It does not mean the build passed its
+  checks; the release PR shows whether it did.
+- Tags outlive their branches. A candidate of a deleted test branch can still be
+  installed.
+
+### Documentation site
+
+- The documentation site is built only from release tags. Nothing from `dev` or
+  a test branch is published.
+- The site opens at `stable`, the newest release.
+- Each release has its own version of the site, in the version menu.
+- Candidate tags can build hidden versions, reachable only by link, for checking
+  a release's documentation before it ships.
+- Every PR builds the documentation with warnings treated as errors, so a
+  release's documentation always builds.
+
+## Problems and questions
+
+**I squashed a PR that needed a merge commit.**
+CD opens `History repair for #N` and merges it once its checks pass. You do
+nothing. Tags, the PR from `main`, and the branch's clean-up wait until it has
+merged.
+
+**I merged a side branch with a merge commit instead of squashing.**
+Nothing breaks. The mainline's history has the branch's individual commits.
+
+**A PR from `main` (or my PR from `dev`) has conflicts.**
+Resolve them on a `sync/` branch; see
+[Resolve a conflict between mainlines](#resolve-a-conflict-between-mainlines).
+
+**What version is my install?**
+Run `python -c "import PyPR; print(PyPR.__version__)"`. A release or candidate
+shows exactly its version; anything else shows the release it follows and its
+commit, such as `0.4.0+g0195616` (see [Versions](#versions)).
+
+**My release PR says its branch is out of date.**
+A hotfix reached `main` after the test branch was created. Merge the PR from
+`main` into the test branch, resolving it on a `sync/` branch if it conflicts.
+
+**Every PR into my new test branch fails.**
+The branch breaks a rule in [Start the release](#1-start-the-release), and the
+`branch-policy` summary says which. The usual causes:
+- its name is not of the form `test/M.m.0`, for example `test/0.4` or
+  `test/0.4.1`;
+- its version is not higher than the latest release, or already has a tag;
+- another release is staged.
+
+Delete the branch, fix the cause, and create it again.
+
+**Can I create a test branch from `dev`?**
+Nothing stops you, but create it at `main`'s tip and merge `dev` into it by a
+PR. A branch made from `dev` carries `dev`'s work without a PR that shows what
+was staged, and may lack a hotfix that `dev` has not received.
+
+**Can two releases be staged at once?**
+No: while two are, every PR into either fails. Ship or delete one of them.
+
+**How do I change the staged release's version?**
+1. Create the new test branch from the staged one:
+   `git push origin origin/test/0.4.0:refs/heads/test/1.0.0`.
+2. Move each open PR into `test/0.4.0` over to `test/1.0.0`, with **Edit** next
+   to the PR's title.
+3. Delete `test/0.4.0`: `git push origin --delete test/0.4.0`. Until you do,
+   PRs into either branch fail, because two releases are staged.
+4. Rename the notes file, and its heading, in a `chore/` PR into `test/1.0.0`.
+   The new branch's name is the new version; its candidates start again from
+   `v1.0.0-rc1`.
+
+**How do I abandon the staged release?**
+Delete its branch: `git push origin --delete test/0.4.0`. GitHub closes the PRs
+into it. Its test fixes and notes are discarded; work from `dev` stays on `dev`,
+and its candidate tags stay. If hotfixes shipped while it was staged, `dev` does
+not have them yet, because they were waiting to arrive with this release. CD
+then opens a PR from `main` into `dev`.
+
+**How do I share a hotfix for testing before it ships?**
+Tag a candidate by hand, as a repository admin: see
+[Ship a hotfix](#ship-a-hotfix). Testers install it by that tag. It is never
+published.
+
+**Why are candidates not on PyPI?**
+PyPI is for releases. A candidate is a build to try, and installing one by its
+tag is enough for that; keeping candidates off PyPI also means only commits
+on `main` are ever published.
+
+**When can I delete a released test branch?**
+Whenever it is no longer useful. Nothing needs it: the release's tags and
+commits stay, and its history is in `main` and `dev`.
+
+**How do I fix the published documentation?**
+Fix it on `dev`, and it is published with the next release. If it cannot wait,
+ship a hotfix that changes only the documentation.
+
+**How do I undo a release?**
+A release cannot be removed: its tag and commit stay. Ship a hotfix that
+reverts the change.
+
+**When does a test fix reach `dev`?**
+With the PR from `main` after the release. To have it in `dev` sooner, make the
+same change in a `bugfix/` PR into `dev`.
+
+**Can I release only part of `dev`?**
+Not directly: merging `dev` brings all of it. Either merge `dev` before the
+unwanted work arrives, or revert that work on the test branch with a `testfix/`
+PR.
+
+**Can I use GitHub's Resolve conflicts button?**
+Not on a PR whose head is a mainline: it would commit to that mainline, which
+only accepts PRs. Resolve the conflict on a `sync/` branch instead.
+
+**Who can merge PRs?**
+Anyone with write access, once the required checks pass.
+
+**Why does my new PR target `main`?**
+GitHub suggests the default branch, `main`, as a new PR's base. Change it to
+`dev`, or to the test branch. `branch-policy` rejects a `feature/` branch into
+`main`.
+
+**I changed CI or the release tooling on `dev`, and nothing changed.**
+CI and CD run their copies on `main`. Your change takes effect with the next
+release. If it cannot wait, ship it as a hotfix.
+
+**How do I see what a release will contain?**
+Open the release PR's **Files changed** tab.
+
+**How do I see the release timeline?**
+`git log --first-parent main` lists one commit per release and per hotfix, and
+the GitHub Releases page lists the releases. GitHub's commit list for `main`
+shows every commit, because `main` shares its history with `dev`.
+
+## Why the rules are what they are
+
+**Why merge commits between mainlines?**
+A merge commit records which commits the destination now has, so the next merge
+between the two branches starts from the right place. A squash records nothing.
+The next merge would then treat changes already brought in as new: lines edited
+again conflict, and reverts are silently undone.
+
+**Why squash side branches?**
+A change reaches its mainline as one commit, with the PR's title and
+description as its message. Work-in-progress commits are not kept.
+
+**Why does the version come from the tags, and not from a file?**
+A version written in a file must be edited on the branch that is released, and
+a hotfix and a staged release both edit it from the same starting point, so
+every hotfix synced into a staged release would conflict on that line. With no
+version line there is nothing to conflict, nothing to set, and nothing to
+check. The tag is the one place a version is recorded, only CD makes tags, from
+branch names that `branch-policy` has checked, and nobody can move one, so a
+version always names the same code.
+
+**Why does `main` show every commit?**
+Because it shares history with `dev` and the test branches, which is what keeps
+every merge between them correct. `main` can share history with `dev` or have a
+one-commit-per-release graph, not both. Its first-parent history is still one
+commit per release and per hotfix.
+
+**Why do test branches start exactly at `main`'s tip?**
+A branch that starts there has every release and hotfix, including hotfixes
+`dev` has not received yet. It holds nothing else, so `dev`'s work reaches it
+only through a PR from `dev`, whose diff and `branch-policy` summary show
+exactly what is being staged. Nothing enforces it, because git does not record
+where a branch started; nor does anything depend on it, since merge commits
+between mainlines keep every later merge correct wherever the branch started.
+
+**Why are a test branch's rules checked on its PRs, not when it is created?**
+Checking them when it is created would only report a bad branch; removing it
+would need an automation that deletes test branches, and test branches are
+left to people. Checking them on every PR means a bad branch can receive
+nothing, and the failure says why.
+
+**Why resolve conflicts on a `sync/` branch?**
+The PR's head is a mainline, which takes no commits except through PRs, so the
+resolution needs a branch of its own. Made from the destination and merging
+the source, it holds both histories; merged with a merge commit, it gives the
+destination both, and the original PR then has nothing left to bring.
+
+**Why must a release PR be up to date with `main`?**
+So that what was tested on the test branch is exactly what ships. It also means
+the release PR can never conflict, so nothing is ever resolved into `main`.
+
+**Why does a hotfix sync into only one branch?**
+The staged release must contain the hotfix before it can ship, and it brings
+the hotfix to `dev` when it does, so one PR per hotfix is enough. Nothing would
+break if `dev` took it sooner: every branch has the hotfix through the same
+commit on `main`, so later merges stay clean.
+
+**Why do some PRs merge themselves?**
+A PR from `main` without a conflict, and a repair, bring back what is already
+released or record history without changing files: there is nothing left to
+decide. Auto-merge still waits for every required check, and a conflict always
+waits for a person.
+
+**Why does a repair come before tagging and syncing?**
+A PR from a `main` that lacks the release's history would compare against the
+previous release, with the false conflicts and undone reverts that a merge
+commit exists to prevent. Tagging the squashed commit would only number a
+candidate that the repair supersedes.
+
+**Why is a merge commit on a side branch not repaired?**
+Removing its commits would mean rewriting the mainline's history with a
+force-push. The App would then need to bypass "no force-push" on every
+mainline, so its key could rewrite any of them. The commits do no harm.
+
+**Why does CD not run on hotfix branches?**
+For a push, GitHub runs the pushed commit's copy of `cd.yml`, and CD's jobs
+hold the App's key. People push to hotfix branches directly, so a copy of
+`cd.yml` edited on one would run with the key without ever having been through
+a PR. On the mainlines, every copy arrived through a merged PR. A hotfix is
+still checked by CI on its PR, tagged by CD once it reaches `main`, and can be
+shared before that with a candidate tagged by hand.
+
+**Why is publishing a separate workflow?**
+So that PyPI trusts one small file, `publish.yml`, which starts only for a
+release tag, and so that nothing in CD can ever publish. A workflow that CD
+called would not do: PyPI's trusted publishing does not accept a reusable
+workflow. Release tags are made only by CD, on commits of `main`, and never
+move, so the copy of `publish.yml` that runs is always one merged into `main`.
+
+## Repository setup
+
+For maintainers, done once.
+
+**Settings**
+
+- `main` is the default branch.
+- Allow squash merging and merge commits. Turn off rebase merging.
+- Allow auto-merge. CD turns it on for PRs from `main` and for repair PRs.
+- Default squash commit message: the PR title and description.
+- Turn off automatic deletion of head branches. GitHub's would delete a test
+  branch when its release merges. CD deletes side branches itself, and never
+  deletes a mainline.
+- Require approval to run workflows for all external contributors.
+- Add an Actions event policy that allows `pull_request_target`. Since
+  2 December 2026, GitHub blocks that trigger in public repositories without
+  one, and CI would never run.
+- Create the label `breaking`.
+- Create an environment `external-pr`, with maintainers as required reviewers
+  and no secrets.
+
+**Rulesets**
+
+| Branches | Rules |
+|---|---|
+| `main` | PRs only; squash or merge commit; required checks; up to date with `main` before merging; no deletion; no force-push |
+| `dev` | PRs only; squash or merge commit; required checks; no deletion; no force-push |
+| `test/**` | PRs only; squash or merge commit; required checks, but not on the push that creates it; no force-push. Anyone with write access may create or delete one |
+| `repair/**` | only the App may create |
+| any other name | nobody may create |
+| release tags, `v*` but not `v*-rc*` | only the App may create |
+| candidate tags, `v*-rc*` | only the App and repository admins may create |
+| all `v*` tags | nobody may move or delete |
+
+Required checks: `branch-policy`, `tests-passed`. `merge-policy` only informs.
+
+The App bypasses only the rules for creating `v*` tags and `repair/` branches;
+admins bypass only the one for creating candidate tags. CD never pushes to
+`dev`, a test branch or `main`, and never deletes a test branch, so even a
+leaked key cannot change or remove them. The files are in `.github/rulesets/`;
+`.github/scripts/apply_rulesets.py` applies them.
+
+**The GitHub App**
+
+The App `frlab-bot` gives CD an identity of its own. GitHub does not run CI on
+PRs that a workflow opens with its built-in token, so PRs from `main` opened
+that way could never be merged. The App's private key is a repository secret,
+and its Client ID a repository variable. It needs read and write access to
+contents, pull requests, issues, and workflows (a repair can record changes to
+workflow files). It never pushes to `dev`, a test branch, or `main`.
+
+**PyPI**
+
+Publish uploads with PyPI's trusted publishing: PyPI trusts this repository's
+`publish.yml` directly, through GitHub's short-lived identity tokens, so there
+is no PyPI password or API token to store.
+
+- On PyPI, add a trusted publisher for the project `frlab`: this repository's
+  owner and name, exactly as GitHub shows them (PyPI compares both exactly),
+  the workflow `publish.yml`, and the environment `pypi`. A project that does
+  not exist yet can be registered this way as a "pending" publisher.
+- Create an environment `pypi` in this repository, and limit its deployment
+  branches and tags to tags matching `v*`. Only Publish's `pypi` job uses it,
+  and only that job may request an identity token.
+- Set the repository variable `PYPI_PUBLISHING` to `true`. Until it is set,
+  Publish's `pypi` job is skipped: the GitHub Release is still published, and
+  nothing reaches PyPI.
+
+**Packaging**
+
+- `pyproject.toml` declares the version `dynamic`, and lists `setuptools-scm`
+  in `[build-system]`, with `version_scheme = "only-version"` and
+  `fallback_version = "0+unknown"` under `[tool.setuptools_scm]`.
+- `.git_archival.txt` holds the placeholders git fills in when it makes a
+  source archive, and `.gitattributes` marks it `export-subst`.
+- Every CI and Publish job that builds the package checks out the full
+  history, with tags (`fetch-depth: 0`), so `setuptools-scm` can read them.

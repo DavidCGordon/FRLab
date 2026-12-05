@@ -1,0 +1,425 @@
+name: CI
+# "CI (feature/x → dev)" on a PR; the branch's name on a manual run.
+run-name: "CI (${{ github.event.pull_request && format('{0} → {1}', github.head_ref, github.base_ref) || github.ref_name }})"
+
+# Every check on a PR, in one run: first the branch policy, then the code
+# checks (tests, type-check and lint, docs build, package), which wait for it.
+# A PR the policy rejects fails within a minute, and its code is never built
+# or run. See "CI: checks on every PR" in docs/Branch and Release Policy.md.
+#
+# The trigger is pull_request_target, so this file, and the tooling the policy
+# job runs, are always the copies on main, the default branch: a PR cannot
+# change the checks that judge it, and a change to them takes effect when it
+# reaches main. The code checks then run the PR's code, which is safe
+# here only because no job in this file can reach anything worth taking:
+#   - no secrets, ever: nothing in this file names one;
+#   - each job's token can only read (pull_request_target gives a fork's PR a
+#     write token unless a job says otherwise, so every job says so). The one
+#     exception is the policy job's checks: write, to post merge-policy; it
+#     runs only main's code, never the PR's;
+#   - this trigger's access to the default branch's cache is read-only.
+# test_ci_workflow.py fails if a secret or a write permission is added. Keep it
+# that way: a secret or write token here would hand it to any fork's code.
+#
+# A fork's code also never runs unreviewed: after the policy passes, the
+# approval job waits in the external-pr environment until a maintainer
+# approves it, and the code checks wait for that. PRs from this repository's
+# own branches skip the wait.
+#
+# A manual run (workflow_dispatch) is not a PR, so the policy jobs skip and the
+# code checks run on the chosen branch.
+on:
+  pull_request_target:
+    # edited: a PR whose base changes is judged again.
+    types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+
+permissions: {}
+
+# A newer push to the same PR supersedes an in-flight run. A manual run is
+# keyed by its own run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  policy:
+    name: branch-policy
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      # To post merge-policy. This job never runs the PR's code.
+      checks: write
+    steps:
+      # main's tooling judges the PR; the PR's commits are fetched as git
+      # objects and never checked out.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Judge the PR, and post merge-policy
+        env:
+          PYTHONPATH: .github/scripts
+          TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: python -m release_tools policy
+
+  approval:
+    name: maintainer approval
+    needs: policy
+    # Only a PR from a fork waits here. A deleted fork has no head repository,
+    # which compares unequal too, so it waits as well.
+    if: >-
+      github.event_name == 'pull_request_target'
+      && github.event.pull_request.head.repo.full_name != github.repository
+    # Required reviewers on this environment hold the job until one approves.
+    environment: external-pr
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Approved
+        run: echo "A maintainer approved running this PR's code."
+
+  test:
+    name: pytest (Python ${{ matrix.python-version }})
+    # On a PR, the policy must pass and, for a fork, a maintainer approve.
+    # On a manual run, both are skipped.
+    needs: [policy, approval]
+    if: >-
+      !cancelled()
+      && (needs.policy.result == 'success'
+          || (github.event_name != 'pull_request_target' && needs.policy.result == 'skipped'))
+      && (needs.approval.result == 'success' || needs.approval.result == 'skipped')
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    # The suite runs in well under a minute locally; numba's cold JIT is the only
+    # thing that could stretch it. A cap well above that ceiling turns a hang
+    # into a fast red instead of a six-hour default-timeout burn.
+    timeout-minutes: 20
+    strategy:
+      # Report every version's result, not just the first failure.
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The PR's head; empty on a manual run, which tests the chosen branch.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          # This job runs the PR's code, which is safe only because the job
+          # holds no secret and a read-only token (see the top of this file).
+          allow-unsafe-pr-checkout: true
+
+      # Test what merging the PR would produce, as GitHub's merge preview
+      # does. A PR that conflicts with its base fails here.
+      - name: Merge the PR's base
+        if: github.event_name == 'pull_request_target'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git -c user.name=ci -c user.email=ci@invalid merge --no-edit --quiet "$BASE_SHA"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      # Dependencies are unpinned, so record what actually resolved. When a run
+      # goes red without a corresponding source change, this is the first place
+      # to look for an upstream numba/numpy/galois bump.
+      - name: Record resolved environment
+        run: pip list
+
+      # --durations surfaces the slowest tests in every log, which is the raw
+      # material for the wall-clock benchmarking tier if it gets added later.
+      #
+      # pipefail is not part of GitHub's default `bash -e {0}`, so without it
+      # the pipeline would exit with tee's status and a failing suite would
+      # report green. Teeing at all is for the summary step below.
+      - name: Run test suite
+        id: pytest
+        run: |
+          set -o pipefail
+          pytest -q -ra --durations=10 | tee pytest-output.txt
+
+      # Without this the run summary carries only the advisory lint and type
+      # sections, which reads as though the tests were never reported. A failure
+      # does already fail this job and the `tests-passed` gate -- nothing is
+      # swallowed -- but stating the pass explicitly separates a green suite
+      # from one that never ran, which is the case actually worth catching.
+      - name: Summarize test result
+        if: always()
+        run: |
+          {
+            echo
+            echo "## pytest (Python ${{ matrix.python-version }})"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ ! -s pytest-output.txt ]; then
+            echo "**The suite did not run**: no pytest output." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # With -q the final line is the count line ("807 passed in 113s").
+          tally="$(tail -n 1 pytest-output.txt)"
+
+          if [ "${{ steps.pytest.outcome }}" = "success" ]; then
+            echo "No test failures -- \`$tally\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # -ra emits one line per failure under this banner. The tracebacks stay
+          # in the step log rather than the summary, which has a 1 MB cap. A
+          # collection error produces no banner, so fall back to the raw tail.
+          detail="$(awk '/^=+ short test summary info/{f=1} f' pytest-output.txt | head -60)"
+          if [ -z "$detail" ]; then
+            detail="$(tail -n 40 pytest-output.txt)"
+          fi
+
+          {
+            echo "**Test failures** -- \`$tally\`"
+            echo
+            echo '```'
+            echo "$detail"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Advisory only. `gate` deliberately does not list this job in `needs`, and
+  # continue-on-error keeps a red result from failing the workflow, so nothing
+  # here can block a merge.
+  #
+  # It reports counts rather than findings on purpose: the codebase carries a
+  # known backlog (~180 pyright errors in src/, ~350 ruff findings), so a full
+  # dump would be unread noise. What is worth watching is whether the numbers
+  # move, which a one-line-per-directory summary makes obvious.
+  #
+  # Both tools are pinned in the `lint` extra, which is what makes a moving
+  # number mean something: with either unpinned, a release could move the count
+  # with no source change and the signal would be worthless.
+  quality:
+    name: type-check and lint (advisory)
+    # On a PR, the policy must pass and, for a fork, a maintainer approve.
+    # On a manual run, both are skipped.
+    needs: [policy, approval]
+    if: >-
+      !cancelled()
+      && (needs.policy.result == 'success'
+          || (github.event_name != 'pull_request_target' && needs.policy.result == 'skipped'))
+      && (needs.approval.result == 'success' || needs.approval.result == 'skipped')
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The PR's head; empty on a manual run, which tests the chosen branch.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          # This job runs the PR's code, which is safe only because the job
+          # holds no secret and a read-only token (see the top of this file).
+          allow-unsafe-pr-checkout: true
+
+      # Test what merging the PR would produce, as GitHub's merge preview
+      # does. A PR that conflicts with its base fails here.
+      - name: Merge the PR's base
+        if: github.event_name == 'pull_request_target'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git -c user.name=ci -c user.email=ci@invalid merge --no-edit --quiet "$BASE_SHA"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package and quality tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,lint]"
+
+      # Basic mode matches .vscode/settings.json, so CI and the editor agree.
+      # The script reports per-file counts rather than the findings themselves,
+      # which is what makes the backlog actionable -- it says which module to
+      # open. It is checked in so the same report can be produced locally:
+      #   python .github/scripts/typecheck_summary.py src test
+      - name: Type check (pyright, basic mode)
+        continue-on-error: true
+        run: python .github/scripts/typecheck_summary.py src test --limit 15
+
+      # Rule selection and the documented exemptions live in [tool.ruff] in
+      # pyproject.toml, so this reproduces exactly what `ruff check src test`
+      # prints on a developer's machine -- there are no rule flags here to drift
+      # out of step with the config. The version goes into the summary because a
+      # count is only comparable against runs that used the same ruff.
+      - name: Lint (ruff)
+        continue-on-error: true
+        run: |
+          {
+            echo
+            echo "## Lint (ruff), by rule"
+            echo
+            echo "\`$(ruff --version)\`, configured by \`[tool.ruff]\` in pyproject.toml."
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          ruff check src test --statistics >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          ruff check src test --statistics || true
+
+  # A release's docs must build: hosted docs are built from release tags, and a
+  # warning here would be a broken version there. It is part of tests-passed,
+  # which every PR needs (see "Documentation site" in the policy doc).
+  docs:
+    name: docs-build
+    # On a PR, the policy must pass and, for a fork, a maintainer approve.
+    # On a manual run, both are skipped.
+    needs: [policy, approval]
+    if: >-
+      !cancelled()
+      && (needs.policy.result == 'success'
+          || (github.event_name != 'pull_request_target' && needs.policy.result == 'skipped'))
+      && (needs.approval.result == 'success' || needs.approval.result == 'skipped')
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The PR's head; empty on a manual run, which tests the chosen branch.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          # This job runs the PR's code, which is safe only because the job
+          # holds no secret and a read-only token (see the top of this file).
+          allow-unsafe-pr-checkout: true
+
+      # Test what merging the PR would produce, as GitHub's merge preview
+      # does. A PR that conflicts with its base fails here.
+      - name: Merge the PR's base
+        if: github.event_name == 'pull_request_target'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git -c user.name=ci -c user.email=ci@invalid merge --no-edit --quiet "$BASE_SHA"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install the package and the docs tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[docs]"
+
+      - name: Build the docs, warnings as errors
+        run: sphinx-build -W -b html docs docs/_build/html
+
+  # What a release ships must install and import: build the sdist and wheel,
+  # install the wheel into an empty environment, and import it from elsewhere so
+  # the source tree cannot stand in for the installed package. It is part of
+  # tests-passed, which every PR needs.
+  package:
+    name: package
+    # On a PR, the policy must pass and, for a fork, a maintainer approve.
+    # On a manual run, both are skipped.
+    needs: [policy, approval]
+    if: >-
+      !cancelled()
+      && (needs.policy.result == 'success'
+          || (github.event_name != 'pull_request_target' && needs.policy.result == 'skipped'))
+      && (needs.approval.result == 'success' || needs.approval.result == 'skipped')
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The PR's head; empty on a manual run, which tests the chosen branch.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          # This job runs the PR's code, which is safe only because the job
+          # holds no secret and a read-only token (see the top of this file).
+          allow-unsafe-pr-checkout: true
+
+      # Test what merging the PR would produce, as GitHub's merge preview
+      # does. A PR that conflicts with its base fails here.
+      - name: Merge the PR's base
+        if: github.event_name == 'pull_request_target'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git -c user.name=ci -c user.email=ci@invalid merge --no-edit --quiet "$BASE_SHA"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build, install into a clean environment, import
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --outdir dist
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/clean/bin/python" -c "import PyPR; print('frlab', PyPR.__version__)"
+
+  # Single aggregate check for branch protection to require. Without this, the
+  # required-checks list has to name every matrix leg by its rendered job name
+  # and needs editing each time the matrix changes.
+  #
+  # Note this depends only on `test`: the advisory quality job is intentionally
+  # excluded, so lint or type findings can never block a merge.
+  gate:
+    name: tests-passed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The one required code check: it passes only once the tests, the docs
+    # build and the package have all passed, so a PR cannot merge while any of
+    # them is running or has failed. quality is advisory and left out.
+    needs: [policy, test, docs, package]
+    # Skipped when the policy failed: nothing was tested, and the PR is already
+    # blocked by branch-policy. Any other way the checks did not run, such as a
+    # rejected approval, fails here, because GitHub counts a skipped required
+    # check as passed.
+    if: ${{ !cancelled() && needs.policy.result != 'failure' }}
+    permissions: {}
+    steps:
+      - name: Verify the code checks succeeded
+        env:
+          TESTS: ${{ needs.test.result }}
+          DOCS: ${{ needs.docs.result }}
+          PACKAGE: ${{ needs.package.result }}
+        run: |
+          echo "tests: $TESTS, docs-build: $DOCS, package: $PACKAGE"
+          for result in "$TESTS" "$DOCS" "$PACKAGE"; do
+            if [ "$result" != "success" ]; then
+              exit 1
+            fi
+          done
