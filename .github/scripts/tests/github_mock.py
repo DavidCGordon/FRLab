@@ -12,9 +12,12 @@ reacting, as in production:
 - a person's clone pushes branches, opens PRs and presses merge buttons. CI's
   branch-policy judges every PR before it is merged, as the required check
   would;
-- every push to ``dev``, a test branch or ``main``, and every deleted test
-  branch, starts CD's jobs as ``.github/workflows/cd.yml`` does: repair, tag,
-  sync, clean up, each only if the one before it succeeded;
+- every push to ``dev``, a test branch or ``main`` starts CD's jobs as
+  ``.github/workflows/cd.yml`` does: prepare works out which of repair, tag,
+  sync and clean up the push needs, and those run in order, each only if no
+  job before it failed. A job prepare skips is run anyway, and must change
+  nothing, so a wrong skip fails the scenario. A deleted branch starts nothing,
+  and creating a test branch skips prepare too, which must then find nothing;
 - every release tag pushed, by CD or a person, starts ``publish.yml``: the
   GitHub Release, and the upload to PyPI. Candidate tags start nothing, and
   neither do CD's ``repair/`` branches.
@@ -31,11 +34,11 @@ from release_tools.flows import (
     FlowError,
     Repo,
     cd_cleanup,
+    cd_prepare,
     cd_publish,
     cd_repair,
     cd_sync,
     cd_tag,
-    on_test_branch_deleted,
     policy_verdict,
 )
 from release_tools.gitcmd import Git
@@ -58,6 +61,7 @@ class Event:
     kind: str                     # "push", "delete" or "tag"
     branch: str
     sha: str = ""
+    created: bool = False         # a push that created its branch
 
 
 class _CDClone(Repo):
@@ -282,19 +286,21 @@ class MockRepository:
         """
         git = self.person.git
         git.run("fetch", "-q", "origin")
-        git.run("checkout", "-q", "-B", branch, f"origin/{branch if self.exists(branch) else start}")
+        created = not self.exists(branch)
+        git.run("checkout", "-q", "-B", branch, f"origin/{start if created else branch}")
         sha = self.person.commit(branch, files, message or f"work on {branch}")
         git.run("push", "-q", "origin", f"{branch}:refs/heads/{branch}")
-        self._events.append(Event("push", branch, sha))
+        self._events.append(Event("push", branch, sha, created))
         self.run_cd()
         return sha
 
     def create(self, branch: str, at: str):
         """Create a branch at a branch's tip or a commit: ``git push origin <at>:refs/heads/<branch>``."""
         sha = self.sha(at)
+        created = not self.exists(branch)
         self.person.git.run("fetch", "-q", "origin")
         self.person.git.run("push", "-q", "origin", f"{sha}:refs/heads/{branch}")
-        self._events.append(Event("push", branch, sha))
+        self._events.append(Event("push", branch, sha, created))
         self.run_cd()
 
     def delete(self, branch: str):
@@ -454,12 +460,16 @@ class MockRepository:
             self.failed_runs.append(f"{job}: {error}")
             return False, None
 
+    def _state(self) -> tuple:
+        """Everything a CD job can change: GitHub's refs, and its PRs and comments."""
+        refs = self.origin.out("for-each-ref", "--format=%(refname) %(objectname)")
+        pulls = sorted((number, pull.state, pull.auto_merge) for number, pull in self.api.pulls.items())
+        return refs, pulls, len(self.api.comments)
+
     def _react(self, event: Event):
         branch, sha = event.branch, event.sha
         if event.kind == "delete":
-            if branch.startswith("test/"):
-                self._run("test-deleted", lambda: on_test_branch_deleted(self.cd, branch))
-            return
+            return                                  # cd.yml has no delete trigger
         if event.kind == "tag":
             # publish.yml: its build job builds the tagged commit, which
             # setuptools-scm gives the tag's version; then the GitHub Release,
@@ -471,15 +481,28 @@ class MockRepository:
             return
         if not (branch in ("dev", "main") or branch.startswith("test/")):
             return
-        ok, _ = self._run("repair", lambda: cd_repair(self.cd, branch, sha))
+        if event.created and branch.startswith("test/"):
+            # cd.yml skips prepare, and so every job, on a test branch's
+            # creation. Prepare must agree that there is nothing to do.
+            _, plan = cd_prepare(self.cd, branch, sha)
+            assert not any(plan.values()), f"CD skips creating {branch}, which had work to do: {plan}"
+            return
+        ok, prepared = self._run("prepare", lambda: cd_prepare(self.cd, branch, sha))
         if not ok:
             return
-        ok, _ = self._run("tag", lambda: cd_tag(self.cd, branch, sha))
-        if not ok:
-            return
-        ok, _ = self._run("sync", lambda: cd_sync(self.cd, branch, sha))
-        if ok:
-            self._run("cleanup", lambda: cd_cleanup(self.cd, branch, sha))
+        _, plan = prepared
+        jobs = {"repair": lambda: cd_repair(self.cd, branch, sha), "tag": lambda: cd_tag(self.cd, branch, sha),
+                "sync": lambda: cd_sync(self.cd, branch, sha), "cleanup": lambda: cd_cleanup(self.cd, branch, sha)}
+        for job, call in jobs.items():
+            if not plan[job]:
+                # cd.yml skips it. Its own logic must agree there is nothing to do.
+                before = self._state()
+                call()
+                assert self._state() == before, f"prepare skipped {job} on {branch}, which had work to do"
+                continue
+            ok, _ = self._run(job, call)
+            if not ok:
+                return
 
     def _auto_merge(self) -> bool:
         """Merge one PR whose auto-merge is on, whose checks pass, and which has no conflicts."""

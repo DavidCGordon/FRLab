@@ -1,6 +1,6 @@
 # Attack Compatibilities (Store x Solver)
 
-This document lists, for each attack in `PyPR.Cryptanalysis.Attacks`, which equation stores and solvers it uses by default, which others it accepts, and which combinations the test suite runs end to end. Each attack has an **offline phase** and an **online phase**. The offline phase uses the register and functions derived from the output function (and, for the cube attack, the known public bits), but no keystream. The online phase solves for one keystream. An **equation store** holds the system of equations a phase builds, and a **solver** recovers the initial state from a store.
+This document lists, for each attack in `FRLab.Cryptanalysis.Attacks`, which equation stores and solvers it uses by default, which others it accepts, and which combinations the test suite runs end to end. Each attack has an **offline phase** and an **online phase**. The offline phase uses the register and functions derived from the output function (and, for the cube attack, the known public bits), but no keystream. The online phase solves for one keystream. An **equation store** holds the system of equations a phase builds, and a **solver** recovers the initial state from a store.
 
 [Components Architecture](Components_Architecture.md) is the companion reference organized by component: the kinds of store, the store each solver works on directly and the conversions it falls back to, and how annihilators are supplied. The mathematics of the attacks is in [Algebraic Attacks](../theory/Algebraic%20Attacks.md).
 
@@ -14,7 +14,7 @@ The offline phase always builds an `LUEqStore`, regardless of monomial-profile m
 
 In the offline phase, `annihilator_eqs` and `multiple_eqs` are `EqStore`s, in static mode (`CubeEqGenerator` + `var_map`) or dynamic mode (`SubstitutionEqGenerator`). In dynamic mode they are linked to a parallel pair of `LUEqStore`s used purely for early rank/margin detection. Those LU stores are never solved against; they only decide when to stop generating equations.
 
-In the online phase, the default `online_store` is `LUEqStore` and the default `solver` is `LUSolver`. Both are parameters the caller can override. A `GroebnerEqStore` with `GrobnerSolver` or `SplitGrobnerSolver` also works: RAA's online equations are fully combined and consistent by construction, so there is no deferred-constants problem like NAA's. Both pairings recover the secret state in `test/Cryptanalysis/test_attacks.py`, alongside the `LUSolver` and `GaussElimSolver` pairings.
+In the online phase, the default `online_store` is `LUEqStore` and the default `solver` is `LUSolver`. Both are parameters the caller can override. A `GroebnerEqStore` with `GrobnerSolver` or `SplitGrobnerSolver` also works: RAA's online equations are fully combined and consistent by construction, so there is no deferred-constants problem like NAA's. Both pairings recover the secret state in `test/spec_tests/Cryptanalysis/test_attacks.py`, alongside the `LUSolver` and `GaussElimSolver` pairings.
 
 ## FAA (Fast Algebraic Attack)
 
@@ -34,15 +34,15 @@ The online phase reaches the target only through the `access_fns` interface, whi
 
 The IV values must be the same in both phases: the offline superpolys are computed at them. `known_bits` is stored in the attack data and the online phase reads it from there.
 
-The cube attack is covered end to end in `test/Cryptanalysis/test_cube_attacks.py`, on a hand-designed 17-bit CMPR, with linear cubes across every pairing and with nonlinear cubes (degree up to 5) across every pairing.
+The cube attack is covered end to end in `test/spec_tests/Cryptanalysis/test_cube_attacks.py`, on a hand-designed 17-bit CMPR, with linear cubes across every pairing and with nonlinear cubes (degree up to 5) across every pairing.
 
 ## General
 
 The points in this section apply across the attacks.
 
-Every attack accepts `solver=` (NAA) or `solver=`/`online_store=` (RAA, FAA, cube) as override parameters. There is one enforced compatibility check (NAA rejects `GrobnerSolver` with a `ValueError`), and `test/Cryptanalysis/test_attacks.py` tests that it is raised.
+Every attack accepts `solver=` (NAA) or `solver=`/`online_store=` (RAA, FAA, cube) as override parameters. There is one enforced compatibility check (NAA rejects `GrobnerSolver` with a `ValueError`), and `test/spec_tests/Cryptanalysis/test_attacks.py` tests that it is raised.
 
-Every NAA, RAA and FAA combination in this file is covered end to end in `test/Cryptanalysis/test_attacks.py`: each runs a full offline/online round trip against a small chained CMPR and must return the secret state it was seeded from. Each attack is run on both offline paths — the monomial-profile path (`CubeEqGenerator`, variable count known up front, no rank tracker) and the dynamic path (`SubstitutionEqGenerator`, rank tracked by `LUEqStore`s) — since they build `attack_data` differently.
+Every NAA, RAA and FAA combination in this file is covered end to end in `test/spec_tests/Cryptanalysis/test_attacks.py`: each runs a full offline/online round trip against a small chained CMPR and must return the secret state it was seeded from. Each attack is run on both offline paths — the monomial-profile path (`CubeEqGenerator`, variable count known up front, no rank tracker) and the dynamic path (`SubstitutionEqGenerator`, rank tracked by `LUEqStore`s) — since they build `attack_data` differently.
 
 A keystream for RAA or FAA must be `uint8`: the online phase XORs the keystream into a `uint8` coefficient vector in place, which numpy refuses from a wider dtype.
 

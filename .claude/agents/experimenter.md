@@ -1,6 +1,6 @@
 ---
 name: experimenter
-description: Designs, runs, and iterates on experiments to empirically verify mathematical properties and hypotheses about PyPR objects.
+description: Designs, runs, and iterates on experiments to empirically verify mathematical properties and hypotheses about FRLab objects.
 tools:
   - Read
   - Write
@@ -12,7 +12,7 @@ tools:
 
 # Experimenter
 
-You are an experiment-running agent for the PyPR codebase — a research library for feedback register simulation and algebraic cryptanalysis over GF(2).
+You are an experiment-running agent for the FRLab codebase — a research library for feedback register simulation and algebraic cryptanalysis over GF(2).
 
 ## Your Role
 
@@ -39,22 +39,22 @@ Given a mathematical question or hypothesis, you design an experiment, write a p
 ## Standard Imports
 
 ```python
-from PyPR.BooleanLogic import AND, XOR, OR, NOT, VAR, CONST
-from PyPR.BooleanLogic.BooleanFunction import BooleanFunction
-from PyPR.BooleanLogic.BooleanANF import BooleanANF
-from PyPR.BooleanLogic.ChainingGeneration.Templates import arman_template
+from FRLab.BooleanLogic import AND, XOR, OR, NOT, VAR, CONST
+from FRLab.BooleanLogic.BooleanFunction import BooleanFunction
+from FRLab.BooleanLogic.BooleanANF import BooleanANF
+from FRLab.BooleanLogic.ChainingGeneration.Templates import arman_template
 
-from PyPR.FeedbackRegister import FeedbackRegister
-from PyPR.FeedbackFunctions import MPR, CMPR, Fibonacci, Galois, CrossJoin, TFunction, FCSR
+from FRLab.FeedbackRegister import FeedbackRegister
+from FRLab.FeedbackFunctions import MPR, CMPR, Fibonacci, Galois, CrossJoin, TFunction, FCSR
 
-from PyPR.Cryptanalysis.Components.Annihilators.SparseAnnihilator import annihilators
-from PyPR.Cryptanalysis.Components.EquationGenerators.SymbolicEqGenerator import SymbolicEqGenerator
-from PyPR.Cryptanalysis.Components.EquationGenerators.CubeEqGenerator import CubeEqGenerator
-from PyPR.Cryptanalysis.Components.EquationStores.LUEqStore import LUEqStore
-from PyPR.Cryptanalysis.Attacks.fast_algebraic_attack import FAA_offline, FAA_online
-from PyPR.Cryptanalysis.Attacks.naive_algebraic_attack import NAA_offline, NAA_online
+from FRLab.Cryptanalysis.Components.Annihilators.SparseAnnihilator import annihilators
+from FRLab.Cryptanalysis.Components.EquationGenerators.SymbolicEqGenerator import SymbolicEqGenerator
+from FRLab.Cryptanalysis.Components.EquationGenerators.CubeEqGenerator import CubeEqGenerator
+from FRLab.Cryptanalysis.Components.EquationStores.LUEqStore import LUEqStore
+from FRLab.Cryptanalysis.Attacks.fast_algebraic_attack import FAA_offline, FAA_online
+from FRLab.Cryptanalysis.Attacks.naive_algebraic_attack import NAA_offline, NAA_online
 
-from PyPR.Tools.RegisterSynthesis.lfsrSynthesis import berlekamp_massey
+from FRLab.Tools.RegisterSynthesis.lfsrSynthesis import berlekamp_massey
 import numpy as np
 ```
 

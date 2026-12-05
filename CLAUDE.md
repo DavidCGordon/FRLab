@@ -18,7 +18,7 @@ These changes are mechanical and can be made confidently:
 - `__init__.py` re-exports
 - Serialization boilerplate (`to_JSON` / `from_JSON` / `generate_ids`)
 - Test infrastructure (fixtures, parametrization, file I/O scaffolding)
-- Adding progress reporting (`log.stage` / `log.step` / `log.progress` / log lines from `PyPR.Reporting`) to existing code
+- Adding progress reporting (`log.stage` / `log.step` / `log.progress` / log lines from `FRLab.Reporting`) to existing code
 
 ### Domain-Sensitive Edits (ask first or use the code-theory-guard)
 
@@ -35,7 +35,7 @@ The user is the domain expert — lean on them for mathematical questions.
 
 ## Overview
 
-PyPR is a Python research library for simulating and cryptanalyzing feedback registers (LFSRs, NFSRs, CMPRs, FCSRs, MPRs). It provides register simulation, boolean function algebra, period analysis, LFSR synthesis, and multiple algebraic attack implementations.
+FRLab is a Python research library for simulating and cryptanalyzing feedback registers (LFSRs, NFSRs, CMPRs, FCSRs, MPRs). It provides register simulation, boolean function algebra, period analysis, LFSR synthesis, and multiple algebraic attack implementations.
 
 ## Setup & Development
 
@@ -47,19 +47,38 @@ Requires Python 3.12+. Key dependencies: `numba` (JIT), `numpy`, `galois` (finit
 
 ## Branches and Releases
 
-(Not yet rehearsed on GitHub.) The mainlines are `dev`, the staged release `test/M.m.0`, and `main`. **Squash into a mainline; merge commit between mainlines.** Side branches start from the mainline they merge into and are squashed back: `feature/`, `bugfix/`, `chore/` into `dev`; `testfix/`, `chore/` into the staged test branch; `hotfix/M.m.p` into `main`. A PR from one mainline into another (`dev` into a test branch, a test branch into `main`, `main` back into `dev` or a test branch), and every `sync/` and `repair/` branch, takes a merge commit; the `merge-policy` check names the button. Never commit to a mainline directly. A conflict between mainlines is resolved on `sync/<source>-to-<destination>` (such as `sync/main-to-dev` or `sync/dev-to-0.4.0`), made from the destination with the source merged in. The only workflows are CI (`branch-policy` judges every PR), CD (reacts to pushes to the mainlines, never hotfix branches: repairs a mistaken squash, tags test-branch candidates and releases, opens the PR from `main` after a release or hotfix, deletes merged side branches) and Publish (`publish.yml`, on a release tag only: builds it, publishes the GitHub Release and uploads to PyPI; candidates are never published). CD never pushes to, creates or deletes a mainline, and test branches are created and deleted by people. **The version comes from the git tags** (setuptools-scm): no file holds it, the branch name (`test/M.m.0`, `hotfix/M.m.p`) chooses it, and only CD makes `v*` tags. Release notes live in `docs/changelog/M.m.p.md`, one file per version, written on the test or hotfix branch, never on `dev`. Full rules, rationale, and edge cases: `docs/Branch and Release Policy.md`.
+(Not yet rehearsed on GitHub.) The mainlines are `dev`, the staged release `test/M.m.0`, and `main`. **Squash into a mainline; merge commit between mainlines.** Side branches start from the mainline they merge into and are squashed back: `feature/`, `bugfix/`, `chore/` into `dev`; `testfix/`, `chore/` into the staged test branch; `hotfix/M.m.p` into `main`. A PR from one mainline into another (`dev` into a test branch, a test branch into `main`, `main` back into `dev` or a test branch), and every `sync/` and `repair/` branch, takes a merge commit; the `merge-policy` check names the button. Never commit to a mainline directly. A conflict between mainlines is resolved on `sync/<source>-to-<destination>` (such as `sync/main-to-dev` or `sync/dev-to-0.4.0`), made from the destination with the source merged in. The only workflows are CI (`branch-policy` judges every PR), CD (reacts to pushes to the mainlines, never hotfix branches or deleted branches, and skips every job on the push that creates a test branch; otherwise a `prepare` job works out which of its jobs the push needs and the rest show as skipped; it repairs a mistaken squash, tags test-branch candidates and releases, opens the PR from `main` after a release or hotfix, deletes merged side branches) and Publish (`publish.yml`, on a release tag only: builds it, publishes the GitHub Release and uploads to PyPI; candidates are never published). CD never pushes to, creates or deletes a mainline, and test branches are created and deleted by people; abandoning a release is only deleting its test branch. **The version comes from the git tags** (setuptools-scm): no file holds it, the branch name (`test/M.m.0`, `hotfix/M.m.p`) chooses it, and only CD makes `v*` tags. Release notes live in `docs/changelog/M.m.p.md`, one file per version, written on the test or hotfix branch, never on `dev`. **Before committing on a side branch or opening a PR, run the `change-notes` skill**: it writes the change's notes where the policy puts them (notes are batched: they are written only on a test or hotfix branch, and work bound for `dev` gets none, only a PR title, label and `Fixes #N` for the notes to be written from later) and ends your message with a **Change notes** line telling the user what was written. Full rules, rationale, and edge cases: `docs/Branch and Release Policy.md`.
 
 ## Running Tests
 
-The suite is **pytest**-based — about 1,500 tests across `test/`, mirroring the `src/` structure, plus the release tooling's tests in `.github/scripts/tests/` (they build throwaway git repositories, and play the policy end to end against a mock of GitHub, `github_mock.py`; see `docs/Branch and Release Policy.md`). Plain `pytest` runs both.
+The suite is **pytest**-based — about 1,500 tests in `test/`, plus the release tooling's tests in `.github/scripts/tests/` (they build throwaway git repositories, and play the policy end to end against a mock of GitHub, `github_mock.py`; see `docs/Branch and Release Policy.md`). Each tree is split into `spec_tests/` and `delta_tests/` (see below); `test/spec_tests/` mirrors the `src/` structure. Plain `pytest` runs everything.
 
 ```bash
-pip install -e ".[dev]"        # installs pytest
-pytest                         # whole suite (~1 min)
-pytest test/Cryptanalysis      # one subtree
-pytest -k monomial_profile     # by name
-pytest -m "not slow"           # skip tests marked @pytest.mark.slow
+pip install -e ".[dev]"                   # installs pytest
+pytest                                    # whole suite (~1 min)
+pytest test/spec_tests/Cryptanalysis      # one subtree
+pytest -k monomial_profile                # by name
+pytest -m "not slow"                      # skip tests marked @pytest.mark.slow
+pytest test/delta_tests .github/scripts/tests/delta_tests   # only the delta tests
 ```
+
+### Spec tests and delta tests
+
+- **Spec tests** (`test/spec_tests/`, `.github/scripts/tests/spec_tests/`) state what the code is meant to do, for as long as that is the design. Nearly every test is one. A spec test would still be right, and still worth reading, if nobody remembered what the code used to do.
+- **Delta tests** (`test/delta_tests/`, `.github/scripts/tests/delta_tests/`) exist only to see one change through: they check that something the change removed or replaced is really gone (a function, command, trigger, attribute, module-level name, file), or that something written before the change still works across it. They say nothing about the design that the spec tests do not. Once the change is on `main`, they have done their job.
+
+**Which to write.** Ask whether the assertion is about the design or about the old code. "NAA rejects `GrobnerSolver`", "a PR into `dev` may not edit an unreleased version's notes", "stores that do not filter have no `num_determined`", and a regression test for a fixed bug all state the design: they are **spec tests, even though they are negative**, and even when a change prompted them. "CD has no `delete` trigger any more" or "the `test-deleted` command is gone" only make sense to someone who knew the old code: those are delta tests. When a change removes or replaces behavior, restate the new design positively in the spec tests (the exact set of triggers, not "no `delete` trigger"), and put each "the old thing is gone" check in `delta_tests/`. Never fold a removal check into a spec test, and never move a spec test to `delta_tests/` to get rid of it.
+
+**Writing one.** One file per change, named for it (`test_<what>_migration.py`, `test_<what>_no_longer_<…>.py`), with a basename unique across its tree (`test/` has no `__init__.py`, so pytest needs unique basenames). Its module docstring starts `Delta:`, says what used to happen and what happens now, names the spec tests that specify the new behavior, and ends `Delete this file once the change is on main.` A fixture only a delta test reads lives beside it, is found relative to `__file__`, and is deleted with it. Keep delta tests narrow and cheap.
+
+**Deleting one.** A delta test may be deleted, with no further review, once the change it guards is on `main`, that is, once it has been released. The commit that added the file is then an ancestor of `main` (commits from `dev` reach `main` through merge commits, so the check holds):
+
+```bash
+git fetch origin
+git merge-base --is-ancestor "$(git log --diff-filter=A --format=%H -1 -- <file>)" origin/main && echo "on main: delete it"
+```
+
+Prune them in a `chore/` PR into `dev`, for example after a release, together with any fixture they alone read. A delta test whose change is not on `main` yet stays.
 
 Both `test_*.py` and `*_test.py` are collected; see `[tool.pytest.ini_options]` in
 `pyproject.toml` for the collection rules and the registered markers.
@@ -75,7 +94,7 @@ Mark anything long-running with `@pytest.mark.slow` so it can be deselected with
 `-m "not slow"`. CI runs the full suite; the marker exists to keep local
 iteration fast.
 
-CI runs this same suite on every PR — see `.github/workflows/ci.yml`.
+CI runs this same suite on every PR, delta tests included: it calls plain `pytest`, so the `testpaths` in `pyproject.toml` decide what runs. Do not narrow that invocation or exclude a folder; `test_ci_workflow.py` fails if either happens. See `.github/workflows/ci.yml`.
 
 ## Linting
 
@@ -121,13 +140,13 @@ there with a comment saying which assumption fails here.
 
 ### Core Classes
 
-**`FeedbackRegister`** (`src/PyPR/FeedbackRegister.py`) — the main simulation class. Takes a register width and a `FeedbackFunction`, then provides:
+**`FeedbackRegister`** (`src/FRLab/FeedbackRegister.py`) — the main simulation class. Takes a register width and a `FeedbackFunction`, then provides:
 - `.seed(state)` — set initial state
 - `.clock()` / `.run(limit)` — advance one or many cycles
 - `.period()` — detect period (four variants: compiled/uncompiled × safe/unsafe, using Brent's algorithm)
 - `.to_JSON()` / `.from_JSON()` / `.to_file()` / `.from_file()` — serialization
 
-**`FeedbackFunction`** (`src/PyPR/FeedbackFunctions/FeedbackFunction.py`) — abstract base class for state update logic. Concrete types:
+**`FeedbackFunction`** (`src/FRLab/FeedbackFunctions/FeedbackFunction.py`) — abstract base class for state update logic. Concrete types:
 - `MPR` / `CMPR` — Mersenne Product Register and Composite variant (GF(2^n) operations)
 - `Fibonacci` / `Galois` — LFSR variants
 - `FCSR` — Feedback Carry Shift Register
@@ -135,7 +154,7 @@ there with a comment saying which assumption fails here.
 
 All feedback functions hold a `fn_list: list[BooleanFunction]` and support `.compile()` for numba JIT optimization.
 
-**`BooleanFunction`** (`src/PyPR/BooleanLogic/BooleanFunction.py`) — DAG-based boolean function representation. Supports:
+**`BooleanFunction`** (`src/FRLab/BooleanLogic/BooleanFunction.py`) — DAG-based boolean function representation. Supports:
 - `.eval(state)` — evaluate on a bit-state
 - `.translate_ANF()` — convert to Algebraic Normal Form (`BooleanANF`)
 - Code generation: C, VHDL, Python, LaTeX
@@ -145,7 +164,7 @@ All feedback functions hold a `fn_list: list[BooleanFunction]` and support `.com
 ### Module Map
 
 ```
-src/PyPR/
+src/FRLab/
 ├── FeedbackRegister.py          # main simulation class
 ├── FeedbackFunctions/           # register update logic (MPR, CMPR, FCSR, etc.)
 ├── BooleanLogic/                # boolean function DAG, ANF, gates, SAT
@@ -291,11 +310,12 @@ Each agent answers exactly one question:
 
 ### Skills (`.claude/commands/`)
 
-- **`/pypr-api`** — Comprehensive API reference for all PyPR classes and functions.
-- **`/pypr-probe`** — Guide for writing and running quick experiment scripts.
+- **`/frlab-api`** — Comprehensive API reference for all FRLab classes and functions.
+- **`/frlab-probe`** — Guide for writing and running quick experiment scripts.
 - **`/theory-context`** — Load relevant theory docs before editing a module.
 - **`/attack-setup`** — Guided workflow for constructing attack experiments with correct component wiring.
 - **`docs-audit`** (`.claude/skills/docs-audit/SKILL.md`) — Scan code, docs, docstrings, tests, and Git history for drift or corrected mathematical assumptions, then synchronize the relevant documentation and pointers.
+- **`change-notes`** (`.claude/skills/change-notes/SKILL.md`) — Write a change's release notes at the step of the release cycle where the policy puts them (PR title for `dev`, `docs/changelog/M.m.p.md` on a test or hotfix branch), and report them to the user. Run it before committing on a side branch or opening a PR.
 
 ## Knowledge Base
 

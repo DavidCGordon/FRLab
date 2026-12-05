@@ -1,6 +1,6 @@
 # Cryptanalysis/Components Architecture
 
-`src/PyPR/Cryptanalysis/Components/` has five subdirectories: `EquationStores/`,
+`src/FRLab/Cryptanalysis/Components/` has five subdirectories: `EquationStores/`,
 `Adapters/`, `Annihilators/`, `EquationGenerators/` and `EquationSolving/`. This
 document describes what each one provides and how they interoperate: which
 representations feed into which, which store each solver works on directly and
@@ -123,7 +123,7 @@ There are two independent implementations, both exposing
 - **`SparseAnnihilator.py`** — self-contained symbolic algorithm (Möller-style,
   operating directly on `BooleanANF` monomials), **no dependency on any
   EquationStore**. This is the implementation the attack tests use
-  (`test/Cryptanalysis/test_attacks.py`).
+  (`test/spec_tests/Cryptanalysis/test_attacks.py`).
 - **`GaussianAnnihilator.py`** — a linear-algebra approach that **does**
   depend on `EquationStores`/`EquationSolving`: it inserts degree-bounded
   candidate monomials into an `LUEqStore` (dependence check) and two
@@ -219,6 +219,6 @@ problem exists for them and no solver needs to be excluded. Both default to
 override either. A caller can pass `GrobnerSolver`/`SplitGrobnerSolver` with a
 `GroebnerEqStore` as FAA/RAA's `online_store`, and it works (via
 `to_anf_list` conversion where needed).
-`test/Cryptanalysis/test_attacks.py` runs exactly that combination, with both
+`test/spec_tests/Cryptanalysis/test_attacks.py` runs exactly that combination, with both
 `GrobnerSolver` and `SplitGrobnerSolver`, and requires the full round trip to
 recover the secret state.

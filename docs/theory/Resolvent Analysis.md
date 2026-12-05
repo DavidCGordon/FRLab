@@ -71,7 +71,7 @@ $$(D^{-1}I \oplus U)^{-1} = D\,(I \oplus UD)^{-1}:$$
 
 the Z-convention resolvent is $D$ (equivalently $z^{-1}$) times the D-convention resolvent. The vectors they multiply differ by the inverse factor, $C(D) \oplus D^{-1}B[0] = D^{-1}\bigl(DC(D) \oplus B[0]\bigr)$, so both products are the same $B(D)$. The choice of convention is cosmetic; it matters only for matching the notation of a particular proof when generating an example for it.
 
-The entries of these matrices are elements of $\text{GF}(2)[[D]]$ — formal power series over GF(2). In code, the entries are `BooleanGF` objects (`PyPR.BooleanLogic.BooleanGF`), which represent them as quotients of polynomials in $D$. Their eigenstructure feeds the root/multiplicity calculation described in [Root Multiplicities and Jordan Decomposition](Root%20Multiplicities%20and%20Jordan%20Decomposition.md).
+The entries of these matrices are elements of $\text{GF}(2)[[D]]$ — formal power series over GF(2). In code, the entries are `BooleanGF` objects (`FRLab.BooleanLogic.BooleanGF`), which represent them as quotients of polynomials in $D$. Their eigenstructure feeds the root/multiplicity calculation described in [Root Multiplicities and Jordan Decomposition](Root%20Multiplicities%20and%20Jordan%20Decomposition.md).
 
 ## The Propagation Matrix
 
@@ -87,7 +87,7 @@ $$(I \oplus UD)^{-1} = \sum_{t \geq 0} U^t D^t,$$
 
 so the resolvent entry $(i, j)$ is nonzero if and only if $(U^t)_{i,j} = 1$ for some $t \geq 0$. Identify the block state with $\mathbb{F}_2[x]/P$, so that the coordinate vector $e_j$ is the element $x^j$. Then $U^t e_j = x^{t+j}$. The element $x$ is invertible because $P(0) = 1$, which holds for the primitive polynomials that MPR blocks use, and it has finite multiplicative order $N$. For any $i$ and $j$, choose $t \geq 0$ with $t \equiv i - j \pmod{N}$; then $U^t e_j = x^{i} = e_i$, so $(U^t)_{i,j} = 1$. $\square$
 
-**Other update polynomials.** An MPR built with a non-default `update_poly` has $U$ equal to multiplication by some other element $u$, and the propagation matrix need not be all ones. The first step of the proof still applies: entry $(i, j)$ is 1 exactly when $x^i$ appears in $u^t x^j$ for some $t \geq 0$. With $u = 1$, $U$ is the identity and the mask is the identity matrix. With $P = x^4 + x + 1$ and $u = x + x^3$ the mask has 13 ones out of 16. Both cases are asserted in `test/Tools/linear_complexity_test.py`.
+**Other update polynomials.** An MPR built with a non-default `update_poly` has $U$ equal to multiplication by some other element $u$, and the propagation matrix need not be all ones. The first step of the proof still applies: entry $(i, j)$ is 1 exactly when $x^i$ appears in $u^t x^j$ for some $t \geq 0$. With $u = 1$, $U$ is the identity and the mask is the identity matrix. With $P = x^4 + x + 1$ and $u = x + x^3$ the mask has 13 ones out of 16. Both cases are asserted in `test/spec_tests/Tools/linear_complexity_test.py`.
 
 `CMPR.propagation_matrices` computes the masks from the resolvent matrices, whose entries are `BooleanGF` fractions; an entry counts as nonzero when its numerator is nonzero.
 
@@ -97,5 +97,5 @@ In the entries below, `C` is a `CMPR` instance.
 
 - `C.update_matrices` — list of update matrices $U$, one per block.
 - `C.resolvent_matrices` — list of resolvent matrices $(I \oplus UD)^{-1}$, one per block. It is a property and takes no arguments.
-- `generate_resolvent_example(cmpr, use_z_convention=False)` in `PyPR.Tools.ResolventSolving` — `cmpr` is a `FeedbackRegister` whose feedback function is a CMPR. The function returns a dictionary of the transforms that appear in the derivations above. With `use_z_convention=True` it multiplies each resolvent matrix by $D$ and the combined input vector by $z = D^{-1}$, which is the Z-convention form.
+- `generate_resolvent_example(cmpr, use_z_convention=False)` in `FRLab.Tools.ResolventSolving` — `cmpr` is a `FeedbackRegister` whose feedback function is a CMPR. The function returns a dictionary of the transforms that appear in the derivations above. With `use_z_convention=True` it multiplies each resolvent matrix by $D$ and the combined input vector by $z = D^{-1}$, which is the Z-convention form.
 - `C.propagation_matrices` — the support masks of the resolvent matrices, one per block, as `uint8` arrays.

@@ -1,7 +1,7 @@
 # T-Functions
 
 This page describes `TFunction` (`FeedbackFunctions/TFunction.py`), the feedback
-function PyPR provides for triangular state-update maps: what a T-function is,
+function FRLab provides for triangular state-update maps: what a T-function is,
 which one the constructor builds, the bit order it uses, and how the class sits
 inside the `CMPR` interface. The period and linear-complexity theory of
 T-functions is developed in
@@ -55,7 +55,7 @@ $x_1' = 1 \oplus x_2 = 0$, and $x_0' = 0 \oplus x_1 x_2 = 1$.
 
 Because the counter passes through every residue modulo $2^n$ before returning,
 the state space is a single cycle of length $2^n$. The tests in
-`test/FeedbackFunctions/TFunction/tfunction_test.py` check all three statements
+`test/spec_tests/FeedbackFunctions/TFunction/tfunction_test.py` check all three statements
 at $n = 4$: the represented integer increases by one per clock, sixteen distinct
 states are visited, and the period is $16$.
 
@@ -109,8 +109,8 @@ following.
 ## Usage
 
 ```python
-from PyPR.FeedbackFunctions import TFunction
-from PyPR.FeedbackRegister import FeedbackRegister
+from FRLab.FeedbackFunctions import TFunction
+from FRLab.FeedbackRegister import FeedbackRegister
 
 T = TFunction(4)                    # 4-bit counter, bit 3 least significant
 reg = FeedbackRegister(0, T)        # seeded with the zero state
@@ -123,7 +123,7 @@ for state in reg.run(compiled=False, limit=16):
 | | |
 |---|---|
 | `FeedbackFunctions/TFunction.py` | `TFunction`, `induction_order`, `root_expressions`, `monomial_profiles` |
-| `test/FeedbackFunctions/TFunction/tfunction_test.py` | counter behaviour, period, use as a `CMPR` component |
+| `test/spec_tests/FeedbackFunctions/TFunction/tfunction_test.py` | counter behaviour, period, use as a `CMPR` component |
 
 ## References
 

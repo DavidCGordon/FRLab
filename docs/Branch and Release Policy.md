@@ -2,9 +2,7 @@
 
 **Status:** draft. The release tooling in `.github/` implements this document;
 it has not yet been rehearsed on GitHub, and publishing to PyPI is not yet set
-up (see [Repository setup](#repository-setup)). It replaces
-[Branching and Releases](Branching%20and%20Releases.md), which describes the
-tooling's earlier design, once it has been rehearsed.
+up (see [Repository setup](#repository-setup)).
 
 This document says how a change becomes a release: what you do, in what order,
 and what happens automatically. The common tasks come first, then reference
@@ -30,6 +28,7 @@ gap in this document and raise it.
   - [Release notes](#release-notes)
   - [Tags and candidates](#tags-and-candidates)
   - [Documentation site](#documentation-site)
+  - [Workflow security](#workflow-security)
 - [Problems and questions](#problems-and-questions)
 - [Why the rules are what they are](#why-the-rules-are-what-they-are)
 - [Repository setup](#repository-setup)
@@ -255,7 +254,8 @@ branch first.
 
 A hotfix can ship while a release is staged. The staged release receives the fix
 through the PR from `main`, and `dev` receives it when that release ships. If
-that release is abandoned instead, CD opens a PR from `main` into `dev` then.
+that release is abandoned instead, see
+[How do I abandon the staged release?](#problems-and-questions).
 
 ### PRs from main
 
@@ -277,7 +277,10 @@ joins the open PR, and CD never opens a second one into the same branch.
 | a release | `dev` | the release's test fixes, notes and version, and any hotfixes it received |
 | a hotfix, with a release staged | the staged release | the hotfix |
 | a hotfix, with nothing staged | `dev` | the hotfix, and any earlier hotfix `dev` lacks |
-| a staged release abandoned | `dev`, if it lacks `main` | the hotfixes that only the abandoned release had received |
+
+You can also open a PR from `main` into `dev` yourself, whenever `dev` lacks
+something `main` has, such as the hotfixes of an abandoned release. Merge it
+with a merge commit, like any PR between mainlines.
 
 ### Resolve a conflict between mainlines
 
@@ -397,11 +400,17 @@ version is higher than the latest release and has no tag. At most one may be.
 ### CD: what happens on a push
 
 The workflow **CD** runs once for every push to `dev`, a test branch, or
-`main`, and once for every deleted test branch. It does not run on hotfix
-branches (see [Which copy runs](#which-copy-runs)).
+`main`. It does not run on hotfix branches (see
+[Which copy runs](#which-copy-runs)), nor when a branch is deleted. On the push
+that creates a test branch it skips every job, prepare included: the branch
+starts at `main`'s tip, a release commit, so it merged no PR and has nothing to
+tag or clean up.
 
-For a push that merged a PR, CD finds the PR, then runs these jobs in order.
-Each runs only if the one before it succeeded or had nothing to do:
+Its first job, **prepare**, finds the PR the push
+merged, and works out which of the jobs below have something to do. It changes
+nothing, and holds no key. The jobs it names then run in order; the others
+show as **skipped**, so a run's graph shows what CD did. A job that fails stops
+the jobs after it.
 
 1. **repair**: if the PR needed a merge commit and was squashed, open its
    repair PR, and stop. The run for the repair PR's merge does the rest, for
@@ -410,7 +419,7 @@ Each runs only if the one before it succeeded or had nothing to do:
    release tag starts [Publish](#publishing).
 3. **sync**: after a release or a hotfix, open the PR from `main` (see
    [PRs from main](#prs-from-main)).
-4. **clean up**: delete the PR's side branch, or, after a release, close the
+4. **cleanup**: delete the PR's side branch, or, after a release, close the
    PRs still open into the released test branch.
 
 | Push | CD does |
@@ -421,7 +430,8 @@ Each runs only if the one before it succeeded or had nothing to do:
 | a PR merged into `dev` | deletes the side branch |
 | a PR that needed a merge commit was squashed | opens its repair PR, and nothing else |
 | a PR from `main`, or a `sync/main-to-…` PR, merged into `dev` or a test branch | if the branch still lacks `main`'s tip, opens the next PR from `main`; deletes a `sync/` branch |
-| a test branch deleted | if no release is staged and `dev` lacks `main`'s tip, opens a PR from `main` into `dev` |
+| creating a test branch | nothing: every job is skipped, prepare included |
+| any other push that merged no PR | nothing: every job after prepare is skipped |
 
 A repair PR into `main` never falls behind `main`: while one is open, no other
 PR into `main` can pass `branch-policy`.
@@ -450,7 +460,6 @@ GitHub runs a different copy of a workflow file depending on what starts it:
 |---|---|---|
 | CI | a PR (`pull_request_target`) | `main`'s, whatever the PR's base |
 | CD | a push to `dev`, a test branch or `main` | the pushed commit's |
-| CD | a deleted test branch (`delete`) | `main`'s |
 | Publish | a release tag | the tagged commit's, which is on `main` |
 
 So every copy that runs arrived through a merged PR. CD runs only on branches
@@ -581,6 +590,77 @@ You choose a version only by naming a branch, `test/0.4.0` or `hotfix/0.4.1`;
 - Every PR builds the documentation with warnings treated as errors, so a
   release's documentation always builds.
 
+The Read the Docs settings that do this are in
+[Repository setup](#repository-setup).
+
+### Workflow security
+
+The repository is public, so anyone can open a PR from a fork, and CD holds the
+App's key. Every workflow here runs in GitHub's privileged context: CI on
+`pull_request_target` and by hand, CD on `push`, Publish on a tag
+`push`. Such runs can reach secrets and a write token. None runs on
+`pull_request` or `workflow_run`.
+
+The known attack on this setup, a "pwn request", is any way of making a
+privileged workflow act on a PR author's choices. It has three routes, and a
+rule closes each:
+
+| Route | How it works | Rule |
+|---|---|---|
+| Running the PR's code | A privileged job checks out a PR and installs, builds, tests or imports it, so the PR's code runs with whatever the job holds. | Only CI's code checks run a PR's code, and they hold no secret and a token that can only read. `branch-policy` reads the PR's branches, commits and files as git objects, parses them as data, and never checks out the PR. Every CD job checks out `main` and runs `main`'s copy of the tooling, never a PR's (see [Which copy runs](#which-copy-runs)). |
+| Command injection through event text | A PR title or branch name written into a `run:` script with `${{ … }}` is executed by the shell. Git allows `$`, `(`, `)`, `;` and `\|` in branch names, and a fork's branches are not bound by this repository's rulesets, so `feature/$(curl …)` can arrive in a PR. | Event text never appears in a script. It reaches scripts only as environment variables, read by Python as data. `branch-policy` also rejects branch names containing anything but letters, digits, `.`, `_`, `-` and `/`. |
+| Trusting what a PR's run produced | A privileged job uses a cache or artifact that a PR's run wrote, or acts on a `workflow_run` event that a fork's PR triggered. | CI's runs can read the default branch's cache, never write it. CD and Publish use no cache, and Publish downloads only the artifacts its own run built. No workflow runs on `workflow_run`. CD runs on `push`, and a fork cannot push to this repository: a fork's `test/0.4.0` lives in the fork. |
+
+Further layers, so that a single mistake does not expose anything:
+
+- **Narrow credentials.** Each workflow grants its built-in token nothing by
+  default (`permissions: {}`), and each job declares only what it needs. Each
+  token minted from the App asks only for the permissions its job needs. CD's
+  `prepare` job, which only reads, holds no key at all: it uses the run's own
+  read-only token. `actions/checkout` runs with `persist-credentials: false`, so no token is
+  left in `.git/config`.
+- **No stored PyPI credential.** Publish uploads through trusted publishing
+  (see [Publishing](#publishing)), with a short-lived identity token that only
+  its `pypi` job may request. That job checks out no code.
+- **Pinned actions.** Every action is pinned to a commit hash, not a version
+  tag: a tag can be moved to point at different code, a commit hash cannot.
+  The actions are GitHub's own (`actions/checkout`, `actions/setup-python`,
+  `actions/create-github-app-token`, `actions/upload-artifact`,
+  `actions/download-artifact`) and PyPA's `pypa/gh-action-pypi-publish`.
+- **Checkout refuses fork code where it is unsafe.** From v7,
+  `actions/checkout` will not check out a fork's PR code under
+  `pull_request_target` unless `allow-unsafe-pr-checkout` is set. Only CI's
+  code checks set it, and each of them waits for `branch-policy` and, for a
+  fork, the maintainer's approval.
+- **Required checks come from GitHub Actions.** The rulesets accept
+  `branch-policy` and `tests-passed` only from GitHub Actions, as their source.
+
+**Two approval buttons look alike; press only one.** On a fork's PR, GitHub
+can offer two:
+
+- **Review deployments**, on a CI run: CI's own `maintainer approval` job, in
+  the environment `external-pr`. Approve it once you have read the PR; it
+  starts the code checks.
+- **Approve and run workflows**: GitHub's approval for runs on the
+  `pull_request` trigger, which the repository requires for all external
+  contributors. No workflow here uses that trigger, so the button appears only
+  when the PR adds a workflow of its own. Never press it: that workflow would
+  run from GitHub Actions too, and could report a check named `tests-passed`.
+
+GitHub's approval setting for forks does not cover `pull_request_target`,
+which is why CI has its own approval job. For PRs from this repository's own
+branches, whose authors can already push here and edit workflows, the checks
+guard against mistakes rather than against the author.
+
+`.github/scripts/tests/spec_tests/test_ci_workflow.py` fails if any of this drifts: a
+workflow other than CI, CD and Publish; a secret named in CI or Publish; a CI
+job that runs a PR's code without waiting for the policy and the approval; a
+write permission beyond the policy's `checks: write` in CI, or beyond what
+Publish's release and `pypi` jobs need; a CD job that uses the App's key other
+than to mint a token, or checks out anything but `main`; a key in CD's
+`prepare` job; a CD trigger on a deleted branch; event text written into a
+script; or an action not pinned to a commit.
+
 ## Problems and questions
 
 **I squashed a PR that needed a merge commit.**
@@ -596,7 +676,7 @@ Resolve them on a `sync/` branch; see
 [Resolve a conflict between mainlines](#resolve-a-conflict-between-mainlines).
 
 **What version is my install?**
-Run `python -c "import PyPR; print(PyPR.__version__)"`. A release or candidate
+Run `python -c "import FRLab; print(FRLab.__version__)"`. A release or candidate
 shows exactly its version; anything else shows the release it follows and its
 commit, such as `0.4.0+g0195616` (see [Versions](#versions)).
 
@@ -636,9 +716,14 @@ No: while two are, every PR into either fails. Ship or delete one of them.
 **How do I abandon the staged release?**
 Delete its branch: `git push origin --delete test/0.4.0`. GitHub closes the PRs
 into it. Its test fixes and notes are discarded; work from `dev` stays on `dev`,
-and its candidate tags stay. If hotfixes shipped while it was staged, `dev` does
-not have them yet, because they were waiting to arrive with this release. CD
-then opens a PR from `main` into `dev`.
+and its candidate tags stay. Nothing else happens: CD does not run on a deleted
+branch.
+
+If hotfixes shipped while it was staged, `dev` does not have them yet, because
+they were waiting to arrive with this release. They reach `dev` with the next
+release, or with the PR from `main` after the next hotfix shipped while nothing
+is staged. To have them sooner, open a PR from `main` into `dev` yourself, and
+merge it with **Create a merge commit**.
 
 **How do I share a hotfix for testing before it ships?**
 Tag a candidate by hand, as a repository admin: see
@@ -750,7 +835,9 @@ the release PR can never conflict, so nothing is ever resolved into `main`.
 The staged release must contain the hotfix before it can ship, and it brings
 the hotfix to `dev` when it does, so one PR per hotfix is enough. Nothing would
 break if `dev` took it sooner: every branch has the hotfix through the same
-commit on `main`, so later merges stay clean.
+commit on `main`, so later merges stay clean. That is also why abandoning a
+release needs no automation: you can open the PR from `main` into `dev` at any
+time.
 
 **Why do some PRs merge themselves?**
 A PR from `main` without a conflict, and a repair, bring back what is already
@@ -851,6 +938,28 @@ is no PyPI password or API token to store.
 - Set the repository variable `PYPI_PUBLISHING` to `true`. Until it is set,
   Publish's `pypi` job is skipped: the GitHub Release is still published, and
   nothing reaches PyPI.
+
+**Read the Docs**
+
+`.readthedocs.yaml` configures each build: it fetches the full history and
+every tag, so `setuptools-scm` finds the version, then installs the package
+with its `docs` extra and runs Sphinx on `docs/conf.py`. Which versions are
+built and shown is set once, on Read the Docs, when the project is created:
+
+| Setting | Value | Why |
+|---|---|---|
+| Default version | `stable` | the site's root opens at the newest release |
+| `stable` | automatic | Read the Docs points it at the highest release tag, and skips pre-releases such as `-rcN` |
+| `latest` | hidden from the version menu | Read the Docs always keeps `latest`, built from the default branch, `main`. Hiding it keeps the menu to tagged releases |
+| Automation rule | activate tags matching `^v\d+\.\d+\.\d+$` | every release is built and listed. The predefined SemVer rule would also match candidate tags, so a custom pattern is used |
+| Automation rule (optional, for candidates) | for tags matching `^v\d+\.\d+\.\d+-rc\d+$`: activate, and hide | candidates are built, reachable by link, never listed |
+| Pull request builds | off | they would publish previews of unreleased work |
+
+Read the Docs hears about every pushed tag, including the ones CD pushes, so
+nothing changes per release and no file lists the versions. A published
+version's documentation is built from its tag, and tags never move, so it
+always describes exactly that version's code. To correct it, see
+[Problems and questions](#problems-and-questions).
 
 **Packaging**
 

@@ -1,6 +1,6 @@
 # Root Multiplicities and Jordan Decomposition
 
-[Root expressions](Root%20Expressions%20and%20LC%20Estimation.md) describe possible roots of a register sequence, but a root alone is not enough when the update operator is not semisimple. A repeated eigenvalue can occur in a Jordan block, and the associated generalized eigenspace contributes a polynomial factor in time as well as an exponential factor. This document explains the multiplicity data carried by `JordanSet` (`src/PyPR/Tools/RootCounting/JordanSet.py`) and why multiplication uses Jordan partitions.
+[Root expressions](Root%20Expressions%20and%20LC%20Estimation.md) describe possible roots of a register sequence, but a root alone is not enough when the update operator is not semisimple. A repeated eigenvalue can occur in a Jordan block, and the associated generalized eigenspace contributes a polynomial factor in time as well as an exponential factor. This document explains the multiplicity data carried by `JordanSet` (`src/FRLab/Tools/RootCounting/JordanSet.py`) and why multiplication uses Jordan partitions.
 
 It assumes the root and Frobenius-orbit background of [Roots and the Algebraic Closure](Roots%20and%20the%20Algebraic%20Closure.md) and the coset classes $\langle e \cdot w \rangle$ of [Root Expressions and LC Estimation](Root%20Expressions%20and%20LC%20Estimation.md#coset-classes).
 
@@ -39,7 +39,7 @@ A `RootExpression` is implemented as a table of terms, grouped by the field degr
 
 ## Jordan Decomposition and Products
 
-Suppose two generalized eigenspaces have eigenvalues $\alpha$ and $\beta$, with Jordan lengths $s$ and $t$. On their tensor product, the eigenvalue is $\alpha\beta$. The nilpotent part has a decomposition into Jordan blocks whose lengths are given by the Jordan-partition calculation. In the implementation this is `JP_solve(s, t, 2)` in `src/PyPR/Tools/RootCounting/JordanPartition.py`.
+Suppose two generalized eigenspaces have eigenvalues $\alpha$ and $\beta$, with Jordan lengths $s$ and $t$. On their tensor product, the eigenvalue is $\alpha\beta$. The nilpotent part has a decomposition into Jordan blocks whose lengths are given by the Jordan-partition calculation. In the implementation this is `JP_solve(s, t, 2)` in `src/FRLab/Tools/RootCounting/JordanPartition.py`.
 
 Thus, for two `JordanSet` objects $A$ and $B$,
 

@@ -107,7 +107,7 @@ This statistical model also appears in the analysis of [algebraic attacks](Algeb
 
 ## API
 
-In the entries below, `C` is a `CMPR` instance and `mp` is a `MonomialProfile` (defined in `PyPR.Tools.RootCounting.MonomialProfile`).
+In the entries below, `C` is a `CMPR` instance and `mp` is a `MonomialProfile` (defined in `FRLab.Tools.RootCounting.MonomialProfile`).
 
 - `C.monomial_profiles()` — returns a list of `MonomialProfile` objects, one per bit.
 - `mp.upper()` — the upper bound on the number of monomials.

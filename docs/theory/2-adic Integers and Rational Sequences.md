@@ -282,7 +282,7 @@ the arithmetic.
 
 For that invariant, `KlapperGoresky1993` is the reference: `bibliography.bib`
 records it as the primary source for the FCSR synthesis algorithm and notes that
-PyPR's 2-adic Berlekamp-Massey variant follows it, with `KlapperGoresky1997`
+FRLab's 2-adic Berlekamp-Massey variant follows it, with `KlapperGoresky1997`
 supplying later modifications. One caveat when reading the guarantee against
 this implementation: `fcsrSynthesis.py`'s `D()` helper departs from the
 published version and follows `ArnaultBergerMinier2005` instead.

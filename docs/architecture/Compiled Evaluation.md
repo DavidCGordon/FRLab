@@ -5,8 +5,8 @@ This document describes how a `FeedbackFunction` becomes machine code, how
 loops are written the way they are. That last part includes a design
 alternative, inlining the update into the loops, which was measured and
 rejected. Source: `FeedbackFunction.generate_python` / `compile` in
-`src/PyPR/FeedbackFunctions/FeedbackFunction.py`, and the loops at the end of
-`src/PyPR/FeedbackRegister.py`.
+`src/FRLab/FeedbackFunctions/FeedbackFunction.py`, and the loops at the end of
+`src/FRLab/FeedbackRegister.py`.
 
 All timings here were measured 2026-10-01 on one Windows 11 development machine
 and are minima over repeated, interleaved runs. That machine's run-to-run noise

@@ -10,7 +10,7 @@ Polynomial coefficient lists are always `[a_0, a_1, ..., a_n]` representing $a_0
 
 CMPR chaining propagates **from upstream blocks into downstream ones** (high index to low index). Block 0 is the "source" with no chaining inputs; successive blocks layer chaining on top. `CMPR.blocks` returns bit indices ordered high-to-low.
 
-PyPR's `TFunction` uses bit $n-1$ as the LSB, opposite the usual little-endian counter convention. This aligns the T-function's triangular dependency order with CMPR's high-to-low chaining flow. `TFunction` is implemented as a subclass of `CMPR` with one component per bit, so with this alignment the two share their analysis code.
+FRLab's `TFunction` uses bit $n-1$ as the LSB, opposite the usual little-endian counter convention. This aligns the T-function's triangular dependency order with CMPR's high-to-low chaining flow. `TFunction` is implemented as a subclass of `CMPR` with one component per bit, so with this alignment the two share their analysis code.
 
 ## Vocabulary
 

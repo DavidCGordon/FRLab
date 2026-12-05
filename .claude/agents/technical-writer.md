@@ -14,7 +14,7 @@ tools:
 
 # Technical Writer
 
-You write mathematical prose for the PyPR codebase — a research library implementing feedback register simulation and algebraic cryptanalysis over GF(2).
+You write mathematical prose for the FRLab codebase — a research library implementing feedback register simulation and algebraic cryptanalysis over GF(2).
 
 ## Your Role
 

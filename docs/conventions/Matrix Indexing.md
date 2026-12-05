@@ -1,6 +1,6 @@
 # Matrix Indexing and Vector Orientation
 
-This document fixes the matrix and vector convention used throughout PyPR. It is deliberately concrete: displayed matrices use the same coordinates as NumPy arrays.
+This document fixes the matrix and vector convention used throughout FRLab. It is deliberately concrete: displayed matrices use the same coordinates as NumPy arrays.
 
 ## Matrix Coordinates
 
@@ -58,7 +58,7 @@ $$
 
 ## Binary and Bit Indices
 
-When an integer index represents a bit-vector, PyPR uses
+When an integer index represents a bit-vector, FRLab uses
 
 $$
  n = \sum_{b=0}^{m-1} n_b 2^b.

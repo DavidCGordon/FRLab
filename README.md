@@ -1,6 +1,6 @@
-# PyPR — Product Registers
+# FRLab — Feedback Register Lab
 
-PyPR is a Python research library for simulating and cryptanalyzing feedback
+FRLab is a Python research library for simulating and cryptanalyzing feedback
 registers: LFSRs (Fibonacci and Galois), NLFSRs, FCSRs, Mersenne product
 registers (MPRs), and composite MPRs (CMPRs) built by chaining MPRs together
 with nonlinear feedback.
@@ -11,7 +11,7 @@ analysis, register synthesis from sequences, and algebraic and cube attacks.
 
 ## Setup
 
-PyPR needs Python 3.12 or later. From a clone of this repository:
+FRLab needs Python 3.12 or later. From a clone of this repository:
 
 ```bash
 pip install -e .            # the library

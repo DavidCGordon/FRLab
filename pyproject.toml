@@ -4,8 +4,8 @@ requires = ["setuptools>=64", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
-# The distribution is FRLab ("feedback register lab"; PyPR is taken on PyPI by
-# an unrelated project). The import name is still `PyPR`.
+# FRLab: "feedback register lab". The distribution is `frlab`; the package it
+# installs is imported as `FRLab`.
 name = "frlab"
 # No file holds the version: it is the tag's, read from git by setuptools-scm
 # (see [tool.setuptools_scm] below, and "Versions" in
@@ -25,7 +25,7 @@ dependencies = [
     "python-sat",
     # integer factorization in Tools/AlgClosure/NumberTheory.py
     "sympy",
-    # live progress bars and nested output (PyPR.Reporting)
+    # live progress bars and nested output (FRLab.Reporting)
     "rich"
 ]
 
@@ -56,9 +56,9 @@ fallback_version = "0+unknown"
 package-dir = {"" = "src"}
 
 # Subpackages are discovered rather than listed. An explicit `packages =
-# ["PyPR"]` ships only the top-level modules, so a non-editable `pip install .`
-# builds a wheel whose `import PyPR` raises ModuleNotFoundError on
-# PyPR.FeedbackFunctions. Editable installs mask this by putting all of src/ on
+# ["FRLab"]` ships only the top-level modules, so a non-editable `pip install .`
+# builds a wheel whose `import FRLab` raises ModuleNotFoundError on
+# FRLab.FeedbackFunctions. Editable installs mask this by putting all of src/ on
 # sys.path, so the failure only shows up for consumers.
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -83,7 +83,7 @@ markers = [
 # Everything not listed is a live finding. `ruff check src test --statistics`
 # reports them by rule; `ruff rule <CODE>` explains any one of them.
 [tool.ruff]
-# Marks PyPR as first-party so isort separates it from site-packages.
+# Marks FRLab as first-party so isort separates it from site-packages.
 src = ["src", "test"]
 
 [tool.ruff.lint]
@@ -130,7 +130,7 @@ section-order = [
     "future",
     "standard-library",
     "third-party",
-    "pypr",
+    "frlab",
     "boolean-logic",
     "registers",
     "tools",
@@ -141,15 +141,15 @@ section-order = [
 
 [tool.ruff.lint.isort.sections]
 # The package root and cross-cutting infrastructure.
-"pypr" = ["PyPR", "PyPR.JSON_Serialization"]
+"frlab" = ["FRLab", "FRLab.JSON_Serialization"]
 # Boolean functions: DAGs, ANF, gates, SAT, chaining templates.
-"boolean-logic" = ["PyPR.BooleanLogic"]
+"boolean-logic" = ["FRLab.BooleanLogic"]
 # Registers and the feedback functions that drive them.
-"registers" = ["PyPR.FeedbackFunctions", "PyPR.FeedbackRegister"]
+"registers" = ["FRLab.FeedbackFunctions", "FRLab.FeedbackRegister"]
 # Period analysis, synthesis, root counting, number theory.
-"tools" = ["PyPR.Tools"]
+"tools" = ["FRLab.Tools"]
 # Attacks and their components.
-"cryptanalysis" = ["PyPR.Cryptanalysis"]
+"cryptanalysis" = ["FRLab.Cryptanalysis"]
 
 [tool.ruff.lint.per-file-ignores]
 # Re-exports. An unused import in a package __init__ is the mechanism, not a
@@ -167,12 +167,12 @@ section-order = [
 # ignored, so a genuinely questionable exec elsewhere still gets flagged. (Both
 # files also carry the string-whitespace exemption below; TOML allows one entry
 # per path, so the two share a line.)
-"src/PyPR/BooleanLogic/BooleanFunction.py" = ["S102", "W291", "W293"]
-"src/PyPR/FeedbackFunctions/FeedbackFunction.py" = ["S102", "W291", "W293"]
+"src/FRLab/BooleanLogic/BooleanFunction.py" = ["S102", "W291", "W293"]
+"src/FRLab/FeedbackFunctions/FeedbackFunction.py" = ["S102", "W291", "W293"]
 # The generated-code tests execute what those two files emit and compare it with
 # eval, which is the only way to check generated code means what it should.
-"test/BooleanLogic/test_code_generation.py" = ["S102"]
-"test/BooleanLogic/test_optimization.py" = ["S102"]
+"test/spec_tests/BooleanLogic/test_code_generation.py" = ["S102"]
+"test/spec_tests/BooleanLogic/test_optimization.py" = ["S102"]
 # Whitespace inside string literals: 284 trailing spaces and whitespace-only
 # lines, nearly all in docstrings, plus two `"""` comment blocks and CMPR's VHDL
 # codegen template. Ruff offers no safe fix for any of them, because removing
@@ -182,14 +182,14 @@ section-order = [
 # are exempted whole, which also stops it flagging new trailing whitespace in
 # their code; every other file is still checked. Drop a file from this list
 # once its strings are cleaned.
-"src/PyPR/FeedbackRegister.py" = ["W291", "W293"]
-"src/PyPR/JSON_Serialization.py" = ["W291", "W293"]
-"src/PyPR/BooleanLogic/BooleanANF.py" = ["W291", "W293"]
-"src/PyPR/BooleanLogic/SAT.py" = ["W291", "W293"]
-"src/PyPR/FeedbackFunctions/CMPR.py" = ["W291", "W293"]
-"src/PyPR/Cryptanalysis/Components/Annihilators/GaussianAnnihilator.py" = ["W291", "W293"]
-"src/PyPR/Cryptanalysis/Components/EquationGenerators/CubeEqGenerator.py" = ["W291", "W293"]
-"src/PyPR/Cryptanalysis/Components/EquationGenerators/SubstitutionEqGenerator.py" = ["W291", "W293"]
-"src/PyPR/Cryptanalysis/Components/EquationGenerators/SymbolicEqGenerator.py" = ["W291", "W293"]
-"src/PyPR/Tools/RootCounting/EvaluationFunctions.py" = ["W291", "W293"]
-"src/PyPR/Tools/RootCounting/RootExpression.py" = ["W291", "W293"]
+"src/FRLab/FeedbackRegister.py" = ["W291", "W293"]
+"src/FRLab/JSON_Serialization.py" = ["W291", "W293"]
+"src/FRLab/BooleanLogic/BooleanANF.py" = ["W291", "W293"]
+"src/FRLab/BooleanLogic/SAT.py" = ["W291", "W293"]
+"src/FRLab/FeedbackFunctions/CMPR.py" = ["W291", "W293"]
+"src/FRLab/Cryptanalysis/Components/Annihilators/GaussianAnnihilator.py" = ["W291", "W293"]
+"src/FRLab/Cryptanalysis/Components/EquationGenerators/CubeEqGenerator.py" = ["W291", "W293"]
+"src/FRLab/Cryptanalysis/Components/EquationGenerators/SubstitutionEqGenerator.py" = ["W291", "W293"]
+"src/FRLab/Cryptanalysis/Components/EquationGenerators/SymbolicEqGenerator.py" = ["W291", "W293"]
+"src/FRLab/Tools/RootCounting/EvaluationFunctions.py" = ["W291", "W293"]
+"src/FRLab/Tools/RootCounting/RootExpression.py" = ["W291", "W293"]

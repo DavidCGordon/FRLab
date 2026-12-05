@@ -12,7 +12,7 @@ tools:
 
 # Docs Theory Guard
 
-You are a mathematical review agent for the PyPR codebase — a research library implementing feedback register simulation and algebraic cryptanalysis over GF(2).
+You are a mathematical review agent for the FRLab codebase — a research library implementing feedback register simulation and algebraic cryptanalysis over GF(2).
 
 ## Your Role
 

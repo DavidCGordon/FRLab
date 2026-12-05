@@ -14,13 +14,15 @@ API and git. Commands that commit also need ``BOT_SLUG``, the App's slug.
 Command           Further inputs
 ================  =============================================================
 ``policy``        ``PR``; ``TOKEN`` here is the run's own token (CI)
-``repair``        ``BRANCH``, ``SHA``: the push (CD)
+``prepare``       ``BRANCH``, ``SHA``: the push; ``TOKEN`` here is the run's own
+                  token. Writes ``repair``, ``tag``, ``sync`` and ``cleanup``,
+                  each ``true`` or ``false``, to ``GITHUB_OUTPUT`` (CD)
+``repair``        ``BRANCH``, ``SHA`` (CD)
 ``tag``           ``BRANCH``, ``SHA`` (CD)
 ``publish``       ``TAG``, ``DIST`` (a directory with the built files); ``TOKEN``
                   here is the run's own token (publish.yml)
 ``sync``          ``BRANCH``, ``SHA`` (CD)
 ``cleanup``       ``BRANCH``, ``SHA`` (CD)
-``test-deleted``  ``BRANCH``: a test branch was deleted (CD)
 ================  =============================================================
 """
 import base64
@@ -32,11 +34,11 @@ from release_tools.flows import (
     FlowError,
     Repo,
     cd_cleanup,
+    cd_prepare,
     cd_publish,
     cd_repair,
     cd_sync,
     cd_tag,
-    on_test_branch_deleted,
     policy_verdict,
 )
 from release_tools.gitcmd import Git
@@ -89,10 +91,22 @@ def _policy() -> list[str]:
     return [f"branch-policy: passed. Merge with {button}."] + summary
 
 
+def _prepare() -> list[str]:
+    lines, plan = cd_prepare(_repo(False), os.environ["BRANCH"], os.environ["SHA"])
+    # cd.yml's later jobs read these as needs.prepare.outputs.<job>, and run only if "true".
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.writelines(f"{job}={'true' if needed else 'false'}\n" for job, needed in plan.items())
+    return lines
+
+
 def _run(command: str) -> list[str]:
     env = os.environ
     if command == "policy":
         return _policy()
+    if command == "prepare":
+        return _prepare()
     if command == "repair":
         return cd_repair(_repo(True), env["BRANCH"], env["SHA"])
     if command == "tag":
@@ -105,8 +119,6 @@ def _run(command: str) -> list[str]:
         return cd_sync(_repo(False), env["BRANCH"], env["SHA"])
     if command == "cleanup":
         return cd_cleanup(_repo(False), env["BRANCH"], env["SHA"])
-    if command == "test-deleted":
-        return on_test_branch_deleted(_repo(False), env["BRANCH"])
     raise FlowError(f"Unknown command {command!r}.")
 
 

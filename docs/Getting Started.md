@@ -1,6 +1,6 @@
 # Getting Started
 
-This page gives worked examples of the main things PyPR does: clocking a
+This page gives worked examples of the main things FRLab does: clocking a
 register, building Boolean functions, synthesizing a register from a sequence,
 running an algebraic attack, controlling output, and saving objects. Every code
 block here was run as written. Installation is in the [README](../README.md#setup).
@@ -12,8 +12,8 @@ feedback polynomial `0x12`, runs it, and finds its period. `compile=True` JIT-co
 the update up front, so later clocking runs at numba speed.
 
 ```python
-from PyPR import FeedbackRegister
-from PyPR.FeedbackFunctions import MPR
+from FRLab import FeedbackRegister
+from FRLab.FeedbackFunctions import MPR
 
 m = MPR(5, "12")
 reg = FeedbackRegister(1, m, compile=True)    # seed 1: bit 0 set
@@ -43,7 +43,7 @@ Functions are built from gates and leaves, and every operation works on the DAG,
 so shared subexpressions are evaluated and emitted once.
 
 ```python
-from PyPR.BooleanLogic import AND, NOT, VAR, XOR
+from FRLab.BooleanLogic import AND, NOT, VAR, XOR
 
 f = XOR(AND(VAR(0), VAR(1)), VAR(2), NOT(VAR(3)))
 
@@ -70,7 +70,7 @@ Berlekamp–Massey and returns a seed and a Fibonacci LFSR that reproduce the
 sequence:
 
 ```python
-from PyPR.FeedbackFunctions import Fibonacci
+from FRLab.FeedbackFunctions import Fibonacci
 
 stream = [int(r[0]) for r in FeedbackRegister(1, m, compile=True).run(40)]
 seed, lfsr = Fibonacci.from_seq(stream)
@@ -97,19 +97,19 @@ import random
 
 import numpy as np
 
-import PyPR
-from PyPR import FeedbackRegister
-from PyPR.BooleanLogic import AND, VAR, XOR
-from PyPR.BooleanLogic.ChainingGeneration.Templates import arman_template
-from PyPR.FeedbackFunctions import CMPR, MPR
-from PyPR.Cryptanalysis.Attacks.naive_algebraic_attack import NAA_offline, NAA_online
+import FRLab
+from FRLab import FeedbackRegister
+from FRLab.BooleanLogic import AND, VAR, XOR
+from FRLab.BooleanLogic.ChainingGeneration.Templates import arman_template
+from FRLab.FeedbackFunctions import CMPR, MPR
+from FRLab.Cryptanalysis.Attacks.naive_algebraic_attack import NAA_offline, NAA_online
 
 random.seed(1); np.random.seed(1)             # chaining is randomized
 cmpr = CMPR([MPR(5, "12"), MPR(3, "5")])
 cmpr.generate_chaining(template=arman_template(max_and=2))
 output_fn = XOR(AND(VAR(0), VAR(1)), VAR(2))
 
-PyPR.logging.level = logging.INFO             # watch the run
+FRLab.logging.level = logging.INFO             # watch the run
 
 attack_data = NAA_offline(cmpr, output_fn, 0, 60,
                           monomial_profiles=cmpr.monomial_profiles(),
@@ -157,7 +157,7 @@ Online phase (Naive Algebraic Attack) finished: 0.17 s
 
 The reduced (`RAA_*`) and fast (`FAA_*`) attacks take an annihilator and its
 multiple, computed with
-`PyPR.Cryptanalysis.Components.Annihilators.SparseAnnihilator.annihilators`.
+`FRLab.Cryptanalysis.Components.Annihilators.SparseAnnihilator.annihilators`.
 Offline results are dataclasses (`NAAOfflineData`, `RAAOfflineData`,
 `FAAOfflineData`, `CubeAttackData`). Which equation stores and solvers each
 attack accepts is listed in
@@ -165,16 +165,16 @@ attack accepts is listed in
 
 ## Output
 
-PyPR prints nothing but warnings and errors unless asked. One setting controls
+FRLab prints nothing but warnings and errors unless asked. One setting controls
 how much it prints:
 
 ```python
 import logging
-import PyPR
+import FRLab
 
-PyPR.logging.level = logging.INFO     # phases, results, progress
-PyPR.logging.level = logging.DEBUG    # plus per-step solver and store detail
-PyPR.logging.level = "OFF"            # nothing, not even warnings
+FRLab.logging.level = logging.INFO     # phases, results, progress
+FRLab.logging.level = logging.DEBUG    # plus per-step solver and store detail
+FRLab.logging.level = "OFF"            # nothing, not even warnings
 ```
 
 Output goes to standard output. Piped output gets a plain progress line every
@@ -191,15 +191,15 @@ cmpr.to_file("register.json")
 same = CMPR.from_file("register.json")
 ```
 
-`PyPR.JSON_Serialization.generate_JSON(a, b, ...)` stores several objects in one
+`FRLab.JSON_Serialization.generate_JSON(a, b, ...)` stores several objects in one
 document and keeps any structure they share shared when they are loaded back.
 
 ## Layout
 
 | Package | Contents |
 |---------|----------|
-| `PyPR.FeedbackRegister` | `FeedbackRegister`: seeding, clocking, running, period finding |
-| `PyPR.FeedbackFunctions` | `MPR`, `CMPR`, `Fibonacci`, `Galois`, `FCSR`, `CrossJoin`, `TFunction` |
-| `PyPR.BooleanLogic` | Boolean function DAGs, gates, `BooleanANF`, `BooleanGF`, SAT encoding, LaTeX styles, chaining templates |
-| `PyPR.Tools` | Linear-complexity estimation (root expressions, monomial profiles), register synthesis, resolvents, number theory |
-| `PyPR.Cryptanalysis` | Algebraic and cube attacks, and the generators, stores, annihilators and solvers they are built from |
+| `FRLab.FeedbackRegister` | `FeedbackRegister`: seeding, clocking, running, period finding |
+| `FRLab.FeedbackFunctions` | `MPR`, `CMPR`, `Fibonacci`, `Galois`, `FCSR`, `CrossJoin`, `TFunction` |
+| `FRLab.BooleanLogic` | Boolean function DAGs, gates, `BooleanANF`, `BooleanGF`, SAT encoding, LaTeX styles, chaining templates |
+| `FRLab.Tools` | Linear-complexity estimation (root expressions, monomial profiles), register synthesis, resolvents, number theory |
+| `FRLab.Cryptanalysis` | Algebraic and cube attacks, and the generators, stores, annihilators and solvers they are built from |

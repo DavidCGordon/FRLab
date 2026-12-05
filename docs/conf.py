@@ -1,4 +1,4 @@
-"""Sphinx configuration for the PyPR documentation.
+"""Sphinx configuration for the FRLab documentation.
 
 Build from the repository root with::
 
@@ -54,7 +54,7 @@ REPO_URL = (
     + os.environ.get("READTHEDOCS_GIT_COMMIT_HASH", REF) + "/"
 )
 
-project = "PyPR"
+project = "FRLab"
 author = "David Gordon"
 copyright = "David Gordon"
 # The version is the git tag's, which the installed distribution reports (the
@@ -84,7 +84,7 @@ exclude_patterns = ["_build"]
 # __init__.py (Cryptanalysis/Attacks, Tools/AlgClosure), hence the namespaces.
 apidoc_modules = [
     {
-        "path": "../src/PyPR",
+        "path": "../src/FRLab",
         "destination": "api",
         "separate_modules": True,
         "module_first": True,
@@ -139,9 +139,9 @@ def unwrap_environments(app, docname, source):
 def skip_reexports(app, what, name, obj, skip, options):
     """Document each object once, on the page of the module that defines it.
 
-    ``PyPR`` re-exports the ``FeedbackRegister`` class, whose name is also that
+    ``FRLab`` re-exports the ``FeedbackRegister`` class, whose name is also that
     of the module it lives in, so documenting it under the package as well
-    gives two objects the address ``PyPR.FeedbackRegister``.
+    gives two objects the address ``FRLab.FeedbackRegister``.
     """
     current = app.env.temp_data.get("autodoc:module")
     if what == "module" and current and getattr(obj, "__module__", current) != current:
@@ -185,12 +185,12 @@ def setup(app):
 html_theme = "furo"
 # Hosted docs are built only from version tags: releases (v1.4.0) and
 # candidates (v1.4.0-rc2), each named by its tag. Branch names never start with
-# "v". main always holds exactly the newest release, so it is named by the
-# version in its pyproject.toml. Any other build, a local one on dev for
+# "v". main always holds the newest release, so it is named by the version
+# setuptools-scm reads from its tag. Any other build, a local one on dev for
 # instance, describes unreleased work, whatever version it last recorded.
 if REF.startswith("v"):
-    html_title = f"PyPR {REF[1:]}"
+    html_title = f"FRLab {REF[1:]}"
 elif REF == "main":
-    html_title = f"PyPR {release}"
+    html_title = f"FRLab {release}"
 else:
-    html_title = "PyPR (unreleased)"
+    html_title = "FRLab (unreleased)"

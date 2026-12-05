@@ -42,9 +42,9 @@ Read `docs/architecture/Attack_Compatibilities.md` for the full compatibility re
 ## Step 3 — Construct the Register
 
 ```python
-from PyPR.FeedbackFunctions import MPR, CMPR
-from PyPR.BooleanLogic import AND, XOR, VAR
-from PyPR.BooleanLogic.ChainingGeneration.Templates import arman_template
+from FRLab.FeedbackFunctions import MPR, CMPR
+from FRLab.BooleanLogic import AND, XOR, VAR
+from FRLab.BooleanLogic.ChainingGeneration.Templates import arman_template
 
 # Choose component MPRs (sizes and primitive polynomials)
 M5 = MPR(5, [1,0,1,0,0,1], [1,1,0,0,1])
@@ -59,13 +59,13 @@ output_fn = XOR(AND(VAR(0), VAR(1)), VAR(2))
 ## Step 4 — Compute Annihilators (RAA/FAA only)
 
 ```python
-from PyPR.Cryptanalysis.Components.Annihilators.SparseAnnihilator import annihilators
+from FRLab.Cryptanalysis.Components.Annihilators.SparseAnnihilator import annihilators
 
 (d_ann, d_mult), basis = annihilators(output_fn)
 ann = basis[0]
 
 # For FAA: also compute the multiple
-from PyPR.BooleanLogic import AND
+from FRLab.BooleanLogic import AND
 mult_fn = AND(output_fn, ann).translate_ANF()
 ```
 
@@ -75,15 +75,15 @@ By default only warnings and errors print. To watch a run (nested phases, live b
 
 ```python
 import logging
-import PyPR
-PyPR.logging.level = logging.INFO   # or logging.DEBUG for solver/store detail
+import FRLab
+FRLab.logging.level = logging.INFO   # or logging.DEBUG for solver/store detail
 ```
 
 ### NAA
 ```python
-from PyPR.Cryptanalysis.Attacks.naive_algebraic_attack import NAA_offline, NAA_online
-from PyPR.Cryptanalysis.Components.EquationSolving.LU_Solver import LUSolver
-from PyPR.FeedbackRegister import FeedbackRegister
+from FRLab.Cryptanalysis.Attacks.naive_algebraic_attack import NAA_offline, NAA_online
+from FRLab.Cryptanalysis.Components.EquationSolving.LU_Solver import LUSolver
+from FRLab.FeedbackRegister import FeedbackRegister
 import numpy as np
 
 # Offline
@@ -103,7 +103,7 @@ result = NAA_online(C, output_fn, ks, attack_data, solver=LUSolver())
 
 ### RAA
 ```python
-from PyPR.Cryptanalysis.Attacks.reduced_algebraic_attack import RAA_offline, RAA_online
+from FRLab.Cryptanalysis.Attacks.reduced_algebraic_attack import RAA_offline, RAA_online
 
 # RAA_offline(feedback_fn, annihilator, multiple, init_rounds, margin, time_limit, ...)
 attack_data = RAA_offline(C, ann, mult_fn, 0, 4, 30,
@@ -114,7 +114,7 @@ result = RAA_online(C, output_fn, ks, attack_data)
 
 ### FAA
 ```python
-from PyPR.Cryptanalysis.Attacks.fast_algebraic_attack import FAA_offline, FAA_online
+from FRLab.Cryptanalysis.Attacks.fast_algebraic_attack import FAA_offline, FAA_online
 
 # FAA_offline(feedback_fn, annihilator, multiple, init_rounds, margin, time_limit, ...)
 attack_data = FAA_offline(C, ann, mult_fn, 0, 4, 30,

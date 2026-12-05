@@ -6,12 +6,16 @@ whose ``origin/*`` refs mirror the repository, and publish with ordinary
 pushes: never forced. CD pushes only tags and ``repair/`` branches, and deletes
 only side branches: it never pushes to, creates or deletes a mainline.
 
-For a push that merged a PR, CD's jobs run in order, each only if the one
-before it succeeded: ``cd_repair``, ``cd_tag``, ``cd_sync``, ``cd_cleanup``.
-Each job works out what to do from the repository alone, so running one again
-changes nothing, and each waits while a repair is pending. A release tag that
-``cd_tag`` pushes starts ``publish.yml``, which builds the package from the tag
-and runs ``cd_publish``.
+For each push, ``cd_prepare`` first works out which of CD's jobs have
+something to do, and changes nothing. The jobs it names then run in order, and
+the others are skipped: ``cd_repair``, ``cd_tag``, ``cd_sync``, ``cd_cleanup``.
+Each job's decision is one function, ``_repair_plan``, ``_tag_plan``,
+``_sync_plan`` or ``_cleanup_plan``, that both ``cd_prepare`` and the job call,
+so the two cannot disagree. Each job still works out what to do from the
+repository alone, so running one again changes nothing, and each waits while
+a repair is pending. A release tag that ``cd_tag`` pushes starts
+``publish.yml``, which builds the package from the tag and runs
+``cd_publish``.
 """
 import re
 from dataclasses import dataclass
@@ -144,7 +148,66 @@ def _settled(repo: Repo, branch: str, sha: str) -> tuple[PullRequest | None, Pul
     return pull, _acting(repo, pull)
 
 
+# ── CD: prepare ──────────────────────────────────────────────────────────────
+
+JOBS = ("repair", "tag", "sync", "cleanup")
+
+
+def cd_prepare(repo: Repo, branch: str, sha: str) -> tuple[list[str], dict[str, bool]]:
+    """Work out which of CD's jobs a push needs, changing nothing.
+
+    ``cd.yml`` runs the jobs this names, in order, and shows the others as
+    skipped. Each answer comes from the function the job itself decides with,
+    so a job this skips would have had nothing to do.
+
+    :param repo: the repository
+    :type repo: Repo
+    :param branch: the branch pushed to
+    :type branch: str
+    :param sha: the pushed commit
+    :type sha: str
+    :return: summary lines, and for each job in ``JOBS`` whether it runs
+    :rtype: tuple[list[str], dict[str, bool]]
+    """
+    plan = dict.fromkeys(JOBS, False)
+    repo.refresh()
+    pull = merged_pull(repo, branch, sha)
+    if pull is None:
+        return [f"{sha[:12]} on {branch} merged no PR: nothing to do."], plan
+    lines = [f"{sha[:12]} merged #{pull.number}, {pull.head} into {branch}."]
+    squashed, why = _repair_plan(repo, branch, sha)
+    if why is not None:
+        plan["repair"] = squashed is not None
+        return lines + [f"Repair: {why}", "Tag, sync and clean up: wait for the repair's merge."], plan
+    acting = _acting(repo, pull)
+    tag, why = _tag_plan(repo, branch, sha, pull, acting)
+    plan["tag"] = tag is not None
+    lines.append(f"Tag: {why}")
+    destination, why = _sync_plan(repo, branch, acting)
+    plan["sync"] = destination is not None
+    lines.append(f"Sync: {why}")
+    actions = _cleanup_plan(repo, branch, pull, acting)
+    plan["cleanup"] = bool(actions)
+    lines.append("Clean up: " + ("; ".join(action[-1] for action in actions) if actions else "nothing to clean up."))
+    return lines, plan
+
+
 # ── CD: repair ───────────────────────────────────────────────────────────────
+
+def _repair_plan(repo: Repo, branch: str, sha: str) -> tuple[PullRequest | None, str | None]:
+    """The PR whose squash a push needs repaired, and a line on it; a None line if nothing needs repairing.
+
+    A PR whose repair is already open needs nothing more: the PR is None, the
+    line says so.
+    """
+    pull = merged_pull(repo, branch, sha)
+    if pull is None or not _needs_repair(repo, pull):
+        return None, None
+    repair = repair_branch(pull.number)
+    if repo.tip(repair) is not None:
+        return None, f"#{pull.number} is being repaired on {repair}."
+    return pull, f"#{pull.number} was squashed but needed a merge commit: open its repair."
+
 
 def cd_repair(repo: Repo, branch: str, sha: str) -> list[str]:
     """Repair a PR that needed a merge commit but was squashed.
@@ -165,12 +228,10 @@ def cd_repair(repo: Repo, branch: str, sha: str) -> list[str]:
     :rtype: list[str]
     """
     repo.refresh()
-    pull = merged_pull(repo, branch, sha)
-    if pull is None or not _needs_repair(repo, pull):
-        return []
+    pull, why = _repair_plan(repo, branch, sha)
+    if pull is None:
+        return [why] if why is not None else []
     git, repair = repo.git, repair_branch(pull.number)
-    if repo.tip(repair) is not None:
-        return [f"#{pull.number} is being repaired on {repair}."]
     if not git.exists(pull.head_sha):
         repo.fetch_pull(pull.number)
     commit = git.commit(git.tree(sha), [sha, pull.head_sha],
@@ -211,26 +272,33 @@ def cd_tag(repo: Repo, branch: str, sha: str) -> tuple[list[str], str | None]:
     :return: summary lines, and the new tag, or None if nothing was tagged
     :rtype: tuple[list[str], str | None]
     """
-    repo.refresh()
-    tags = repo.git.tags()
     pull, acting = _settled(repo, branch, sha)
     if pull is None:
         return ["No PR to tag for."], None
-    if branch in staged_branches(repo):
-        return _tag(repo, next_candidate_tag(staged_branch_version(branch), tags), sha)
-    if branch == "main":
-        version = staged_branch_version(acting.head) or hotfix_branch_version(acting.head)
-        if version is not None and version.tag not in tags:
-            return _tag(repo, version.tag, sha)
-    return [f"Nothing to tag for #{pull.number}."], None
-
-
-def _tag(repo: Repo, tag: str, sha: str) -> tuple[list[str], str]:
-    existing = [name for name in repo.git.out("tag", "--points-at", sha).splitlines() if name.startswith("v")]
-    if existing:
-        return [f"{sha[:12]} is already {existing[0]}."], None
+    tag, why = _tag_plan(repo, branch, sha, pull, acting)
+    if tag is None:
+        return [why[0].upper() + why[1:]], None
     repo.push(f"{sha}:refs/tags/{tag}")
     return [f"Tagged {sha[:12]} as {tag}."], tag
+
+
+def _tag_plan(repo: Repo, branch: str, sha: str, pull: PullRequest,
+              acting: PullRequest) -> tuple[str | None, str]:
+    """The tag a settled push needs, or None, and a line saying why."""
+    tags = repo.git.tags()
+    tag = None
+    if branch in staged_branches(repo):
+        tag = next_candidate_tag(staged_branch_version(branch), tags)
+    elif branch == "main":
+        version = staged_branch_version(acting.head) or hotfix_branch_version(acting.head)
+        if version is not None and version.tag not in tags:
+            tag = version.tag
+    if tag is None:
+        return None, f"nothing to tag for #{pull.number}."
+    existing = [name for name in repo.git.out("tag", "--points-at", sha).splitlines() if name.startswith("v")]
+    if existing:
+        return None, f"{sha[:12]} is already {existing[0]}."
+    return tag, f"tag {sha[:12]} as {tag}."
 
 
 def cd_publish(repo: Repo, tag: str, files: list[str]) -> list[str]:
@@ -293,38 +361,42 @@ def cd_sync(repo: Repo, branch: str, sha: str) -> list[str]:
     pull, acting = _settled(repo, branch, sha)
     if pull is None:
         return []
+    destination, why = _sync_plan(repo, branch, acting)
+    if destination is None:
+        return [why[0].upper() + why[1:]]
+    return _sync_from_main(repo, destination)
+
+
+def _sync_plan(repo: Repo, branch: str, acting: PullRequest) -> tuple[str | None, str]:
+    """The branch a settled push needs a PR from ``main`` into, or None, and a line saying why.
+
+    A branch that already contains ``main``, or already has the PR from
+    ``main`` open, needs none: that PR's head is ``main`` itself, so it
+    follows ``main``.
+    """
+    destination = None
     if branch == "main":
         if staged_branch_version(acting.head) is not None:
-            return _sync_from_main(repo, "dev")
-        if hotfix_branch_version(acting.head) is not None:
+            destination = "dev"
+        elif hotfix_branch_version(acting.head) is not None:
             staged = staged_branches(repo)
-            return _sync_from_main(repo, staged[0] if len(staged) == 1 else "dev")
-        return []
-    route = sync_route(acting.head)
-    if acting.head == "main" or (route is not None and route[0] == "main"):
-        return _sync_from_main(repo, branch)
-    return []
-
-
-def on_test_branch_deleted(repo: Repo, branch: str) -> list[str]:
-    """After a test branch is deleted: if no release is staged, bring ``dev`` any hotfix it lacks.
-
-    A hotfix shipped while a release was staged went only into that release;
-    if it was abandoned, ``dev`` takes the hotfix from ``main`` instead.
-    """
-    repo.refresh()
-    if staged_branches(repo):
-        return []
-    return _sync_from_main(repo, "dev")
+            destination = staged[0] if len(staged) == 1 else "dev"
+    else:
+        route = sync_route(acting.head)
+        if acting.head == "main" or (route is not None and route[0] == "main"):
+            destination = branch
+    if destination is None:
+        return None, f"#{acting.number} brings nothing back from main."
+    if repo.git.is_ancestor(repo.tip("main"), repo.tip(destination)):
+        return None, f"{destination} already contains main."
+    for pull in repo.open_pulls():
+        if pull.head == "main" and pull.base == destination:
+            return None, f"the PR from main into {destination}, #{pull.number}, is open; it follows main."
+    return destination, f"open a PR from main into {destination}."
 
 
 def _sync_from_main(repo: Repo, destination: str) -> list[str]:
-    """Open a PR from ``main`` itself into ``destination``, with auto-merge, unless it is not needed."""
-    if repo.git.is_ancestor(repo.tip("main"), repo.tip(destination)):
-        return [f"{destination} already contains main."]
-    for pull in repo.open_pulls():
-        if pull.head == "main" and pull.base == destination:
-            return [f"The PR from main into {destination}, #{pull.number}, is open; it follows main."]
+    """Open a PR from ``main`` itself into ``destination``, with auto-merge."""
     try:
         number = repo.hub.create_pull("main", destination, f"Sync: main -> {destination}",
                                       f"Brings what `main` has shipped into `{destination}`. Without a conflict, "
@@ -359,20 +431,38 @@ def cd_cleanup(repo: Repo, branch: str, sha: str) -> list[str]:
     if pull is None:
         return []
     lines = []
+    for action in _cleanup_plan(repo, branch, pull, acting):
+        if action[0] == "close":
+            _, number, merged, _ = action
+            repo.hub.comment(number, f"Closed: {merged.head} shipped in #{merged.number}, and takes "
+                                     "no more changes. Open this change against dev instead.")
+            repo.hub.update_pull(number, state="closed")
+            lines.append(f"Closed #{number}.")
+        else:
+            _, head, _ = action
+            repo.push(f":refs/heads/{head}")
+            lines.append(f"Deleted {head}.")
+    return lines
+
+
+def _cleanup_plan(repo: Repo, branch: str, pull: PullRequest, acting: PullRequest) -> list[tuple]:
+    """What cleaning up after a settled push does, in order.
+
+    Each action is ``("close", number, shipped_pull, line)`` for a PR into a
+    test branch that has just shipped, or ``("delete", branch, line)`` for a
+    merged side branch that has not moved since; ``line`` says it in words.
+    """
+    actions = []
     for merged in {pull.number: pull, acting.number: acting}.values():
         if staged_branch_version(merged.head) is not None and branch == "main":
             for other in repo.open_pulls():
                 if other.base == merged.head:
-                    repo.hub.comment(other.number, f"Closed: {merged.head} shipped in #{merged.number}, and takes "
-                                                   "no more changes. Open this change against dev instead.")
-                    repo.hub.update_pull(other.number, state="closed")
-                    lines.append(f"Closed #{other.number}.")
+                    actions.append(("close", other.number, merged, f"close #{other.number}, into {merged.head}"))
         if merged.from_fork or is_mainline(merged.head) or merged.head.startswith("test/"):
             continue
         if repo.tip(merged.head) == merged.head_sha:
-            repo.push(f":refs/heads/{merged.head}")
-            lines.append(f"Deleted {merged.head}.")
-    return lines
+            actions.append(("delete", merged.head, f"delete {merged.head}"))
+    return actions
 
 
 # ── CI: branch-policy ────────────────────────────────────────────────────────

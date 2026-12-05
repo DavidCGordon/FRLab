@@ -1,6 +1,6 @@
 ---
 name: docs-audit
-description: Scan the PyPR codebase and Git history for documentation drift, mathematical corrections, stale docstrings, broken pointers, and missing theory-map entries; update the relevant docs while keeping code, tests, and documentation in parity.
+description: Scan the FRLab codebase and Git history for documentation drift, mathematical corrections, stale docstrings, broken pointers, and missing theory-map entries; update the relevant docs while keeping code, tests, and documentation in parity.
 ---
 
 # Documentation Audit

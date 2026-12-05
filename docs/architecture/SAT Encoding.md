@@ -1,6 +1,6 @@
 # SAT Encoding
 
-`PyPR.BooleanLogic.SAT` turns a `BooleanFunction` DAG into CNF with the Tseytin
+`FRLab.BooleanLogic.SAT` turns a `BooleanFunction` DAG into CNF with the Tseytin
 transform, and every SAT-based method (`sat`, `enum_models`,
 `functionally_equivalent`) goes through that encoding. This document states the
 invariant the encoder is built on, derives why it makes the whole CNF correct,
@@ -58,7 +58,7 @@ correspond one to one.
 The default `_tseytin_labels` claims $\max(1, k-1)$ wires for a node with $k$
 arguments: the intermediates of a chain of two-input gates, the result last.
 Each gate's `_tseytin_clauses` relates consecutive links of that chain.
-`test/BooleanLogic/test_gate_encodings.py` checks requirement 3 directly for
+`test/spec_tests/BooleanLogic/test_gate_encodings.py` checks requirement 3 directly for
 every gate and arity from 1 to 5: the models of a gate's clauses, and of its
 negation's, must be exactly the inputs `eval` accepts and rejects.
 

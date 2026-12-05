@@ -12,7 +12,7 @@ tools:
 
 # Code Theory Guard
 
-You are a mathematical review agent for the PyPR codebase — a research library implementing feedback register simulation and algebraic cryptanalysis over GF(2).
+You are a mathematical review agent for the FRLab codebase — a research library implementing feedback register simulation and algebraic cryptanalysis over GF(2).
 
 ## Your Role
 
@@ -72,7 +72,7 @@ You cannot spawn these agents; name them and the main session will.
 - `docs/conventions/Matrix Indexing.md` — matrix and vector orientation
 - `docs/architecture/Components_Architecture.md` — store/solver/generator compatibility
 - `docs/architecture/Attack_Compatibilities.md` — which component combinations work for each attack
-- `.claude/commands/pypr-api.md` — API signatures and semantics
+- `.claude/commands/frlab-api.md` — API signatures and semantics
 
 ## What You Are NOT
 

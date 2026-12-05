@@ -4,7 +4,7 @@ A `BooleanFunction` is a DAG of gate and leaf nodes. This document describes
 how whole-function methods on `BooleanFunction` walk that DAG, how the code
 generators (`generate_python`, `generate_c`, `generate_VHDL`, `generate_latex`)
 share one driver, and what a new node class has to provide. Source:
-`src/PyPR/BooleanLogic/BooleanFunction.py`, `Gates.py`, `FunctionInputs.py`,
+`src/FRLab/BooleanLogic/BooleanFunction.py`, `Gates.py`, `FunctionInputs.py`,
 `Latex.py`, and `FeedbackFunctions/FeedbackFunction.py` for the register-level
 writers.
 

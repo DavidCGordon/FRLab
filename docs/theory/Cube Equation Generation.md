@@ -38,7 +38,7 @@ A cube sum for index set $I$ requires summing $p$ over all $2^{|I|}$ assignments
 
 In practice the generator maintains one register for each initial state needed by any cube sum. On each clock cycle it updates all registers in parallel and evaluates the output function on all of them in parallel, filling a vector of evaluations. All cube sums are computed by summing subsets of this precomputed vector.
 
-The library indexes these states by a dictionary called `var_map`, which assigns a row index to each monomial; the state for a monomial has 1 in exactly the positions of the monomial's variables and 0 elsewhere (`CubeEqGenerator` in `src/PyPR/Cryptanalysis/Components/EquationGenerators/CubeEqGenerator.py`). The size of `var_map` is therefore the number of register states maintained, and the measurements below refer to it by that name.
+The library indexes these states by a dictionary called `var_map`, which assigns a row index to each monomial; the state for a monomial has 1 in exactly the positions of the monomial's variables and 0 elsewhere (`CubeEqGenerator` in `src/FRLab/Cryptanalysis/Components/EquationGenerators/CubeEqGenerator.py`). The size of `var_map` is therefore the number of register states maintained, and the measurements below refer to it by that name.
 
 This completely separates running registers from summing coefficients.
 
@@ -146,7 +146,7 @@ A separate benchmark, in which the cube generator produced 10,000 equations in 5
 
 Cube is not *always* faster for CMPRs. In the very early equations ($t \approx 1$–$15$ for a 15-bit register), the symbolic ANFs are still small and Python operations on them run faster than the JIT overhead from managing 3000 register states. The cube method's advantage only appears once the symbolic ANFs saturate.
 
-![M7+M5+M3 crossover: per-equation time vs equation number](../../test/Tools/figures/cmpr_speed_crossover.png)
+![M7+M5+M3 crossover: per-equation time vs equation number](../images/Cube-Equation-Generation/cmpr_speed_crossover.png)
 
 The plot shows per-equation time (log scale) for both methods as a function of clock cycle. Symbolic starts near 0.5 ms/eq, grows rapidly as the chaining ANFs fill in, and saturates around equation 15 at ~70 ms/eq. Cube is roughly constant at 3.5 ms/eq throughout. For this 15-bit register the crossover occurs near equation 15; an attack on it that needs more equations than that spends the remainder in the regime where cube is faster.
 
@@ -165,7 +165,7 @@ The library provides three equation generators. The table below compares their p
 
 For the 17-bit configuration the estimated ratio from the coefficient-flip model is 37.9×; the measured cube speedup over symbolic is 153×.
 
-![CMPR steady-state: cube vs symbolic vs substitution](../../test/Tools/figures/cmpr_steady_state.png)
+![CMPR steady-state: cube vs symbolic vs substitution](../images/Cube-Equation-Generation/cmpr_steady_state.png)
 
 ## Dependence on Register Family
 
@@ -178,17 +178,17 @@ The plot below sweeps all CMPR configurations whose component sizes are drawn fr
 > **OPEN:** What are the slope and intercept of the fitted line? — needs author input.
 > The exponent of the power law is the slope; neither value is recorded in this document.
 
-![CMPR cost ratio: log2(comp/cube) vs log2(comp cost)](../../test/Tools/figures/cmpr_cost_ratio.png)
+![CMPR cost ratio: log2(comp/cube) vs log2(comp cost)](../images/Cube-Equation-Generation/cmpr_cost_ratio.png)
 
 **Filter generators** (simple MPR + nonlinear output function): The cube method is more expensive than composition, both in the coefficient-flip model and in measurement. The internal state update for an MPR is linear: each state bit at time $t$ is a linear combination (XOR) of the $n$ initial state bits, and this never changes. So the symbolic ANFs for individual state bits stay at degree 1 forever. Composing a degree-$d$ AND output through these linear functions is cheap: it involves multiplying $d$ linear polynomials, with a result that has at most $\binom{n}{d}$ monomials. The cube method, by contrast, must maintain one register state per entry in `var_map`, which for an AND of degree $d$ on $n$ variables grows as $\sum_{k \leq d}\binom{n}{k}$ (sized via the output function's [root expression](Root%20Expressions%20and%20LC%20Estimation.md)), an exponential in $d$. The cost of updating that state array per equation grows linearly with the size of `var_map`.
 
 The model-estimate plot below sweeps each MPR of the sizes listed above against AND-output degrees from 1 up to the register size. Points cluster below the zero line, meaning cube is more expensive, and the gap widens as comp cost grows, which is the opposite of the CMPR trend.
 
-![Filter generator cost ratio: log2(comp/cube) vs log2(comp cost)](../../test/Tools/figures/filter_cost_ratio.png)
+![Filter generator cost ratio: log2(comp/cube) vs log2(comp cost)](../images/Cube-Equation-Generation/filter_cost_ratio.png)
 
 The measured benchmark below confirms this for M13 (the 13-bit MPR) at AND degrees 2–10. Symbolic stays faster at every degree. The estimated comp/cube ratio (green, right axis) crosses 1.0 near degree 10, predicting that cube should *start* to become competitive there. The measured data shows symbolic is still ~1.5× faster even at degree 10, because the JIT overhead from maintaining 8,100 register states is a large constant that the coefficient-flip model does not capture. A genuine measured crossover in favor of cube would require a much larger MPR ($n \approx 31+$) at high degree, where the symbolic polynomial products finally become more expensive than the JIT state-array overhead.
 
-![M13 filter generator: measured cube vs symbolic per-equation time](../../test/Tools/figures/filter_speed_comparison.png)
+![M13 filter generator: measured cube vs symbolic per-equation time](../images/Cube-Equation-Generation/filter_speed_comparison.png)
 
 **T-functions (triangular feedback, binary-counter base):** Neither method is faster at every size. A T-function has $n$ single-bit blocks, one per bit, so `var_map` grows exponentially with size (an 11-bit T-function needs 1025 states). Unlike a CMPR, the output ANF never permanently saturates: per-equation symbolic cost oscillates, peaking at every power-of-2 clock cycle as the carry chain reaches maximum depth. The peaks grow: the peak at $t = 2^k$ is larger than the peak at $t = 2^{k-1}$. The correct characterization is the average over many equations spanning multiple oscillation cycles. For small T-functions ($n \le 9$), symbolic is faster on average because the oscillation peaks are modest relative to the cube state-array overhead. For larger T-functions the peaks grow, and the measurements here do not settle which method is faster on average.
 
@@ -196,23 +196,23 @@ The measured benchmark below confirms this for M13 (the 13-bit MPR) at AND degre
 
 The plot below shows measured $\log_2(\text{sym}/\text{cube})$ vs register size for all three architecture families. Positive $y$ means cube is faster; negative means symbolic is faster. CMPR grows rapidly with size (symbolic saturates to exponential ANFs); CrossJoin and TFunction stay negative or near zero (small `var_map`, non-saturating or cheap symbolic cost).
 
-![Architecture sweep: measured log2(sym/cube) vs size](../../test/Tools/figures/architecture_sweep.png)
+![Architecture sweep: measured log2(sym/cube) vs size](../images/Cube-Equation-Generation/architecture_sweep.png)
 
 The per-equation trace below shows these three qualitatively different shapes side by side: CMPR's monotone saturation, CrossJoin's fast flat plateau, and TFunction's periodic oscillation with growing power-of-2 peaks.
 
-![Qualitative trace: per-equation symbolic cost for three architectures](../../test/Tools/figures/qualitative_trace.png)
+![Qualitative trace: per-equation symbolic cost for three architectures](../images/Cube-Equation-Generation/qualitative_trace.png)
 
 ### How chaining degree affects the CMPR advantage
 
 The model estimate of cube's advantage over composition for a CMPR grows with the `max_and` chaining parameter. Higher `max_and` means more variables per AND gate in the chaining template, which drives internal ANFs to larger polynomials and makes composition proportionally more expensive. The cube cost, determined only by the output's monomial profile, increases more slowly.
 
-![CMPR model-estimate cube advantage vs max_and](../../test/Tools/figures/cmpr_chaining_sweep.png)
+![CMPR model-estimate cube advantage vs max_and](../images/Cube-Equation-Generation/cmpr_chaining_sweep.png)
 
 ### How output AND degree affects the filter-generator disadvantage
 
 For filter generators (linear MPR + AND output), the degree sweep below shows that composition remains cheaper than cube across all tested degrees and register sizes. Lines stay below $y = 0$ throughout; the gap widens as degree grows.
 
-![Filter degree sweep: model-estimate comp/cube vs AND degree](../../test/Tools/figures/filter_degree_sweep.png)
+![Filter degree sweep: model-estimate comp/cube vs AND degree](../images/Cube-Equation-Generation/filter_degree_sweep.png)
 
 ### Summary
 
@@ -220,10 +220,10 @@ If the internal ANF growth is the bottleneck (large feedback functions, many com
 
 ## API
 
-The two cost models are exposed in `PyPR.Tools.CostEstimation`. In the example, `C` is a feedback function and `output_fn` a Boolean function:
+The two cost models are exposed in `FRLab.Tools.CostEstimation`. In the example, `C` is a feedback function and `output_fn` a Boolean function:
 
 ```python
-from PyPR.Tools.CostEstimation import estimate_cost_comp, estimate_cost_cube
+from FRLab.Tools.CostEstimation import estimate_cost_comp, estimate_cost_cube
 
 mps = C.monomial_profiles()
 comp = estimate_cost_comp(C, output_fn, mps)

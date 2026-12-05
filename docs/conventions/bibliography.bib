@@ -1,8 +1,8 @@
 % ==========================================================================
-% PyPR Bibliography
+% FRLab Bibliography
 % ==========================================================================
 %
-% Canonical bibliography for the PyPR project. All external academic
+% Canonical bibliography for the FRLab project. All external academic
 % references cited in theory docs, architecture docs, docstrings, or
 % source comments should have an entry here.
 %
@@ -18,7 +18,7 @@
 
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/Tools/RegisterSynthesis/fcsrSynthesis.py:158
+% Used in: src/FRLab/Tools/RegisterSynthesis/fcsrSynthesis.py:158
 %          (corrected D() helper)
 % ---------------------------------------------------------------------------
 @article{ArnaultBergerMinier2005,
@@ -38,10 +38,10 @@
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/Tools/RegisterSynthesis/lfsrSynthesis.py
+% Used in: src/FRLab/Tools/RegisterSynthesis/lfsrSynthesis.py
 %          docs/conventions/Polynomial Conventions.md
 %          docs/theory/Root Expressions and LC Estimation.md
-%          src/PyPR/FeedbackFunctions/Fibonacci.py, Galois.py, MPR.py, FCSR.py
+%          src/FRLab/FeedbackFunctions/Fibonacci.py, Galois.py, MPR.py, FCSR.py
 % ---------------------------------------------------------------------------
 @article{Berlekamp1968,
   author    = {Berlekamp, Elwyn R.},
@@ -53,7 +53,7 @@
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/BooleanLogic/Optimization.py
+% Used in: src/FRLab/BooleanLogic/Optimization.py
 %          docs/architecture/Logic Optimization.md
 % ---------------------------------------------------------------------------
 @article{BoyarMatthewsPeralta2013,
@@ -73,7 +73,7 @@
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/BooleanLogic/Optimization.py
+% Used in: src/FRLab/BooleanLogic/Optimization.py
 %          docs/architecture/Logic Optimization.md
 % ---------------------------------------------------------------------------
 @inproceedings{BraytonMcMullen1982,
@@ -89,7 +89,7 @@
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/FeedbackRegister.py (period detection)
+% Used in: src/FRLab/FeedbackRegister.py (period detection)
 % ---------------------------------------------------------------------------
 @article{Brent1980,
   author    = {Brent, Richard P.},
@@ -101,7 +101,7 @@
   year      = {1980},
   doi       = {10.1007/BF01933190},
   note      = {Introduces the cycle-detection algorithm used in
-               FeedbackRegister.period(). PyPR uses a slightly modified
+               FeedbackRegister.period(). FRLab uses a slightly modified
                version of the Wikipedia pseudocode.},
 }
 
@@ -109,7 +109,7 @@
 % Used in: docs/theory/Interleaving and Clock-Controlled Registers.md
 %          (Shrinking Generator section; the construction is described
 %          there but this paper is not yet cited by name in the text)
-%          src/PyPR/Tools/ClockControlled.py (shrinking_generator)
+%          src/FRLab/Tools/ClockControlled.py (shrinking_generator)
 % ---------------------------------------------------------------------------
 @inproceedings{CoppersmithKrawczykMansour1993,
   author    = {Coppersmith, Don and Krawczyk, Hugo and Mansour, Yishay},
@@ -151,7 +151,7 @@
 % ---------------------------------------------------------------------------
 % Used in: docs/theory/Algebraic Attacks.md (Cube Attack section)
 %          docs/theory/Cube Equation Generation.md (cube attack identity)
-%          src/PyPR/Cryptanalysis/Attacks/cube_attacks.py
+%          src/FRLab/Cryptanalysis/Attacks/cube_attacks.py
 %          (the attack is described in all three but this paper is not yet
 %          cited by name in the text)
 % ---------------------------------------------------------------------------
@@ -172,8 +172,8 @@
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/FeedbackFunctions/CrossJoin.py
-%          src/PyPR/FeedbackFunctions/Galois.py
+% Used in: src/FRLab/FeedbackFunctions/CrossJoin.py
+%          src/FRLab/FeedbackFunctions/Galois.py
 % ---------------------------------------------------------------------------
 @article{Dubrova2009,
   author    = {Dubrova, Elena},
@@ -186,12 +186,12 @@
   year      = {2009},
   doi       = {10.1109/TIT.2009.2030467},
   note      = {Defines the crossjoin NLFSR construction and the
-               Galois shift representation used in PyPR.},
+               Galois shift representation used in FRLab.},
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/Cryptanalysis/Components/EquationSolving/Grob_Solver_2.py
-%          src/PyPR/Cryptanalysis/Components/EquationStores/GrobnerEqStore2.py
+% Used in: src/FRLab/Cryptanalysis/Components/EquationSolving/Grob_Solver_2.py
+%          src/FRLab/Cryptanalysis/Components/EquationStores/GrobnerEqStore2.py
 % ---------------------------------------------------------------------------
 @article{GebauerMoller1988,
   author    = {Gebauer, R\"{u}diger and M\"{o}ller, H. Michael},
@@ -228,7 +228,7 @@
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/BooleanLogic/Optimization.py
+% Used in: src/FRLab/BooleanLogic/Optimization.py
 %          docs/architecture/Logic Optimization.md
 % ---------------------------------------------------------------------------
 @article{HosangadiFallahKastner2006,
@@ -248,7 +248,7 @@
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/Tools/RegisterSynthesis/fcsrSynthesis.py
+% Used in: src/FRLab/Tools/RegisterSynthesis/fcsrSynthesis.py
 % ---------------------------------------------------------------------------
 @article{HuSha2019,
   author    = {Hu, Zhi and Sha, Min},
@@ -299,7 +299,7 @@
   note      = {Introduces maximum order complexity: the shortest feedback shift
                register generating a sequence has length one more than the
                longest substring occurring at least twice with different
-               successors. PyPR's BM_NL computes this quantity --- verified
+               successors. FRLab's BM_NL computes this quantity --- verified
                against the brute-force minimum over all binary sequences of
                length at most 16. See architecture/Nonlinear Register
                Synthesis.md.},
@@ -324,7 +324,7 @@
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/Tools/RegisterSynthesis/fcsrSynthesis.py (primary source)
+% Used in: src/FRLab/Tools/RegisterSynthesis/fcsrSynthesis.py (primary source)
 % ---------------------------------------------------------------------------
 @inproceedings{KlapperGoresky1993,
   author    = {Klapper, Andrew and Goresky, Mark},
@@ -335,12 +335,12 @@
   publisher = {Springer},
   url       = {http://cs.engr.uky.edu/~klapper/pdf/fcsr.pdf},
   note      = {Primary reference for the FCSR synthesis algorithm.
-               The 2-adic Berlekamp--Massey variant in PyPR follows
+               The 2-adic Berlekamp--Massey variant in FRLab follows
                this paper.},
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/Tools/RegisterSynthesis/fcsrSynthesis.py (modifications)
+% Used in: src/FRLab/Tools/RegisterSynthesis/fcsrSynthesis.py (modifications)
 % ---------------------------------------------------------------------------
 @article{KlapperGoresky1997,
   author    = {Klapper, Andrew and Goresky, Mark},
@@ -354,12 +354,12 @@
   doi       = {10.1007/s001459900024},
   url       = {https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber=1056960},
   note      = {Extended treatment of FCSR theory. Some modifications
-               to the synthesis algorithm in PyPR are taken from this
+               to the synthesis algorithm in FRLab are taken from this
                paper.},
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/FeedbackFunctions/TFunction.py
+% Used in: src/FRLab/FeedbackFunctions/TFunction.py
 %          docs/architecture/Feedback Family Implementation Details/TFunctions.md
 % ---------------------------------------------------------------------------
 @inproceedings{KlimovShamir2002,
@@ -374,11 +374,11 @@
   doi       = {10.1007/3-540-36400-5_34},
   note      = {Introduces T-functions --- triangular mappings where each
                output bit depends only on equal or lower-indexed input
-               bits. PyPR's TFunction class implements this construction.},
+               bits. FRLab's TFunction class implements this construction.},
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/BooleanLogic/Optimization.py
+% Used in: src/FRLab/BooleanLogic/Optimization.py
 %          docs/architecture/Logic Optimization.md
 % ---------------------------------------------------------------------------
 @article{KuehlmannParuthiKrohmGanai2002,
@@ -435,7 +435,7 @@
   doi       = {10.1109/TIT.1969.1054260},
   note      = {Reformulates Berlekamp's algorithm as iterative LFSR
                synthesis. The Berlekamp--Massey algorithm is used
-               throughout PyPR for LFSR synthesis and linear complexity
+               throughout FRLab for LFSR synthesis and linear complexity
                computation.},
 }
 
@@ -457,7 +457,7 @@
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/Cryptanalysis/Components/Annihilators/SparseAnnihilator.py
+% Used in: src/FRLab/Cryptanalysis/Components/Annihilators/SparseAnnihilator.py
 %          docs/architecture/Components_Architecture.md
 % ---------------------------------------------------------------------------
 @inproceedings{MollerBierbrauer2006,
@@ -465,13 +465,13 @@
   title     = {On the Annihilators of Boolean Functions},
   year      = {2006},
   note      = {Symbolic annihilator algorithm. The SparseAnnihilator
-               implementation in PyPR follows this paper's pseudocode.
+               implementation in FRLab follows this paper's pseudocode.
                TODO: locate exact publication venue and complete this
                entry.},
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/BooleanLogic/Optimization.py
+% Used in: src/FRLab/BooleanLogic/Optimization.py
 %          docs/architecture/Logic Optimization.md
 % ---------------------------------------------------------------------------
 @inproceedings{Paar1997,
@@ -488,7 +488,7 @@
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/BooleanLogic/Optimization.py
+% Used in: src/FRLab/BooleanLogic/Optimization.py
 %          docs/architecture/Logic Optimization.md
 % ---------------------------------------------------------------------------
 @article{RajskiVasudevamurthy1992,
@@ -522,12 +522,12 @@
   note      = {Generalizes classical M\"{o}bius inversion from number
                theory to arbitrary locally finite partially ordered sets.
                The Boolean-lattice specialization is the basis for the
-               ANF / truth-table transform used throughout PyPR's
+               ANF / truth-table transform used throughout FRLab's
                cryptanalysis components.},
 }
 
 % ---------------------------------------------------------------------------
-% Used in: src/PyPR/Tools/RootCounting/JordanPartition.py
+% Used in: src/FRLab/Tools/RootCounting/JordanPartition.py
 % ---------------------------------------------------------------------------
 @article{SalamonSimon2006,
   author    = {Salamon, Peter and Simon, Andr\'{a}s},

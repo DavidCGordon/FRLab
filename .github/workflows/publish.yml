@@ -23,7 +23,7 @@ permissions: {}
 
 jobs:
   build:
-    name: Build the release
+    name: Build
     if: ${{ !contains(github.ref_name, '-rc') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -54,7 +54,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish the GitHub Release
+    name: Release
     needs: build
     if: ${{ !contains(github.ref_name, '-rc') }}
     runs-on: ubuntu-latest
@@ -88,7 +88,7 @@ jobs:
         run: python -m release_tools publish
 
   pypi:
-    name: Upload to PyPI
+    name: PyPI
     needs: build
     # Off until PyPI's trusted publishing is set up: then set the repository
     # variable PYPI_PUBLISHING to "true" (see "Repository setup" in the policy).

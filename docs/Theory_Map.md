@@ -88,6 +88,6 @@ Interleaved and clock-controlled constructions → theory/Interleaving and Clock
 ```
 
 ```
-FeedbackRegister.py             → (no required theory docs — consult /pypr-api for API details)
+FeedbackRegister.py             → (no required theory docs — consult /frlab-api for API details)
 JSON_Serialization.py           → (no required theory docs — mechanical serialization code)
 ```

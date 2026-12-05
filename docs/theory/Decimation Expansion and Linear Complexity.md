@@ -159,13 +159,13 @@ Decimation by $d$ is a left inverse of expansion by $d$: expanding and then deci
 | **LC** | $\leq L(s)$, with equality if $\gcd(d,q)=1$ | $= d \cdot L(s)$ for purely periodic $s$ |
 | **Period** | divides $q/\gcd(d,q)$ | exactly $dq$ |
 
-**Asymmetry.** Expansion of a purely periodic sequence always multiplies LC by $d$, as proved in [Expansion](#expansion). The cases quoted in this document (odd decimation coprime to the period, the period-15 m-sequence decimated by 3, the two period-3 collisions, $t \bmod 2$ decimated by 2, and expansion by $d \le 5$) are asserted in `test/Tools/test_decimation_expansion.py`. Decimation preserves LC when $\gcd(d,q)=1$; when $\gcd(d,q) > 1$ the LC may drop.
+**Asymmetry.** Expansion of a purely periodic sequence always multiplies LC by $d$, as proved in [Expansion](#expansion). The cases quoted in this document (odd decimation coprime to the period, the period-15 m-sequence decimated by 3, the two period-3 collisions, $t \bmod 2$ decimated by 2, and expansion by $d \le 5$) are asserted in `test/spec_tests/Tools/test_decimation_expansion.py`. Decimation preserves LC when $\gcd(d,q)=1$; when $\gcd(d,q) > 1$ the LC may drop.
 
 **Round trip.** Expanding and then decimating recovers the original sequence. Decimating and then expanding does not: it creates a zero-stuffed version with higher LC.
 
 ## Primitive Polynomial Enumeration
 
-The library's `generate_primitive_polynomials` (in `PyPR.Tools.AlgClosure.NumberTheory`) uses the coprime-decimation property. Decimating a maximal-length sequence by $d$ with $\gcd(d, 2^n - 1) = 1$ permutes roots, producing a different primitive polynomial of the same degree. Two decimations $d_1, d_2$ give the same polynomial when $d_1 \equiv 2^k d_2 \pmod{2^n-1}$ (Frobenius already generates the orbit). The function `fast_decimate` runs the register, decimates, and recovers the polynomial via Berlekamp-Massey.
+The library's `generate_primitive_polynomials` (in `FRLab.Tools.AlgClosure.NumberTheory`) uses the coprime-decimation property. Decimating a maximal-length sequence by $d$ with $\gcd(d, 2^n - 1) = 1$ permutes roots, producing a different primitive polynomial of the same degree. Two decimations $d_1, d_2$ give the same polynomial when $d_1 \equiv 2^k d_2 \pmod{2^n-1}$ (Frobenius already generates the orbit). The function `fast_decimate` runs the register, decimates, and recovers the polynomial via Berlekamp-Massey.
 
 ## Connections
 

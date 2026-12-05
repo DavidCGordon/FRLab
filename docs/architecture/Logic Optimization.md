@@ -1,6 +1,6 @@
 # Logic Optimization
 
-`PyPR.BooleanLogic.Optimization.optimize` rewrites a list of
+`FRLab.BooleanLogic.Optimization.optimize` rewrites a list of
 `BooleanFunction`s as one DAG that computes the same outputs in fewer two-input
 operations. It is reached through the `optimize` flag of `generate_python`, on
 both `BooleanFunction` and `FeedbackFunction`. The flag is off by default, and
@@ -19,15 +19,15 @@ fn.compile(optimize=False)          # compiles each bit as written
 
 smaller = fn.optimize()             # the optimized update as a FeedbackFunction, to inspect
 
-from PyPR.BooleanLogic.Optimization import operation_count, optimize
+from FRLab.BooleanLogic.Optimization import operation_count, optimize
 operation_count(fn.fn_list), operation_count(optimize(fn.fn_list))   # before, after
 ```
 
-Source: `src/PyPR/BooleanLogic/Optimization.py`,
+Source: `src/FRLab/BooleanLogic/Optimization.py`,
 `FeedbackFunction.optimize` / `generate_python` / `compile` /
 `_straight_line_program` in
-`src/PyPR/FeedbackFunctions/FeedbackFunction.py`. Tests:
-`test/BooleanLogic/test_optimization.py`.
+`src/FRLab/FeedbackFunctions/FeedbackFunction.py`. Tests:
+`test/spec_tests/BooleanLogic/test_optimization.py`.
 
 ## 1. What is assumed
 

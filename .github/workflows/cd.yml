@@ -1,13 +1,12 @@
 name: CD
-# What CD reacted to: "CD: main (a1b2c3d)", "CD: deleted test/0.4.0".
-run-name: >-
-  CD: ${{ github.event_name == 'delete' && format('deleted {0}', github.event.ref)
-  || format('{0} ({1})', github.ref_name, github.sha) }}
+# What CD reacted to: "CD: main". GitHub shows the pushed commit under each run.
+run-name: "CD: ${{ github.ref_name }}"
 
-# CD reacts to every push to a mainline, and to every deleted test branch. See
-# "CD: what happens on a push" in docs/Branch and Release Policy.md. For a push
-# that merged a PR, its jobs run in order, each only if the one before it
-# succeeded:
+# CD reacts to every push to a mainline. See "CD: what happens on a push" in
+# docs/Branch and Release Policy.md. prepare works out, changing nothing, which
+# PR the push merged and which of the later jobs have something to do. Those
+# run in order, and the rest show as skipped; a job that fails stops the jobs
+# after it:
 #
 #   repair   a PR that needed a merge commit was squashed: open its repair PR.
 #            The later jobs then wait, and run for the repair's own merge.
@@ -17,37 +16,76 @@ run-name: >-
 #   cleanup  delete the merged side branch; after a release, close the PRs into
 #            its test branch, which stays.
 #
+# A deleted branch starts nothing: abandoning a staged release is only deleting
+# its test branch. Creating a test branch skips every job, prepare included.
+#
 # Which copy of this file runs: for a push, GitHub runs the pushed commit's copy,
 # so CD runs only on branches that take changes through PRs, never on hotfix
 # branches, which people push to directly. Every copy that runs here, holding
-# the App's key, arrived through a merged PR; a deleted branch runs main's copy.
-# Every job also checks out main and runs main's copy of the tooling, and reads
-# event text only from environment variables. No job runs a PR's code. CD never
-# pushes to, creates or deletes a mainline: it pushes tags and repair/ branches,
-# and deletes side branches.
+# the App's key, arrived through a merged PR. Every job also checks out main and
+# runs main's copy of the tooling, and reads event text only from environment
+# variables. No job runs a PR's code. prepare holds no key: it reads with the
+# run's own token. CD never pushes to, creates or deletes a mainline: it pushes
+# tags and repair/ branches, and deletes side branches.
 
 on:
   push:
     branches: [main, dev, "test/**"]
-  delete:
 
 permissions: {}
 
 # Pushes to one branch are handled one at a time, in order.
 concurrency:
-  group: cd-${{ github.event_name }}-${{ github.ref }}
+  group: cd-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Prepare
+    # A push that deletes a branch has nothing to work out, and neither has the
+    # push that creates a test branch: it starts at main's tip, a release
+    # commit, so it merged no PR and has nothing to tag or clean up.
+    if: ${{ !github.event.deleted && !(github.event.created && startsWith(github.ref, 'refs/heads/test/')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      repair: ${{ steps.plan.outputs.repair }}
+      tag: ${{ steps.plan.outputs.tag }}
+      sync: ${{ steps.plan.outputs.sync }}
+      cleanup: ${{ steps.plan.outputs.cleanup }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Prepare
+        id: plan
+        env:
+          PYTHONPATH: .github/scripts
+          TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: python -m release_tools prepare
+
   repair:
-    name: Repair a mistaken squash
-    if: github.event_name == 'push' && !github.event.deleted
+    name: Repair
+    needs: prepare
+    if: needs.prepare.outputs.repair == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Get the bot's token
+      - name: App token
         id: bot
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
@@ -78,14 +116,15 @@ jobs:
         run: python -m release_tools repair
 
   tag:
-    name: Tag a candidate or release
-    needs: repair
+    name: Tag
+    needs: [prepare, repair]
+    if: ${{ !cancelled() && !failure() && needs.prepare.outputs.tag == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Get the bot's token
+      - name: App token
         id: bot
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
@@ -113,14 +152,15 @@ jobs:
         run: python -m release_tools tag
 
   sync:
-    name: Open the PR from main
-    needs: tag
+    name: Sync
+    needs: [prepare, tag]
+    if: ${{ !cancelled() && !failure() && needs.prepare.outputs.sync == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Get the bot's token
+      - name: App token
         id: bot
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
@@ -148,15 +188,15 @@ jobs:
         run: python -m release_tools sync
 
   cleanup:
-    name: Clean up after the merge
-    needs: sync
-    if: ${{ !cancelled() && needs.sync.result == 'success' }}
+    name: Cleanup
+    needs: [prepare, sync]
+    if: ${{ !cancelled() && !failure() && needs.prepare.outputs.cleanup == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Get the bot's token
+      - name: App token
         id: bot
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
@@ -175,46 +215,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Clean up
+      - name: Cleanup
         env:
           PYTHONPATH: .github/scripts
           TOKEN: ${{ steps.bot.outputs.token }}
           BRANCH: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
         run: python -m release_tools cleanup
-
-  test-deleted:
-    name: Bring dev the hotfixes of an abandoned release
-    if: >-
-      github.event_name == 'delete' && github.event.ref_type == 'branch'
-      && startsWith(github.event.ref, 'test/')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Get the bot's token
-        id: bot
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          permission-contents: read
-          permission-pull-requests: write
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Open a PR from main into dev, if needed
-        env:
-          PYTHONPATH: .github/scripts
-          TOKEN: ${{ steps.bot.outputs.token }}
-          BRANCH: ${{ github.event.ref }}
-        run: python -m release_tools test-deleted

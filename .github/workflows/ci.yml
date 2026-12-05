@@ -148,6 +148,10 @@ jobs:
       - name: Record resolved environment
         run: pip list
 
+      # Plain `pytest` runs everything under pyproject's testpaths: the spec
+      # and delta tests of both trees. Pass it no paths and no -m or -k, or
+      # some of them stop running (test_ci_workflow.py holds this).
+      #
       # --durations surfaces the slowest tests in every log, which is the raw
       # material for the wall-clock benchmarking tier if it gets added later.
       #
@@ -388,7 +392,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/clean"
           "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/clean/bin/python" -c "import PyPR; print('frlab', PyPR.__version__)"
+          "$RUNNER_TEMP/clean/bin/python" -c "import FRLab; print('frlab', FRLab.__version__)"
 
   # Single aggregate check for branch protection to require. Without this, the
   # required-checks list has to name every matrix leg by its rendered job name

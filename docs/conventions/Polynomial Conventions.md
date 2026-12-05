@@ -153,9 +153,9 @@ $$
 \end{align*}
 $$
 
-Each of the eight matrices above is a valid interpretation. The preceding sections identify which axes (transform domain, shift direction) produce these variants, and [Conventions for PyPR](#conventions-for-pypr) below specifies the library's particular choices: Fibonacci and Galois both use **shift-down dual** (bottom-right in each grid); MPR uses **shift-up primal** (top-left in the Galois grid).
+Each of the eight matrices above is a valid interpretation. The preceding sections identify which axes (transform domain, shift direction) produce these variants, and [Conventions for FRLab](#conventions-for-frlab) below specifies the library's particular choices: Fibonacci and Galois both use **shift-down dual** (bottom-right in each grid); MPR uses **shift-up primal** (top-left in the Galois grid).
 
-## Conventions for PyPR
+## Conventions for FRLab
 
 The conventions below are the particular choices this library makes — other implementations may resolve the primal/dual ambiguity differently. The framework above makes each choice explicit rather than leaving it implicit. Each subsection states the choice, the considerations behind it, and its consequences.
 

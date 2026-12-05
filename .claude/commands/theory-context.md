@@ -28,7 +28,7 @@ Not needed for:
 
 ## How to Use the Theory Map
 
-The Theory Map uses source paths relative to `src/PyPR/`. Match the file you're editing against the most specific entry. If editing `Cryptanalysis/Components/EquationSolving/LU_Solver.py`, match against:
+The Theory Map uses source paths relative to `src/FRLab/`. Match the file you're editing against the most specific entry. If editing `Cryptanalysis/Components/EquationSolving/LU_Solver.py`, match against:
 1. `Cryptanalysis/Components/EquationSolving/*` (most specific)
 2. `Cryptanalysis/Components/*` (fallback)
 

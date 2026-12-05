@@ -1,6 +1,6 @@
 # Algebraic Attacks — Mathematical Foundations
 
-This document covers the shared mathematical framework underlying the three algebraic attacks implemented in PyPR: the Naive Algebraic Attack (NAA), the Reduced Algebraic Attack (RAA), and the Fast Algebraic Attack (FAA). It also covers the cube attack, which derives its equations differently but solves them with the same stores and solvers.
+This document covers the shared mathematical framework underlying the three algebraic attacks implemented in FRLab: the Naive Algebraic Attack (NAA), the Reduced Algebraic Attack (RAA), and the Fast Algebraic Attack (FAA). It also covers the cube attack, which derives its equations differently but solves them with the same stores and solvers.
 
 The document assumes the [Algebraic Normal Form](Algebraic%20Normal%20Form.md) of a Boolean function. For implementation details (offline/online phases, output dict keys, code paths), see [Components Architecture](../architecture/Components_Architecture.md) and [Attack Compatibilities](../architecture/Attack_Compatibilities.md).
 
