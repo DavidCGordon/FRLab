@@ -1,6 +1,7 @@
 [build-system]
 # setuptools-scm gives the package its version from the git tags when it is built.
-requires = ["setuptools>=64", "setuptools-scm>=8"]
+# setuptools 77 is the first to read `license` as an SPDX expression (PEP 639).
+requires = ["setuptools>=77", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -16,8 +17,25 @@ keywords = [
     "feedback shift register", "LFSR", "NLFSR", "FCSR", "stream cipher",
     "cryptanalysis", "linear complexity",
 ]
+# PyPI shows the README as the project's page, so its links are absolute.
 readme = "README.md"
+authors = [{ name = "David Gordon" }]
+license = "MIT"
+license-files = ["LICENSE.md"]
 requires-python = ">=3.12"
+# The Python versions are the ones CI tests (ci.yml's test matrix). With
+# `license` an SPDX expression, no License :: classifier may be given.
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Security :: Cryptography",
+]
 dependencies = [
     "numba",
     "numpy",
@@ -28,6 +46,11 @@ dependencies = [
     # live progress bars and nested output (FRLab.Reporting)
     "rich"
 ]
+
+[project.urls]
+Source = "https://github.com/DavidCGordon/FRLab"
+Issues = "https://github.com/DavidCGordon/FRLab/issues"
+Changelog = "https://github.com/DavidCGordon/FRLab/releases"
 
 [project.optional-dependencies]
 dev = ["pytest"]
