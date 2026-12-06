@@ -920,24 +920,47 @@ For maintainers, done once.
 
 **Rulesets**
 
-| Branches | Rules |
-|---|---|
-| `main` | PRs only; squash or merge commit; required checks; up to date with `main` before merging; no deletion; no force-push |
-| `dev` | PRs only; squash or merge commit; required checks; no deletion; no force-push |
-| `test/**` | PRs only; squash or merge commit; required checks, but not on the push that creates it; no force-push. Anyone with write access may create or delete one |
-| `repair/**` | only the App may create |
-| any other name | nobody may create |
-| release tags, `v*` but not `v*-rc*` | only the App may create |
-| candidate tags, `v*-rc*` | only the App and repository admins may create |
-| all `v*` tags | nobody may move or delete |
+Eight rulesets, one file each in `.github/rulesets/`, enforce the policy on
+GitHub's side. Each row gives the ruleset's name as GitHub shows it.
 
-Required checks: `branch-policy`, `tests-passed`. `merge-policy` only informs.
+| Ruleset (file) | Applies to | What it does | Who may bypass it |
+|---|---|---|---|
+| Main (`main.json`) | `main` | Changes only through a PR, merged with a squash or a merge commit, once `branch-policy` and `tests-passed` pass and the PR is up to date with `main`. No deletion, no force-push. | nobody |
+| Dev (`dev.json`) | `dev` | The same, except that a PR need not be up to date with `dev`. | nobody |
+| Test branches (`test-branches.json`) | `test/**` | The same as `dev`, but the required checks are not enforced on the push that creates the branch, and the branch may be deleted: anyone with write access creates and deletes test branches. No force-push. | nobody |
+| Repair branches: only CD creates them (`repair-branches.json`) | `repair/**` | Only the App may create one. | the App |
+| Branch names (`branch-names.json`) | every branch except `main`, `dev`, and the prefixes `test/`, `sync/`, `repair/`, `feature/`, `bugfix/`, `chore/`, `testfix/`, `hotfix/` | No branch of any other name can be created. | nobody |
+| Release tags: only CD creates them (`version-tags.json`) | `v*` tags, except `v*-rc*` | Only the App may create a release tag. Pushing one starts Publish, so no person can publish by hand. | the App |
+| Candidate tags: CD, or an admin by hand (`candidate-tags.json`) | `v*-rc*` tags | Only the App and repository admins may create a candidate tag; admins do so to share a hotfix for testing (see [Ship a hotfix](#ship-a-hotfix)). | the App, admins |
+| Version tags: never moved or deleted (`version-tags-fixed.json`) | every `v*` tag | No tag may be moved or deleted once pushed. | nobody |
 
-The App bypasses only the rules for creating `v*` tags and `repair/` branches;
-admins bypass only the one for creating candidate tags. CD never pushes to
-`dev`, a test branch or `main`, and never deletes a test branch, so even a
-leaked key cannot change or remove them. The files are in `.github/rulesets/`;
-`.github/scripts/apply_rulesets.py` applies them.
+Required checks: `branch-policy`, `tests-passed`, accepted only from GitHub
+Actions. `merge-policy` only informs. A mainline's required checks are also
+what GitHub's auto-merge waits for: without the `main`, `dev` and test-branch
+rulesets, GitHub refuses to turn auto-merge on ("Protected branch rules not
+configured for this branch"), and CD's sync job warns instead.
+
+A bypass covers every rule in its ruleset, which is why creating a tag and
+moving or deleting one are separate rulesets: the App may create release tags,
+but nobody, the App included, may move or delete one, so even a leaked key
+cannot repoint a release at different code. Likewise the App bypasses only the
+rules for creating `v*` tags and `repair/` branches, and admins only the one for
+creating candidate tags. CD never pushes to `dev`, a test branch or `main`, and
+never deletes a test branch, so a leaked key cannot change or remove them.
+
+To apply them, the files name the App by the placeholder `BOT_APP_ID`, and
+`.github/scripts/apply_rulesets.py` fills in the App's numeric **App ID**, from
+the App's settings page (not its Client ID, `Iv…`, which CD uses to mint
+tokens):
+
+- `python .github/scripts/apply_rulesets.py OWNER/REPO APP_ID --write DIR`
+  writes the filled-in files to `DIR`, outside the clone. Import each under
+  Settings → Rules → Rulesets → New ruleset → Import a ruleset, as **Active**.
+- `python .github/scripts/apply_rulesets.py OWNER/REPO APP_ID --apply` creates
+  or updates them directly, with the GitHub CLI signed in as an admin.
+
+Commit only the placeholder files: `test_rulesets.py` checks them, and GitHub
+keeps the applied copies. After a ruleset file changes, apply it again.
 
 **The GitHub App**
 
