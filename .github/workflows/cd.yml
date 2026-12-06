@@ -12,7 +12,9 @@ run-name: "CD: ${{ github.ref_name }}"
 #            The later jobs then wait, and run for the repair's own merge.
 #   tag      tag the next candidate, or the release. A release tag starts
 #            publish.yml, which builds and publishes it.
-#   sync     after a release or a hotfix, open the PR from main.
+#   sync     after a release or a hotfix, open the PR from main. A conflict, or
+#            an auto-merge GitHub refuses, leaves that PR for a person: the job
+#            reports it as a notice or a warning, and does not fail.
 #   cleanup  delete the merged side branch; after a release, close the PRs into
 #            its test branch, which stays.
 #
@@ -166,7 +168,9 @@ jobs:
         with:
           client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          permission-contents: read
+          # Turning on auto-merge needs contents: write as well as pull
+          # requests; the job itself pushes nothing.
+          permission-contents: write
           permission-pull-requests: write
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

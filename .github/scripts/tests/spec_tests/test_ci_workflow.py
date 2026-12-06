@@ -182,6 +182,16 @@ def test_cd_holds_the_app_key_only_where_it_mints_a_token_and_runs_main_s_toolin
         assert not _writes(job), name
 
 
+def test_cd_jobs_that_turn_on_auto_merge_mint_a_token_allowed_to():
+    # cd_repair and cd_sync turn on auto-merge. GitHub refuses that, with
+    # "Resource not accessible by integration", to an App token that cannot
+    # write contents, even though the job itself pushes nothing.
+    jobs = _jobs(CD)
+    for name in ("repair", "sync"):
+        assert "          permission-contents: write" in jobs[name], name
+        assert "          permission-pull-requests: write" in jobs[name], name
+
+
 def test_cd_runs_its_jobs_in_order_and_one_run_per_branch_at_a_time():
     jobs = _jobs(CD)
     needs = {name: "".join(line for line in job if line.startswith("    needs:")) for name, job in jobs.items()}

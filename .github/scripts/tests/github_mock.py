@@ -8,7 +8,8 @@ reacting, as in production:
 - ``MockGitHub`` also does what GitHub does by itself: its merge buttons squash
   or make a merge commit; it marks a PR merged once its base contains its head,
   and closes one whose head or base branch is deleted; and it merges a PR with
-  auto-merge on once branch-policy passes, unless the PR has conflicts;
+  auto-merge on once branch-policy passes, unless the PR has conflicts. While
+  its ``auto_merge_refusal`` is set, it refuses to turn auto-merge on;
 - a person's clone pushes branches, opens PRs and presses merge buttons. CI's
   branch-policy judges every PR before it is merged, as the required check
   would;
@@ -31,6 +32,8 @@ from pathlib import Path
 
 from release_tools import changelog
 from release_tools.flows import (
+    NOTICE,
+    WARNING,
     FlowError,
     Repo,
     cd_cleanup,
@@ -99,6 +102,9 @@ class MockGitHub:
 
     def __init__(self, origin: Git):
         self.origin = origin
+        # While set, turning on auto-merge fails with this message, as GitHub
+        # refuses it to a token without the permission, or without the setting.
+        self.auto_merge_refusal: str | None = None
         self.pulls: dict[int, _Pull] = {}
         self.issues: dict[int, str] = {}                  # number -> "open" or "closed"
         self.comments: list[tuple[int, str]] = []
@@ -207,6 +213,8 @@ class MockGitHub:
     def enable_auto_merge(self, number: int):
         if self.pulls[number].state != "open":
             raise GitHubError("Pull request is not open")
+        if self.auto_merge_refusal is not None:
+            raise GitHubError(f"gh api graphql -f failed:\ngh: {self.auto_merge_refusal}")
         self.pulls[number].auto_merge = True
 
     def disable_auto_merge(self, number: int):
@@ -249,6 +257,7 @@ class MockRepository:
     - ``pypi``: every version publish.yml uploaded to PyPI, in order;
     - ``failed_runs``: the message of every CD job that failed, as the Actions
       tab would show it;
+    - ``notices``, ``warnings``: the annotations of CD jobs that succeeded;
     - ``failing_jobs``: CD jobs whose runs fail, such as ``"tag"``;
     - ``auto_merge_paused``: while set, GitHub's auto-merge waits.
     """
@@ -272,6 +281,8 @@ class MockRepository:
         self.cd.refresh()
         self.pypi: list[str] = []
         self.failed_runs: list[str] = []
+        self.notices: list[str] = []
+        self.warnings: list[str] = []
         self.failing_jobs: set[str] = set()
         self.auto_merge_paused = False
 
@@ -450,15 +461,24 @@ class MockRepository:
         raise AssertionError("CD never settled")
 
     def _run(self, job: str, call):
-        """Run one CD job; returns (succeeded, its result). A failed job is recorded in ``failed_runs``."""
+        """Run one CD job; returns (succeeded, its result).
+
+        A failed job is recorded in ``failed_runs``; a succeeded job's notice
+        and warning lines, in ``notices`` and ``warnings``.
+        """
         if job in self.failing_jobs:
             self.failed_runs.append(f"{job}: the run failed")
             return False, None
         try:
-            return True, call()
+            result = call()
         except FlowError as error:
             self.failed_runs.append(f"{job}: {error}")
             return False, None
+        # cd_prepare and cd_tag return their lines first in a tuple.
+        lines = result[0] if isinstance(result, tuple) else result
+        self.notices += [f"{job}: {line.removeprefix(NOTICE)}" for line in lines if line.startswith(NOTICE)]
+        self.warnings += [f"{job}: {line.removeprefix(WARNING)}" for line in lines if line.startswith(WARNING)]
+        return True, result
 
     def _state(self) -> tuple:
         """Everything a CD job can change: GitHub's refs, and its PRs and comments."""
