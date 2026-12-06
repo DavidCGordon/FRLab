@@ -5,9 +5,10 @@ requires = ["setuptools>=77", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
-# FRLab: "feedback register lab". The distribution is `frlab`; the package it
-# installs is imported as `FRLab`.
-name = "frlab"
+# FRLab: "feedback register lab". The distribution and the package it installs
+# are both FRLab. Installers compare distribution names case-insensitively, so
+# `pip install frlab` finds it too, and built files are named `frlab-…`.
+name = "FRLab"
 # No file holds the version: it is the tag's, read from git by setuptools-scm
 # (see [tool.setuptools_scm] below, and "Versions" in
 # docs/Branch and Release Policy.md).

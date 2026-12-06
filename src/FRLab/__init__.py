@@ -7,12 +7,12 @@ from FRLab.Reporting import settings as logging
 from FRLab.FeedbackRegister import FeedbackRegister
 
 # The version is written only in pyproject.toml; the installed distribution
-# ("frlab") reports it. A source tree imported without being installed has no
+# ("FRLab") reports it. A source tree imported without being installed has no
 # distribution to ask.
 from importlib.metadata import PackageNotFoundError, version as _distribution_version
 
 try:
-    __version__ = _distribution_version("frlab")
+    __version__ = _distribution_version("FRLab")
 except PackageNotFoundError:
     __version__ = "0+unknown"
 
