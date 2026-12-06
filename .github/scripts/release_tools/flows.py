@@ -16,6 +16,12 @@ repository alone, so running one again changes nothing, and each waits while
 a repair is pending. A release tag that ``cd_tag`` pushes starts
 ``publish.yml``, which builds the package from the tag and runs
 ``cd_publish``.
+
+A job fails, by raising ``FlowError``, only when it could not do its work. A
+case the policy expects a person to finish, such as a PR from ``main`` that
+conflicts, is a line starting ``NOTICE``; one that needs a person but loses
+nothing, such as an auto-merge GitHub refused, is a line starting ``WARNING``.
+The job then succeeds, and the run shows the line as an annotation.
 """
 import re
 from dataclasses import dataclass
@@ -51,6 +57,11 @@ _POLICY = "docs/Branch and Release Policy.md"
 
 class FlowError(RuntimeError):
     """CD cannot go ahead. The message says why, and what to do."""
+
+
+# Prefixes of a job's summary lines that the run also shows as annotations.
+NOTICE = "Notice: "
+WARNING = "Warning: "
 
 
 @dataclass
@@ -110,6 +121,21 @@ def staged_branches(repo: Repo) -> list[str]:
     return [branch for branch in repo.branches()
             if (version := staged_branch_version(branch)) is not None
             and (latest is None or version > latest) and version.tag not in tags]
+
+
+def _enable_auto_merge(repo: Repo, number: int) -> str | None:
+    """Turn on auto-merge for a PR; return GitHub's reason if it refuses, else None.
+
+    A refusal is not a failure: the PR is open, and a person can merge it.
+    """
+    try:
+        repo.hub.enable_auto_merge(number)
+    except GitHubError as error:
+        # The gh CLI's last line is GitHub's message, such as
+        # "gh: Resource not accessible by integration".
+        reasons = [line.strip() for line in str(error).splitlines() if line.strip()]
+        return reasons[-1].removeprefix("gh: ") if reasons else "no reason given"
+    return None
 
 
 # ── Which PR a push merged ───────────────────────────────────────────────────
@@ -216,7 +242,8 @@ def cd_repair(repo: Repo, branch: str, sha: str) -> list[str]:
     commit: the squash's files exactly, with the squashed PR's head as its
     second parent. It changes no files, and records the history the squash
     left out. CD turns on auto-merge for it; the later jobs wait until it has
-    merged.
+    merged. If GitHub refuses auto-merge, the job warns, and a person merges
+    the repair with a merge commit.
 
     :param repo: the repository
     :type repo: Repo
@@ -245,8 +272,13 @@ def cd_repair(repo: Repo, branch: str, sha: str) -> list[str]:
                                   "treat them as new. This PR records the history and changes no files. It merges "
                                   f"itself once its checks pass; then CD tags, syncs and cleans up for #{pull.number}."
                                   f" See \"Which merge button to use\" in `{_POLICY}`.")
-    repo.hub.enable_auto_merge(number)
-    return [f"#{pull.number} was squashed but needed a merge commit: opened #{number} to repair it."]
+    lines = [f"#{pull.number} was squashed but needed a merge commit: opened #{number} to repair it."]
+    refused = _enable_auto_merge(repo, number)
+    if refused is not None:
+        lines.append(f"{WARNING}GitHub refused auto-merge for #{number} ({refused}). Merge it by hand with "
+                     f"Create a merge commit once its checks pass; CD then tags, syncs and cleans up for "
+                     f"#{pull.number}.")
+    return lines
 
 
 # ── CD: tag, then publish ────────────────────────────────────────────────────
@@ -396,7 +428,13 @@ def _sync_plan(repo: Repo, branch: str, acting: PullRequest) -> tuple[str | None
 
 
 def _sync_from_main(repo: Repo, destination: str) -> list[str]:
-    """Open a PR from ``main`` itself into ``destination``, with auto-merge."""
+    """Open a PR from ``main`` itself into ``destination``, with auto-merge.
+
+    Only failing to open the PR fails the job. If it conflicts, a notice names
+    the paths and the ``sync/`` branch that resolves them, as the policy
+    expects. If GitHub refuses auto-merge for a PR that does not conflict, a
+    warning says to merge it by hand.
+    """
     try:
         number = repo.hub.create_pull("main", destination, f"Sync: main -> {destination}",
                                       f"Brings what `main` has shipped into `{destination}`. Without a conflict, "
@@ -405,8 +443,21 @@ def _sync_from_main(repo: Repo, destination: str) -> list[str]:
                                       f"PR then closes by itself. See \"PRs from main\" in `{_POLICY}`.")
     except GitHubError as error:
         raise FlowError(f"Could not open the PR from main into {destination}: {error}") from error
-    repo.hub.enable_auto_merge(number)
-    return [f"Opened #{number}, from main into {destination}."]
+    lines = [f"Opened #{number}, from main into {destination}."]
+    # Auto-merge is turned on even for a conflict: once a sync/ branch resolves
+    # it, GitHub marks the PR merged, and if main moved meanwhile, auto-merge
+    # brings the rest without anyone pressing a button.
+    refused = _enable_auto_merge(repo, number)
+    conflicts = repo.git.merge(repo.tip(destination), repo.tip("main")).conflicts
+    if conflicts:
+        name = "dev" if destination == "dev" else staged_branch_version(destination)
+        lines.append(f"{NOTICE}#{number} conflicts in {', '.join(conflicts)}. Resolve it on a branch "
+                     f"sync/main-to-{name} made from {destination}; #{number} then closes by itself."
+                     + (f" GitHub also refused auto-merge ({refused})." if refused is not None else ""))
+    elif refused is not None:
+        lines.append(f"{WARNING}GitHub refused auto-merge for #{number} ({refused}). Merge it by hand with "
+                     "Create a merge commit once its checks pass.")
+    return lines
 
 
 # ── CD: clean up ─────────────────────────────────────────────────────────────

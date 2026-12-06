@@ -86,15 +86,22 @@ In a `sync/` branch's name, a test branch is written as its version, so
 Commands assume a local clone whose remote is `origin`. Steps marked
 **(CD)** happen without you.
 
+Every branch is created the same way: `git switch -c <branch> --no-track
+origin/<start>`, then `git push -u origin <branch>` the first time it is
+pushed. `--no-track` keeps the new branch from tracking the one it started
+from, which a plain `git push` would refuse to push to under another name;
+`-u` makes it track its own branch on GitHub from then on.
+
 ### Make a change
 
 1. Create a side branch from `dev`:
    ```
    git fetch origin
-   git switch -c feature/my-change origin/dev
+   git switch -c feature/my-change --no-track origin/dev
    ```
    Use `bugfix/` for a fix and `chore/` for maintenance.
-2. Commit, push, and open a PR into `dev`. GitHub suggests `main`, the default
+2. Commit, push (`git push -u origin feature/my-change`), and open a PR into
+   `dev`. GitHub suggests `main`, the default
    branch, as the base: change it to `dev`.
 3. When the checks pass, use **Squash and merge**.
 4. **(CD)** Deletes the side branch.
@@ -112,11 +119,15 @@ order.
 
 1. Choose the version. It has the form `M.m.0` and is higher than the latest
    release. After `0.3.1`, choose `0.4.0` or `1.0.0`.
-2. Create the test branch at `main`'s tip:
+2. Create the test branch at `main`'s tip, and push it as it is:
    ```
    git fetch origin
-   git push origin origin/main:refs/heads/test/0.4.0
+   git switch -c test/0.4.0 --no-track origin/main
+   git push -u origin test/0.4.0
    ```
+   `git push origin origin/main:refs/heads/test/0.4.0` does the same without
+   a local branch. Either way the push creates the branch and nothing else:
+   CD skips every job on it, and CI runs only on PRs.
 
 Nothing checks the branch when you create it. Every PR into it is checked
 instead (see [CI: checks on every PR](#ci-checks-on-every-pr)), and fails if:
@@ -141,7 +152,7 @@ The branch's name is the release's version: nothing else sets it (see
 1. Create a side branch from the test branch:
    ```
    git fetch origin
-   git switch -c chore/notes-0.4.0 origin/test/0.4.0
+   git switch -c chore/notes-0.4.0 --no-track origin/test/0.4.0
    ```
 2. Create `docs/changelog/0.4.0.md` from this template:
    ```
@@ -176,7 +187,7 @@ For a fix:
 1. Create a side branch from the test branch:
    ```
    git fetch origin
-   git switch -c testfix/my-fix origin/test/0.4.0
+   git switch -c testfix/my-fix --no-track origin/test/0.4.0
    ```
 2. Push, open a PR into `test/0.4.0`, and use **Squash and merge** once the
    checks pass.
@@ -226,12 +237,14 @@ branch first.
 2. Create the branch from `main`:
    ```
    git fetch origin
-   git switch -c hotfix/0.4.1 origin/main
+   git switch -c hotfix/0.4.1 --no-track origin/main
    ```
+   You may push it straight away (`git push -u origin hotfix/0.4.1`), empty
+   or not: CD does not run on hotfix branches.
 3. Make the fix, and create `docs/changelog/0.4.1.md` with notes for it. The
    branch's name is the version: nothing else sets it.
 4. Push, and open a PR into `main` titled `Release 0.4.1`. CI checks it like
-   any PR. CD does not run on hotfix branches, so nothing is tagged yet.
+   any PR. Nothing is tagged yet.
 5. To share the hotfix for testing before it ships, a repository admin may tag
    a candidate by hand, and testers install it by that tag:
    ```
@@ -267,7 +280,16 @@ auto-merge for it, with a merge commit.
   nothing.
 - **With a conflict, GitHub never merges it.** Resolve the conflict on a
   `sync/` branch (see below). When that is merged, the destination contains
-  `main`, and GitHub marks CD's PR as merged by itself.
+  `main`, and GitHub marks CD's PR as merged by itself. CD's sync job still
+  succeeds: it adds a notice to its run naming the conflicting files and the
+  `sync/` branch to make.
+- **If GitHub refuses auto-merge**, for example because the repository's
+  "Allow auto-merge" setting is off, the PR stays open. CD's sync job still
+  succeeds, with a warning that gives GitHub's reason: merge the PR by hand with
+  **Create a merge commit** once its checks pass, and fix the cause before the
+  next release.
+
+CD's sync job fails only when it could not open the PR at all.
 
 Its head is `main`, so the PR always shows `main` as it is now: a later hotfix
 joins the open PR, and CD never opens a second one into the same branch.
@@ -296,7 +318,7 @@ Resolve it on a `sync/` branch instead:
    the **source** into it:
    ```
    git fetch origin
-   git switch -c sync/main-to-dev origin/dev
+   git switch -c sync/main-to-dev --no-track origin/dev
    git merge origin/main
    ```
    For `dev` into a staged release: `sync/dev-to-0.4.0` from `origin/test/0.4.0`,
@@ -342,7 +364,8 @@ treat changes already brought in as new. CD repairs it before doing anything
 else: it opens a PR titled `History repair for #12`, from the branch
 `repair/12`, that records the history the squash left out and changes no files,
 and turns on auto-merge for it. Once it merges, CD tags, syncs and cleans up for
-#12 as usual.
+#12 as usual. If GitHub refuses auto-merge, the repair job warns instead of
+failing: merge the repair PR by hand with **Create a merge commit**.
 
 **If a side branch is merged with a merge commit** instead of squashed, nothing
 breaks: the mainline's history has the branch's individual commits as well as
@@ -404,13 +427,16 @@ The workflow **CD** runs once for every push to `dev`, a test branch, or
 [Which copy runs](#which-copy-runs)), nor when a branch is deleted. On the push
 that creates a test branch it skips every job, prepare included: the branch
 starts at `main`'s tip, a release commit, so it merged no PR and has nothing to
-tag or clean up.
+tag or clean up. So a test branch, like a hotfix branch, can be created with
+`git switch -c` and pushed straight away.
 
 Its first job, **prepare**, finds the PR the push
 merged, and works out which of the jobs below have something to do. It changes
 nothing, and holds no key. The jobs it names then run in order; the others
 show as **skipped**, so a run's graph shows what CD did. A job that fails stops
-the jobs after it.
+the jobs after it. A job fails only when it could not do its work: a case that
+leaves something for you, such as a PR from `main` that conflicts, is a notice
+or a warning on the run, and the job succeeds.
 
 1. **repair**: if the PR needed a merge commit and was squashed, open its
    repair PR, and stop. The run for the repair PR's merge does the rest, for

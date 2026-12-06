@@ -168,6 +168,35 @@ def test_a_release_is_merged_tagged_published_and_synced_back_into_dev(tmp_path)
     assert github.pulls() == []
 
 
+def test_a_refused_auto_merge_warns_and_leaves_the_pr_from_main_to_merge_by_hand(tmp_path):
+    github = MockRepository(tmp_path)
+    github.stage("0.1.0")
+    github.push("testfix/pending", {"p": "x\n"}, start="test/0.1.0")
+    pending = github.pr("testfix/pending", "test/0.1.0", "A fix that missed the release")
+    # What 0.1.0's own release met: the sync job's token could not turn auto-merge on.
+    github.api.auto_merge_refusal = "Resource not accessible by integration"
+
+    release = github.ship("0.1.0")
+
+    assert github.sha("refs/tags/v0.1.0") == release
+    (from_main,) = github.pulls(head="main", base="dev")
+    assert not from_main.auto_merge
+    (warning,) = github.warnings
+    assert warning.startswith(f"sync: GitHub refused auto-merge for #{from_main.number} "
+                              "(Resource not accessible by integration). Merge it by hand")
+    assert github.notices == []
+    # A warning is not a failure: cleanup still ran after sync.
+    assert github.failed_runs == []
+    assert github.api.pulls[pending].state == "closed"
+    assert not github.contains("dev", release)
+
+    github.merge(from_main.number)                                    # Create a merge commit, by hand
+
+    assert github.contains("dev", release)
+    assert github.pulls() == []
+    assert github.failed_runs == []
+
+
 def test_a_release_pr_is_held_until_it_contains_main(tmp_path):
     github = MockRepository(tmp_path, {"code": "bug\n"})
     github.release("0.1.0")
@@ -260,6 +289,11 @@ def test_a_conflicting_pr_from_main_is_resolved_on_a_sync_branch(tmp_path):
     (from_main,) = github.pulls(head="main", base="dev")
     assert from_main.auto_merge                                       # but GitHub never merges a conflict
     assert github.read("dev", "l") == "dev\n"
+    # The policy's ordinary case: sync succeeds, and says what to do next.
+    assert github.notices == [(f"sync: #{from_main.number} conflicts in l. Resolve it on a branch "
+                               f"sync/main-to-dev made from dev; #{from_main.number} then closes by itself.")]
+    assert github.warnings == []
+    assert github.failed_runs == []
 
     github.sync("sync/main-to-dev", {"l": "both\n"})
 
@@ -347,6 +381,31 @@ def test_a_squash_between_mainlines_is_repaired_before_anything_else(tmp_path):
     github.side("feature/a2", "dev", "Rework a", {"a": "2\n"})
     github.bring_dev("0.1.0")                                         # clean again
     assert github.read("test/0.1.0", "a") == "2\n"
+    assert not github.exists(f"repair/{staging}")
+    assert github.pulls() == []
+    assert github.failed_runs == []
+
+
+def test_a_repair_whose_auto_merge_is_refused_warns_and_is_merged_by_hand(tmp_path):
+    github = MockRepository(tmp_path, {"a": "0\n"})
+    github.side("feature/a", "dev", "Add a", {"a": "1\n"})
+    github.stage("0.1.0")
+    staging = github.pr("dev", "test/0.1.0", "Bring dev in")
+    github.api.auto_merge_refusal = "Resource not accessible by integration"
+
+    github.merge(staging, "squash")                                   # the wrong button
+
+    (repair,) = github.pulls(head=f"repair/{staging}")
+    assert not repair.auto_merge
+    (warning,) = github.warnings
+    assert warning.startswith(f"repair: GitHub refused auto-merge for #{repair.number}")
+    assert github.failed_runs == []
+    assert github.candidates("0.1.0") == ["v0.1.0-rc1"]              # still waiting for the repair
+
+    github.merge(repair.number)                                       # Create a merge commit, by hand
+
+    assert github.candidates("0.1.0") == ["v0.1.0-rc1", "v0.1.0-rc2"]
+    assert github.contains("test/0.1.0", github.api.pulls[staging].head_sha)
     assert not github.exists(f"repair/{staging}")
     assert github.pulls() == []
     assert github.failed_runs == []
