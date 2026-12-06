@@ -31,6 +31,8 @@ import sys
 from pathlib import Path
 
 from release_tools.flows import (
+    NOTICE,
+    WARNING,
     FlowError,
     Repo,
     cd_cleanup,
@@ -68,6 +70,11 @@ def _repo(committing: bool) -> Repo:
 def _report(lines: list[str]):
     text = "\n".join(lines) or "Nothing to do."
     print(text)
+    # A notice or a warning also shows on the run's page, while the job succeeds.
+    for line in lines:
+        for prefix, level in ((NOTICE, "notice"), (WARNING, "warning")):
+            if line.startswith(prefix):
+                print(f"::{level}::{line.removeprefix(prefix)}")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
