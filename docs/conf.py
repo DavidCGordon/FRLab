@@ -61,7 +61,7 @@ copyright = "David Gordon"
 # docs build installs the package, for the API reference). Sphinx shows it in
 # the API reference's metadata.
 try:
-    release = version = distribution_version("frlab")
+    release = version = distribution_version("FRLab")
 except PackageNotFoundError:
     release = version = "0+unknown"
 
