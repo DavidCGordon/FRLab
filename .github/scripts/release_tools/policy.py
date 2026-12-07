@@ -213,7 +213,7 @@ def conflict_markers(text: str) -> bool:
 
 
 def release_problems(head: str, title: str, latest: Version | None, tags: list[str],
-                     head_files: list[str]) -> list[str]:
+                     head_files: list[str], notes_text: str | None = None) -> list[str]:
     """Check a release PR into ``main``, from a test branch or a hotfix branch.
 
     :param head: the PR's source branch, ``test/M.m.0`` or ``hotfix/M.m.p``
@@ -226,6 +226,8 @@ def release_problems(head: str, title: str, latest: Version | None, tags: list[s
     :type tags: list[str]
     :param head_files: the release-notes paths on the source branch
     :type head_files: list[str]
+    :param notes_text: the release's notes file on the source branch, if it exists
+    :type notes_text: str | None
     :return: the problems found
     :rtype: list[str]
     """
@@ -249,6 +251,9 @@ def release_problems(head: str, title: str, latest: Version | None, tags: list[s
     unreleased = changelog.unreleased(head_files, tags)
     if notes not in unreleased:
         problems.append(f"add {notes} with this release's notes, for example:\n\n" + changelog.template(str(version)))
+    elif notes_text is not None and changelog.PLACEHOLDER in notes_text:
+        problems.append(f"write the Highlights in {notes}: it still has the template's line "
+                        f"{changelog.PLACEHOLDER}")
     leftovers = [file for file in unreleased if file != notes]
     if leftovers:
         problems.append(f"delete {', '.join(leftovers)}: notes left over from a release that never shipped")

@@ -203,13 +203,12 @@ def test_cd_runs_its_jobs_in_order_and_one_run_per_branch_at_a_time():
     assert "cancel-in-progress: false" in text
 
 
-def test_cd_skips_everything_on_a_deleted_branch_and_on_a_test_branch_s_creation():
-    # A new test branch starts at main's tip, a release commit: it merged no
-    # PR, so there is nothing to tag or clean up. Every later job needs
-    # prepare's outputs, so skipping prepare skips them all.
+def test_cd_skips_everything_on_a_deleted_branch_and_only_there():
+    # Every later job needs prepare's outputs, so skipping prepare skips them
+    # all. A test branch's creation is not skipped: made from a dev that lacks
+    # a release on main, it needs the PR from main.
     condition = "".join(line for line in _jobs(CD)["prepare"] if line.startswith("    if:"))
-    assert "!github.event.deleted" in condition
-    assert "!(github.event.created && startsWith(github.ref, 'refs/heads/test/'))" in condition
+    assert condition.strip() == "if: ${{ !github.event.deleted }}"
 
 
 def test_cd_runs_a_job_only_when_prepare_says_it_has_something_to_do():

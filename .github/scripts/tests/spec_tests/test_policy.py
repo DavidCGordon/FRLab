@@ -240,6 +240,18 @@ def test_a_release_pr_names_each_problem(args, expected):
     assert expected in problems[0]
 
 
+def test_a_release_pr_is_rejected_while_its_notes_still_have_the_template_s_placeholder():
+    # Row "into main: the notes' Highlights are written". Released notes are
+    # published as they stand, so a draft cannot ship.
+    notes = [changelog.path("1.5.0")]
+    draft = release_problems("test/1.5.0", "Release 1.5.0", Version.parse("1.4.0"), ["v1.4.0"], notes,
+                             changelog.template("1.5.0"))
+    assert len(draft) == 1
+    assert "write the Highlights in docs/changelog/1.5.0.md" in draft[0]
+    written = changelog.template("1.5.0").replace(changelog.PLACEHOLDER, "Faster solvers.")
+    assert release_problems("test/1.5.0", "Release 1.5.0", Version.parse("1.4.0"), ["v1.4.0"], notes, written) == []
+
+
 def test_a_release_pr_for_a_tagged_version_or_a_hotfix_before_any_release_is_rejected():
     tagged = _release("test/1.5.0", "Release 1.5.0", tags=("v1.4.0", "v1.5.0"))
     assert any("v1.5.0 already exists" in problem for problem in tagged)

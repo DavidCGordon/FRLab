@@ -124,20 +124,26 @@ class Hub:
                                          "conclusion": conclusion,
                                          "output": {"title": title, "summary": summary}})
 
-    def enable_auto_merge(self, number: int):
-        """Have GitHub merge a pull request with a merge commit once its required checks pass."""
-        self._auto_merge(number, "mutation($id: ID!) { enablePullRequestAutoMerge("
-                                 "input: {pullRequestId: $id, mergeMethod: MERGE}) { clientMutationId } }")
+    def enable_auto_merge(self, number: int, headline: str):
+        """Have GitHub merge a pull request with a merge commit once its required checks pass.
+
+        The merge commit's message is ``headline`` alone, whatever the
+        repository's default commit message is.
+        """
+        self._auto_merge(number, "mutation($id: ID!, $headline: String!) { enablePullRequestAutoMerge("
+                                 "input: {pullRequestId: $id, mergeMethod: MERGE, commitHeadline: $headline, "
+                                 'commitBody: ""}) { clientMutationId } }', headline=headline)
 
     def disable_auto_merge(self, number: int):
         """Stop GitHub merging a pull request by itself."""
         self._auto_merge(number, "mutation($id: ID!) { disablePullRequestAutoMerge("
                                  "input: {pullRequestId: $id}) { clientMutationId } }")
 
-    def _auto_merge(self, number: int, mutation: str):
+    def _auto_merge(self, number: int, mutation: str, **variables: str):
         # Auto-merge is set only through GraphQL, which names a PR by its node ID.
         node = self.pull(number).node_id
-        self._gh("api", "graphql", "-f", f"query={mutation}", "-f", f"id={node}")
+        fields = [arg for name, value in variables.items() for arg in ("-f", f"{name}={value}")]
+        self._gh("api", "graphql", "-f", f"query={mutation}", "-f", f"id={node}", *fields)
 
     def close_issue(self, number: int, text: str) -> bool:
         """Comment on an open issue and close it as completed.

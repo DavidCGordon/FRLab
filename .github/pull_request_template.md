@@ -1,20 +1,24 @@
 <!--
-Where this PR goes (docs/Branch and Release Policy.md):
-  feature/, bugfix/, chore/  -> dev   (GitHub suggests main; change the base to dev)
-  testfix/, chore/           -> the test branch, test/M.m.0
-  test/M.m.0, hotfix/M.m.p   -> main, titled "Release M.m.p"
-  sync/<source>-to-<dest>    -> its destination, to resolve a conflict between mainlines
-Start your branch from the branch it merges into. Merge with the button the
-merge-policy check names: "Squash and merge" for a side branch, "Create a merge
-commit" for a mainline, sync/ or repair/ branch.
+In history: only the title, as the commit "Title (#N)" on dev or the test
+branch, and in main's history once the release ships. Nothing below reaches git.
+
+Title: imperative, no period, about 65 characters at most.
+- feature/, bugfix/, testfix/: what changes for someone using FRLab
+  ("Add …", "Fix …"). It is also this change's line in the release notes.
+- chore/: what changes for someone working on FRLab ("Pin ruff to 0.9.4").
 -->
 
-## What and why
+## Why
 
-## Release notes
+<!-- The problem or the motivation, in a sentence or two. -->
 
+## Review notes
+
+<!-- What a reviewer can't see from the title and the diff. Delete this section if there is nothing. -->
+
+Fixes #
 <!--
-This PR's title is its line in the list of PRs a release brings in. Add the
-`breaking` label if it breaks the API. Write "Fixes #N" here to close an issue
-when the change is released.
+One "Fixes #N" line per issue this resolves: CD closes it when the release ships. Delete the line if none.
+Breaks the API? Add the `breaking` label and a "## Migration" section: what breaks, and how to move to the new API.
+testfix/: also add your line under ### Fixes in docs/changelog/M.m.0.md, in this PR.
 -->

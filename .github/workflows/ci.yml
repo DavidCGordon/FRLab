@@ -1,6 +1,8 @@
 name: CI
-# "CI (feature/x → dev)" on a PR; the branch's name on a manual run.
-run-name: "CI (${{ github.event.pull_request && format('{0} → {1}', github.head_ref, github.base_ref) || github.ref_name }})"
+# "CI: feature/x -> dev" on a PR. CD's PRs from main show their title instead,
+# "CI: Sync release 0.4.1 -> dev", which names the release main brings. A
+# manual run shows the branch's name.
+run-name: "CI: ${{ github.event.pull_request && (github.head_ref == 'main' && github.event.pull_request.title || format('{0} -> {1}', github.head_ref, github.base_ref)) || github.ref_name }}"
 
 # Every check on a PR, in one run: first the branch policy, then the code
 # checks (tests, type-check and lint, docs build, package), which wait for it.

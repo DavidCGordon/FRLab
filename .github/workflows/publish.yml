@@ -1,5 +1,5 @@
 name: Publish
-run-name: "Publish ${{ github.ref_name }}"
+run-name: "Publish: ${{ github.ref_name }}"
 
 # Turns a release tag into published files. See "Publishing" in
 # docs/Branch and Release Policy.md.

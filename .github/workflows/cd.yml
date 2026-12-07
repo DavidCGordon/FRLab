@@ -1,6 +1,8 @@
 name: CD
-# What CD reacted to: "CD: main". GitHub shows the pushed commit under each run.
-run-name: "CD: ${{ github.ref_name }}"
+# What CD reacted to: the pushed commit, which on a mainline is its PR's title
+# and number, such as "CD: Release 0.4.0 (#20)". A test branch's creation
+# pushes no new commit, so it shows as "CD: test/0.4.0 (created)".
+run-name: "CD: ${{ github.event.created && format('{0} (created)', github.ref_name) || github.event.head_commit.message || github.ref_name }}"
 
 # CD reacts to every push to a mainline. See "CD: what happens on a push" in
 # docs/Branch and Release Policy.md. prepare works out, changing nothing, which
@@ -12,14 +14,16 @@ run-name: "CD: ${{ github.ref_name }}"
 #            The later jobs then wait, and run for the repair's own merge.
 #   tag      tag the next candidate, or the release. A release tag starts
 #            publish.yml, which builds and publishes it.
-#   sync     after a release or a hotfix, open the PR from main. A conflict, or
-#            an auto-merge GitHub refuses, leaves that PR for a person: the job
+#   sync     after a release or a hotfix, open the PR from main, or retitle the
+#            open one for the newer release; also when a test branch is created
+#            from a dev that lacks a release on main. A conflict, or an
+#            auto-merge GitHub refuses, leaves that PR for a person: the job
 #            reports it as a notice or a warning, and does not fail.
 #   cleanup  delete the merged side branch; after a release, close the PRs into
 #            its test branch, which stays.
 #
 # A deleted branch starts nothing: abandoning a staged release is only deleting
-# its test branch. Creating a test branch skips every job, prepare included.
+# its test branch. Creating a test branch merges no PR, so at most sync runs.
 #
 # Which copy of this file runs: for a push, GitHub runs the pushed commit's copy,
 # so CD runs only on branches that take changes through PRs, never on hotfix
@@ -44,10 +48,8 @@ concurrency:
 jobs:
   prepare:
     name: Prepare
-    # A push that deletes a branch has nothing to work out, and neither has the
-    # push that creates a test branch: it starts at main's tip, a release
-    # commit, so it merged no PR and has nothing to tag or clean up.
-    if: ${{ !github.event.deleted && !(github.event.created && startsWith(github.ref, 'refs/heads/test/')) }}
+    # A push that deletes a branch has nothing to work out.
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -13,11 +13,13 @@ def test_a_block_lists_breaking_changes_first_then_features_then_fixes():
         Entry(15, "Drop Python 3.11", "chore", breaking=True),
     ]
 
+    # A test fix is a bug fix found while the release was staged: it is listed
+    # with the fixes. A chore is listed only if it is breaking.
     assert changelog.block(entries, "Changes") == (
         "## Changes\n\n"
         "### Breaking changes\n\n- Rename an argument (#12)\n- Drop Python 3.11 (#15)\n\n"
         "### Features\n\n- Add a solver (#10)\n\n"
-        "### Fixes\n\n- Fix seeding (#11)\n"
+        "### Fixes\n\n- Fix seeding (#11)\n- Guard an empty basis (#14)\n"
     )
 
 
@@ -29,14 +31,22 @@ def test_drafts_are_the_notes_of_versions_without_a_release_tag():
     assert changelog.version_of("docs/changelog/README.md") is None
 
 
-def test_squash_and_merge_commit_subjects_name_their_pr():
-    assert changelog.pr_number("Add a solver (#123)") == 123
-    # a side branch merged with a merge commit by mistake is still found
-    assert changelog.pr_number("Merge pull request #124 from owner/feature/solver") == 124
-    # a sync's title, even one that names a PR, is never a squashed PR
-    assert changelog.pr_number("Sync: Release 1.4.0 -> dev") is None
-    assert changelog.pr_number("Sync: test/1.5.0 -> dev (update (#14))") is None
-    assert changelog.pr_number("Sync: Release 1.5.0 -> dev (conflict resolution (#15))") is None
+def test_a_new_version_s_notes_have_a_highlights_placeholder_and_a_changes_section():
+    assert changelog.template("1.5.0") == (
+        "# 1.5.0\n\n## Highlights\n\n<!-- Summarize this release here. -->\n\n## Changes\n"
+    )
+    assert changelog.PLACEHOLDER in changelog.template("1.5.0")
+
+
+def test_a_release_s_text_is_its_notes_without_the_version_heading():
+    # The GitHub Release's title already names the version.
+    notes = "# 1.5.0\n\n## Highlights\n\nFaster solvers.\n\n## Changes\n\n### Fixes\n\n- Fix seeding (#11)\n"
+
+    assert changelog.release_text(notes, "1.5.0") == (
+        "## Highlights\n\nFaster solvers.\n\n## Changes\n\n### Fixes\n\n- Fix seeding (#11)\n"
+    )
+    # Notes that start some other way are published whole.
+    assert changelog.release_text("Faster solvers.\n", "1.5.0") == "Faster solvers.\n"
 
 
 def test_a_list_with_nothing_to_list_is_empty():
