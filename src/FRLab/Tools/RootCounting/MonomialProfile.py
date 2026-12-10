@@ -382,9 +382,7 @@ class MonomialProfile:
                         comb_iters[basis[i]] = combinations(range(totals[basis[i]]), curr_vec[i])
 
                     # combine into a product iterator and yield
-                    total_iter = iproduct(*comb_iters)
-                    for item in total_iter:
-                        yield item
+                    yield from iproduct(*comb_iters)
 
     def _get_monomials_complete(self):
         # convert counts to rectangle list
@@ -443,10 +441,7 @@ class MonomialProfile:
 
             if rect_idx < len(rects):
                 comb_iters = [combinations(range(totals[i]), curr_vec[i]) for i in range(dim)]
-                total_iter = iproduct(*comb_iters)
-
-                for item in total_iter:
-                    yield item
+                yield from iproduct(*comb_iters)
 
 # lazy product implementation for faster skipping of unusable sets :)
 # attribution: https://discuss.python.org/t/a-product-function-which-supports-large-infinite-iterables/5753

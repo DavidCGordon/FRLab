@@ -39,15 +39,21 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Mathematics",
     "Topic :: Security :: Cryptography",
 ]
+# Each floor is the release CI last tested against, not the oldest that might
+# work: older releases are untested here, and numba 0.68 (with llvmlite 0.50)
+# is the first with wheels for every supported Python. Raise a floor when the
+# code comes to need a newer release, or when a new Python needs one.
 dependencies = [
-    "numba",
-    "numpy",
-    "galois",
-    "python-sat",
+    "numba>=0.68",
+    "numpy>=2.5",
+    "galois>=0.4.13",
+    # python-sat publishes every release as a .dev version; naming one in the
+    # floor is also what lets pip pick them.
+    "python-sat>=1.9.dev27",
     # integer factorization in Tools/AlgClosure/NumberTheory.py
-    "sympy",
+    "sympy>=1.14",
     # live progress bars and nested output (FRLab.Reporting)
-    "rich"
+    "rich>=15.0",
 ]
 
 [project.urls]
@@ -56,10 +62,10 @@ Issues = "https://github.com/DavidCGordon/FRLab/issues"
 Changelog = "https://github.com/DavidCGordon/FRLab/releases"
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest>=9.2"]
 # The documentation site: `sphinx-build -b html docs docs/_build/html`.
 # myst-parser reads the Markdown in docs/; furo is the theme.
-docs = ["sphinx>=8.2", "myst-parser", "furo"]
+docs = ["sphinx>=9.2", "myst-parser>=5.2", "furo>=2025.12.19"]
 # Advisory only -- the CI job that uses these never blocks a merge.
 #
 # Both are pinned exactly. The job reports counts rather than findings, on the
@@ -68,7 +74,7 @@ docs = ["sphinx>=8.2", "myst-parser", "furo"]
 # Ruff in particular resolves `lint.select` to a default set that has grown
 # across versions, so the pin fixes which rules run as well as how they behave.
 # Bumping either is a deliberate commit whose diff is the count that moved.
-lint = ["pyright==1.1.414", "ruff==0.16.7"]
+lint = ["pyright==1.1.414", "ruff==0.17.6"]
 
 [tool.setuptools_scm]
 # A tagged commit gets exactly its tag's version: v0.4.0 is 0.4.0, v0.4.0-rc2 is

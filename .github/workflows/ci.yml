@@ -218,7 +218,7 @@ jobs:
   # here can block a merge.
   #
   # It reports counts rather than findings on purpose: the codebase carries a
-  # known backlog (~180 pyright errors in src/, ~350 ruff findings), so a full
+  # known backlog (33 pyright errors and 35 ruff findings at 0.1.5), so a full
   # dump would be unread noise. What is worth watching is whether the numbers
   # move, which a one-line-per-directory summary makes obvious.
   #
