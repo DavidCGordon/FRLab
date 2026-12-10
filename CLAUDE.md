@@ -43,7 +43,7 @@ FRLab is a Python research library for simulating and cryptanalyzing feedback re
 pip install -e .          # editable install from project root
 ```
 
-Requires Python 3.12+. Key dependencies: `numba` (JIT), `numpy`, `galois` (finite fields), `python-sat` (SAT solving), `sympy` (integer factorization).
+Requires Python 3.12+; CI tests 3.12 through 3.15, and 3.15 is the default (the version every non-matrix job runs). Key dependencies: `numba` (JIT), `numpy`, `galois` (finite fields), `python-sat` (SAT solving), `sympy` (integer factorization).
 
 ## Branches and Releases
 

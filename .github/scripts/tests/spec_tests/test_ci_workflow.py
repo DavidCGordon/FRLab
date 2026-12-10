@@ -143,6 +143,25 @@ def test_ci_runs_every_test_spec_and_delta_alike():
             assert any(folder.is_relative_to(path) for path in testpaths), folder
 
 
+def test_ci_tests_every_supported_python_and_every_other_job_runs_the_newest():
+    # The matrix runs from requires-python's floor to the newest supported
+    # version, the classifiers name exactly those versions, and the newest is
+    # the default: every job outside the matrix, in all three workflows, runs it.
+    matrix = re.search(r"^        python-version: \[(.*)\]$", CI.read_text(encoding="utf-8"), re.MULTILINE)
+    assert matrix
+    versions = [version.strip().strip('"') for version in matrix.group(1).split(",")]
+    assert versions == sorted(versions, key=lambda version: tuple(map(int, version.split("."))))
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["requires-python"] == f">={versions[0]}"
+    classified = [classifier.rsplit(" :: ", 1)[1] for classifier in project["classifiers"]
+                  if re.fullmatch(r"Programming Language :: Python :: 3\.\d+", classifier)]
+    assert classified == versions
+    for path in (CI, CD, PUBLISH):
+        pinned = re.findall(r'python-version: "([\d.]+)"', path.read_text(encoding="utf-8"))
+        assert pinned, path.name
+        assert set(pinned) == {versions[-1]}, path.name
+
+
 def test_ci_runs_only_on_prs_and_by_hand_and_builds_with_the_tags():
     text = CI.read_text(encoding="utf-8")
     assert "workflow_call" not in text

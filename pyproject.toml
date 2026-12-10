@@ -34,6 +34,8 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Scientific/Engineering :: Mathematics",
     "Topic :: Security :: Cryptography",
 ]
@@ -109,6 +111,12 @@ markers = [
 [tool.ruff]
 # Marks FRLab as first-party so isort separates it from site-packages.
 src = ["src", "test"]
+
+[tool.pyright]
+# Type-check against the oldest supported Python, as ruff does (it reads
+# requires-python). Pyright otherwise targets the interpreter that runs it,
+# which in CI is the newest, and would accept APIs 3.12 does not have.
+pythonVersion = "3.12"
 
 [tool.ruff.lint]
 # Families ruff's default set only samples, completed deliberately. Each was
