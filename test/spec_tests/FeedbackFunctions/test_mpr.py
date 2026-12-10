@@ -8,7 +8,7 @@ unrolls it once into per-bit boolean functions.  Those tests recompute the
 field operation independently, so a failure means the unrolled functions no
 longer implement multiplication mod P -- not that the ANF is built differently.
 
-Required reading: docs/conventions/Polynomial Conventions.md (MPR section).
+Required reading: docs/theory/conventions/Polynomial Conventions.md (MPR section).
 """
 import random
 

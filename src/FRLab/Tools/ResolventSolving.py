@@ -16,7 +16,7 @@ slicing, and broadcasting.
 Do not reintroduce ``array.dtype = field``. It is a no-op on an array that is
 already object dtype, and in-place dtype assignment is deprecated as of NumPy 2.5.
 
-See docs/theory/Resolvent Analysis.md for the mathematical background.
+See docs/theory/linear-complexity/Resolvent Analysis.md for the mathematical background.
 """
 from itertools import product
 

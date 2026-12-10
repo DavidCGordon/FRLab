@@ -626,7 +626,7 @@ class FeedbackRegister(Serializable):
 # the update function arrives as a pointer of type `update_type`. Dropping the
 # signatures makes numba compile a loop per feedback function and inline the
 # update into it. That was tried and taken out again; the measurements and the
-# reasons are in docs/architecture/Compiled Evaluation.md section 3.
+# reasons are in docs/architecture/registers/Compiled Evaluation.md section 3.
 u8 = nb_types.uint8
 u64 = nb_types.uint64
 output_type = nb_types.Optional(nb_types.Tuple([u64,u64]))

@@ -7,7 +7,7 @@ run-name: "CI: ${{ github.event.pull_request && (github.head_ref == 'main' && gi
 # Every check on a PR, in one run: first the branch policy, then the code
 # checks (tests, type-check and lint, docs build, package), which wait for it.
 # A PR the policy rejects fails within a minute, and its code is never built
-# or run. See "CI: checks on every PR" in docs/Branch and Release Policy.md.
+# or run. See docs/contributing/CI Checks.md.
 #
 # The trigger is pull_request_target, so this file, and the tooling the policy
 # job runs, are always the copies on main, the default branch: a PR cannot

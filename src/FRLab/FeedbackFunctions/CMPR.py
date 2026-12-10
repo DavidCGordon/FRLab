@@ -413,13 +413,14 @@ class CMPR(FeedbackFunction):
 
 
     def _require_chaining_linear_in_own_bits(self) -> None:
-        """Raise if any block's update is nonlinear in that block's own bits.
+        """Raise if any block's update has a product with a factor from the block itself.
 
         Root expressions and monomial profiles model each block as its MPR
         (linear in its own state) driven by a function of upstream blocks.
         A product involving a block's own bits falls outside that model, and
-        neither algorithm then returns a bound (docs/architecture/Mesh
-        Optimization.md).
+        neither algorithm is then guaranteed to return a bound
+        (docs/architecture/root-counting/mesh-optimization/Output Construction and Eligibility.md,
+        Checks on Both Paths).
 
         :raises ValueError: If a block's merged update contains a product
             with at least one factor from the block itself.
@@ -436,6 +437,42 @@ class CMPR(FeedbackFunction):
                         f"block {block_id}'s update multiplies its own bits ({term}); "
                         f"root expressions and monomial profiles require each block's "
                         f"update to be linear in its own bits"
+                    )
+
+    def _require_chaining_from_upstream_blocks(self) -> None:
+        """Raise if any block's update reads a block after it in `blocks`.
+
+        Chaining runs from upstream blocks into downstream ones: block i may
+        read blocks 0 to i and no others (docs/theory/conventions/Notation and
+        Terminology.md, CMPR Block Ordering and T-Functions). The mesh's
+        eligibility test sends a register that breaks this to the default
+        algorithm, which composes the blocks in the order 0, 1, 2, ...; when
+        block i is composed, the entry of every block after it is still
+        empty, so a term reading one would be dropped from the bound rather
+        than counted.
+
+        :raises ValueError: If a block's merged update contains a term with
+            a factor from a block after it.
+        """
+        for block_id, block in enumerate(self.blocks):
+            profile = MonomialProfile.from_merged(
+                fn_list = [self.fn_list[i] for i in block],
+                blocks = self.blocks
+            ).to_BooleanFunction()
+            for term in profile.args:
+                # the profile's variables are block ids
+                if type(term) == VAR:
+                    factors = (term,)
+                elif type(term) == CONST:
+                    factors = ()
+                else:
+                    factors = term.args
+                downstream = sorted({var.index for var in factors if var.index > block_id})
+                if downstream:
+                    raise ValueError(
+                        f"block {block_id}'s update reads block {downstream[0]}, which comes "
+                        f"after it in blocks; root expressions and monomial profiles "
+                        f"require chaining to run only from each block into the blocks after it"
                     )
 
     @log.stage("Monomial profiles", level=logging.DEBUG)
@@ -460,9 +497,11 @@ class CMPR(FeedbackFunction):
         :type force_default: bool
         :return: A per-bit list of monomial profiles.
         :rtype: list[MonomialProfile]
-        :raises ValueError: If a block's update multiplies its own bits.
+        :raises ValueError: If a block's update multiplies its own bits, or
+            reads a block after it in `blocks`.
         """
         self._require_chaining_linear_in_own_bits()
+        self._require_chaining_from_upstream_blocks()
 
         # Monomials are indexed by register, not by field, so block sizes
         # place no condition on the mesh here: only the chaining must be
@@ -634,9 +673,11 @@ class CMPR(FeedbackFunction):
         :type force_default: bool
         :return: A per-bit list of root expressions.
         :rtype: list[RootExpression]
-        :raises ValueError: If a block's update multiplies its own bits.
+        :raises ValueError: If a block's update multiplies its own bits, or
+            reads a block after it in `blocks`.
         """
         self._require_chaining_linear_in_own_bits()
+        self._require_chaining_from_upstream_blocks()
 
         block_sizes = set()
         use_mesh_optimization = True

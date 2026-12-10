@@ -1,7 +1,7 @@
 """The git behaviour the policy rests on, shown on throwaway repositories.
 
 Squash into a mainline; merge commit between mainlines ("Why merge commits
-between mainlines?" in docs/Branch and Release Policy.md). These tests play
+between mainlines?" in docs/contributing/Rationale.md). These tests play
 that rule over whole release cycles, and show what goes wrong without it, and
 what the repair commit restores. A squash here is what GitHub's squash button
 makes; a merge, what its merge button makes. Each test checks file contents:

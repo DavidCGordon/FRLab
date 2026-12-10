@@ -15,8 +15,9 @@ branch name, a PR title) into a shell script.
 publish.yml runs only for a release tag, so the copy that runs is a release
 commit's, on main. It holds no secret: the GitHub Release uses its run's own
 token, and PyPI trusts it through a short-lived identity token, only in the
-upload job. See "CI: checks on every PR", "CD: what happens on a push",
-"Publishing" and "Repository setup" in docs/Branch and Release Policy.md.
+upload job. See docs/contributing/: "CI: checks on every PR" (CI Checks.md),
+"CD: what happens on a push" and "Publishing" (CD and Publishing.md), and
+Repository Setup.md.
 
 These tests read the workflows as text, so they need nothing beyond pytest.
 """

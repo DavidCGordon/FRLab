@@ -1,6 +1,6 @@
 """The policy end to end: people's PRs, CI's branch-policy, and CD's reactions.
 
-Each test plays a task or a case from docs/Branch and Release Policy.md against
+Each test plays a task or a case from the pages of docs/contributing/ against
 a mock of GitHub (tests/github_mock.py). A person pushes, opens PRs and
 presses merge buttons; CI judges every PR before it merges; CD reacts to every
 push as cd.yml's triggers would; GitHub's auto-merge merges what CD left to it.

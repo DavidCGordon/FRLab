@@ -11,7 +11,7 @@ build-backend = "setuptools.build_meta"
 name = "FRLab"
 # No file holds the version: it is the tag's, read from git by setuptools-scm
 # (see [tool.setuptools_scm] below, and "Versions" in
-# docs/Branch and Release Policy.md).
+# docs/contributing/Releasing.md).
 dynamic = ["version"]
 description = "Feedback registers and the sequences they generate: simulation, synthesis and cryptanalysis."
 keywords = [
@@ -197,6 +197,9 @@ section-order = [
 # eval, which is the only way to check generated code means what it should.
 "test/spec_tests/BooleanLogic/test_code_generation.py" = ["S102"]
 "test/spec_tests/BooleanLogic/test_optimization.py" = ["S102"]
+# The Getting Started test executes the code blocks of the tutorial pages, which
+# is the only way to check that the pages run as written.
+"test/spec_tests/test_getting_started.py" = ["S102"]
 # Whitespace inside string literals: 284 trailing spaces and whitespace-only
 # lines, nearly all in docstrings, plus two `"""` comment blocks and CMPR's VHDL
 # codegen template. Ruff offers no safe fix for any of them, because removing

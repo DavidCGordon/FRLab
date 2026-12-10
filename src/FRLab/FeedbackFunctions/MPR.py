@@ -28,7 +28,7 @@ class MPR(FeedbackFunction):
     primal/dual disambiguation used elsewhere in the library, the polynomial
     P passed to an MPR is the primal — the output sequence satisfies P
     directly with no reversal — whereas Galois and Fibonacci take their
-    input as the dual. See `docs/conventions/Polynomial Conventions.md` for the
+    input as the dual. See `docs/theory/conventions/Polynomial Conventions.md` for the
     precise distinction.
 
     :ivar size: The number of bits in the register (the field extension degree n).
@@ -65,10 +65,17 @@ class MPR(FeedbackFunction):
         :param primitive_poly: The primitive polynomial P of degree n (the
             field modulus). May be given either as a coefficient list of
             length n+1 (with index i holding the coefficient of x^i, so the
-            leading coefficient at index n is 1) or as a Koopman hex string.
-            The Koopman format encodes the polynomial's lower n coefficients
-            in hex; the leading 1 at degree n is implicit (e.g. "12" ->
-            binary "10010" -> "100101" = 1 + x^3 + x^5).
+            leading coefficient at index n is 1) or as a hex
+            string from Koopman's tables of maximal-length LFSRs. Its binary
+            digits, most significant first and padded to n, are taken as the
+            coefficients of x^0 to x^(n-1), and the coefficient of x^n is 1.
+            Koopman reads the same digits as the coefficients of x^n down to
+            x^1 with the constant 1 left out, so the polynomial built here is
+            the reciprocal x^n K(1/x) of his polynomial K: "12" gives
+            1 + x^3 + x^5 here and is x^5 + x^2 + 1 in his notation. The
+            reciprocal of a primitive polynomial is primitive (its roots are the
+            inverses of K's, which have the same multiplicative order), so every
+            entry of his tables gives a primitive polynomial here.
         :type primitive_poly: str | list[int]
         :param update_poly: The update polynomial U of degree less than n,
             given as a coefficient list of length n. Defaults to U(x) = x
@@ -93,8 +100,9 @@ class MPR(FeedbackFunction):
         update_powers = [idx for (idx, t) in enumerate(update_poly) if t == 1]
 
         # P can be either polynomial list or koopman hex string:
-        #   -koopman format note: binary interpretation is missing final 1
+        #   -the hex digits are the coefficients of x^0..x^(n-1), and x^n is appended
         #   -example: "12" -> "10010" -> "100101" = (1 + x^3 + x^5) -> [0,3,5]
+        #   -this is the reciprocal of the polynomial Koopman's tables mean by "12"
         if isinstance(primitive_poly, str):
             primitive_poly = [int(x) for x in format(int(primitive_poly,16), f"0>{size}b")] + [1]
             # primitive_poly = list(BitVector(intVal = int(primitive_poly, 16), size = size))+[1]

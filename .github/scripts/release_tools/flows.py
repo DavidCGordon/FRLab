@@ -1,7 +1,8 @@
 """CD's jobs on each push, and branch-policy's verdict on a PR.
 
-Each function follows "CD: what happens on a push" or "What branch-policy
-checks" in ``docs/Branch and Release Policy.md``. They work on a local clone
+Each function follows "CD: what happens on a push" in
+``docs/contributing/CD and Publishing.md`` or "What branch-policy checks" in
+``docs/contributing/CI Checks.md``. They work on a local clone
 whose ``origin/*`` refs mirror the repository, and publish with ordinary
 pushes: never forced. CD pushes only tags and ``repair/`` branches, and deletes
 only side branches: it never pushes to, creates or deletes a mainline.
@@ -55,7 +56,7 @@ from release_tools.versions import (
 )
 
 _CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #(\d+)\b", re.IGNORECASE)
-_POLICY = "docs/Branch and Release Policy.md"
+_POLICY = "docs/contributing/Syncing and Conflicts.md"
 
 
 class FlowError(RuntimeError):

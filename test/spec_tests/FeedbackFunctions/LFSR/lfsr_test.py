@@ -5,7 +5,7 @@ conventions rather than from the implementation: a degree-n primitive
 polynomial gives period 2^n - 1, `update_matrix` reproduces the clock as a
 GF(2) matrix-vector product, and `from_seq` round-trips with no manual
 reversal (the user-facing payoff of taking the constructor input as the
-dual).  See docs/conventions/Polynomial Conventions.md.
+dual).  See docs/theory/conventions/Polynomial Conventions.md.
 """
 import random
 

@@ -5,7 +5,7 @@ The workflows run this from a checkout of ``main``, never from a PR's code.
 Every input arrives in an environment variable, never on the command line and
 never written into a workflow's script, so text from a GitHub event (a branch
 name, a PR title) is only ever read as data. See
-``docs/Branch and Release Policy.md``.
+``docs/contributing/Workflow Security.md``.
 
 Environment, for every command: ``GITHUB_REPOSITORY``, and ``TOKEN`` for the
 API and git. Commands that commit also need ``BOT_SLUG``, the App's slug.
@@ -89,7 +89,7 @@ def _policy() -> list[str]:
     button = _BUTTONS[verdict["merge"]]
     repo.hub.report_check(pull.head_sha, "merge-policy", f"Use: {button}",
                           f"Merge this PR with **{button}** (see \"Which merge button to use\" in "
-                          "docs/Branch and Release Policy.md).", "success")
+                          "docs/contributing/Syncing and Conflicts.md).", "success")
     summary = [verdict["summary"]] if verdict["summary"] else []
     if not verdict["ok"]:
         print("::error::branch-policy failed; the run summary says why.")

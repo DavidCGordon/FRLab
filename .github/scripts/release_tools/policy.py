@@ -2,9 +2,10 @@
 merge button each PR takes.
 
 Each function returns a list of problems, each a message telling the author
-what to change; an empty list means the PR passes. See "The branches", "Which
-merge button to use" and "What branch-policy checks" in
-``docs/Branch and Release Policy.md``. The rules that need the repository as a
+what to change; an empty list means the PR passes. See "The branches" in
+``docs/contributing/index.md``, "Which merge button to use" in
+``docs/contributing/Syncing and Conflicts.md`` and "What branch-policy checks"
+in ``docs/contributing/CI Checks.md``. The rules that need the repository as a
 whole are applied in ``flows.policy_verdict``.
 """
 import re

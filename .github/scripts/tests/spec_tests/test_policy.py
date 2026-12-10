@@ -1,7 +1,9 @@
 """The rules of branch-policy that read names, versions and files.
 
-Each test is a row, or a group of rows, of "The branches", "Which merge button
-to use" and "What branch-policy checks" in docs/Branch and Release Policy.md.
+Each test is a row, or a group of rows, of "The branches"
+(docs/contributing/index.md), "Which merge button to use" (docs/contributing/
+Syncing and Conflicts.md) and "What branch-policy checks" (docs/contributing/
+CI Checks.md).
 The checks that need the repository as a whole (where a branch's commits come
 from, what a sync/ or repair/ branch brings) are played end to end in
 test_flows.py.

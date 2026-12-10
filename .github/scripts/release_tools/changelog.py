@@ -6,7 +6,7 @@ page and as the GitHub Release's text, without its first heading there,
 since the Release's title already names the version. The tooling reads which
 files exist and whether the template's placeholder is still there, and lists
 the PRs a release holds, for the notes' author to copy from. See "Release
-notes" in ``docs/Branch and Release Policy.md``.
+notes" in ``docs/contributing/Releasing.md``.
 """
 import re
 from dataclasses import dataclass

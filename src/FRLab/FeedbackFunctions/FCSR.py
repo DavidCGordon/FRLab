@@ -43,9 +43,9 @@ class FCSR(FeedbackFunction):
     part of that pattern -- so the numerator may have either sign.
     FCSR(2, 1) is open, and its state [0, 0, 1] has a = 2, c = 0, giving a
     reading of 2 - 4 = -2 and hence numerator +2. See
-    `docs/architecture/FCSR Implementation.md` for the layout, the tap
+    `docs/architecture/registers/FCSR Implementation.md` for the layout, the tap
     derivation and the encoding, and
-    `docs/theory/2-adic Integers and Rational Sequences.md` for the arithmetic.
+    `docs/theory/2-adic-sequences/` for the arithmetic.
 
     :ivar size: The total number of bits in the register (values + carries),
         equal to 2 * diadic_complexity - 1.
@@ -208,8 +208,8 @@ class FCSR(FeedbackFunction):
         the value word leaves the top cell -- the open loop's sign bit --
         clear, so the state reads the same in either regime, and the carry
         word fits its size - 1 cells. See
-        `docs/architecture/FCSR Implementation.md` §Encoding a fraction for
-        the residue argument and for a split that fails.
+        `docs/architecture/registers/fcsr-implementation/Encoding a Fraction.md`
+        for the residue argument and for a split that fails.
 
         A positive numerator takes the other route. Its expansion terminates,
         which a register can only produce with its feedback left open, so the

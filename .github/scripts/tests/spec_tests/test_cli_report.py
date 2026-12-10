@@ -3,7 +3,7 @@
 A job fails only by raising FlowError. A notice (a case the policy expects a
 person to finish) or a warning (one that needs a person but loses nothing)
 leaves the job successful, and shows on the run's page as an annotation. See
-"PRs from main" in docs/Branch and Release Policy.md.
+"PRs from main" in docs/contributing/Syncing and Conflicts.md.
 """
 import release_tools.__main__ as cli
 from release_tools.flows import NOTICE, WARNING

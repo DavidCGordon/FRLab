@@ -11,7 +11,7 @@ the state we started from. Anything weaker -- that the phases run, that they
 return the right shape -- would pass against an attack that recovers nothing.
 
 Every attack is run across both of its offline paths and every online store and
-solver `docs/architecture/Attack_Compatibilities.md` documents as compatible.
+solver `docs/architecture/cryptanalysis/Attack_Compatibilities.md` documents as compatible.
 The register is deliberately small (a 5-bit and a 3-bit MPR, chained) so each
 round trip takes a second or two; these attacks are exponential in the register
 size. Wiring follows `.claude/commands/attack-setup.md`.

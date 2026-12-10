@@ -8,8 +8,8 @@ Before editing mathematically sensitive code, load the theory docs that govern t
 
 ## Workflow
 
-1. Read `docs/Theory_Map.md` to find which theory docs apply to the file being edited.
-2. Read each listed theory doc.
+1. Read `docs/contributing/Theory_Map.md` to find which theory docs apply to the file being edited.
+2. Read each listed theory doc. A long doc is an overview followed by a list of its parts, each a page in the folder beside it: read every part too, not only the overview.
 3. Summarize the key constraints and invariants the edit must respect.
 4. Proceed with the edit, keeping those constraints in mind.
 
@@ -19,10 +19,9 @@ Before any edit to a file under:
 - `Cryptanalysis/` — always
 - `Tools/` — always
 - `FeedbackFunctions/` — always for algorithm changes; skip for mechanical edits (formatting, imports)
+- `BooleanLogic/` and `FeedbackRegister.py` — for changes to the files the Theory Map lists (traversal and code generation, SAT encoding, logic optimization, the compiled loops); the rest of `BooleanLogic/` has no theory dependencies
 
 Not needed for:
-- `BooleanLogic/` — self-contained, no external theory dependencies
-- `FeedbackRegister.py` — simulation harness, not mathematically sensitive
 - `JSON_Serialization.py` — mechanical serialization code
 - Pure formatting, import reordering, or docstring style changes anywhere
 

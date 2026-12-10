@@ -5,14 +5,15 @@ Build from the repository root with::
     pip install -e ".[docs]"
     sphinx-build -b html docs docs/_build/html
 
-The prose in ``theory/``, ``architecture/`` and ``conventions/`` is Markdown,
-read through MyST. The API reference under ``api/`` is generated from the
-docstrings on every build and is not checked in.
+The prose is Markdown, read through MyST, and written so that GitHub renders it
+too: the ``source-read`` hooks below translate what the two read differently.
+The API reference under ``api/`` is generated from the docstrings on every
+build and is not checked in.
 
 Hosted docs are built only from release and candidate tags. Each build's title
 names its tag, and links that leave ``docs/`` point at the commit being built,
 so the docs for a release never send readers to newer code. See "Documentation
-site" in ``Branch and Release Policy.md``.
+site" in ``contributing/CD and Publishing.md``.
 """
 import os
 import re
@@ -104,25 +105,81 @@ autodoc_typehints = "description"
 def link_outside_docs(app, docname, source):
     """Point links that leave ``docs/`` at the repository.
 
-    The documents link to tests, agent files and the README by relative path,
-    which works on GitHub but names nothing inside the built site. Images are
-    left alone: Sphinx copies those in from wherever they are.
+    The documents link to source files, tests, agent files and the README by
+    relative path, which works on GitHub but names nothing inside the built
+    site. A link to a module or package of the library goes to its page in the
+    API reference, which ``apidoc`` has written by the time pages are read;
+    any other goes to the file on GitHub. Images are left alone: Sphinx copies
+    those in from wherever they are.
     """
     folder = (DOCS / docname).parent
+    package = DOCS.parent / "src"
 
     def link(match):
         target = (folder / unquote(match.group(2))).resolve()
         if DOCS in target.parents or not target.exists():
             return match.group(0)
+        if package in target.parents:
+            parts = target.relative_to(package).with_suffix("").parts
+            if parts[-1] == "__init__":
+                parts = parts[:-1]
+            page = DOCS / "api" / (".".join(parts) + ".rst")
+            if page.exists():
+                return match.group(1) + "(" + quote(Path(os.path.relpath(page, folder)).as_posix()) + ")"
         return match.group(1) + "(" + REPO_URL + quote(target.relative_to(DOCS.parent).as_posix()) + (match.group(3) or "") + ")"
 
     source[0] = re.sub(r"((?<!!)\[[^\]\n]*\])\((\.\.[^()#\s]*)(#[^()\s]*)?\)", link, source[0])
 
 
+FENCE = re.compile(r"^((?:[ \t]*>[ \t]?)*[ \t]*)(`{3,}|~{3,})(.*)$")
+
+
+def read_github_math(app, docname, source):
+    """Turn the math syntax GitHub needs into the syntax MyST reads.
+
+    GitHub applies Markdown inside ``$...$`` before it renders the math: a
+    ``_`` in one formula and a ``_`` in the next become italics, and ``\\,``
+    or ``\\{`` lose their backslash. So the documents write inline math as
+    ``$`...`$`` and display math as a ``math`` code block, the two forms
+    GitHub renders without reading the TeX as Markdown. MyST reads neither:
+    this turns them into ``$...$`` and ``$$...$$``. Other code blocks are left
+    as they are. MyST does not take a blockquote's ``>`` off the lines of a
+    ``$$`` block, so display math inside a blockquote becomes one line.
+    """
+    out = []
+    fence = None
+    for line in source[0].split("\n"):
+        match = FENCE.match(line)
+        if fence is not None:
+            prefix, marker, is_math, body = fence
+            if match and match.group(2).startswith(marker) and not match.group(3).strip():
+                if not is_math:
+                    out.append(line)
+                elif ">" in prefix:
+                    out.append(prefix + "$$" + " ".join(body) + "$$")
+                else:
+                    # A fence interrupts a paragraph on GitHub; a $$ line does
+                    # not in MyST, so the blank lines keep the block a block.
+                    out += ["", prefix + "$$"] + body + [prefix + "$$", ""]
+                fence = None
+            elif is_math:
+                body.append(re.sub(r"^(?:[ \t]*>[ \t]?)+", "", line).strip() if ">" in prefix else line)
+            else:
+                out.append(line)
+        elif match:
+            is_math = match.group(3).strip() == "math"
+            fence = (match.group(1), match.group(2), is_math, [])
+            if not is_math:
+                out.append(line)
+        else:
+            out.append(re.sub(r"\$`([^`\n]+)`\$", r"$\1$", line))
+    source[0] = "\n".join(out)
+
+
 def unwrap_environments(app, docname, source):
     """Take the ``$$`` off display math that is a single AMS environment.
 
-    GitHub needs ``$$`` around ``\\begin{align*}``. Sphinx wraps any ``$$``
+    GitHub needs display math around ``\\begin{align*}``. Sphinx wraps any ``$$``
     block containing a line break in a ``split`` environment, and ``align``
     inside ``split`` is an error in MathJax ("Erroneous nesting of equation
     structures"). Without the ``$$``, MyST's ``amsmath`` extension passes the
@@ -134,6 +191,36 @@ def unwrap_environments(app, docname, source):
         source[0],
         flags=re.DOTALL | re.MULTILINE,
     )
+
+
+def add_listed_pages(app, docname, source):
+    """Put the pages a document lists into the site's navigation.
+
+    A page that heads a group of pages lists them as Markdown links, which
+    GitHub can follow, each list just after a line ``<!-- toctree -->``. This
+    appends a hidden toctree naming the same pages in the same order, so the
+    sidebar nests them under the page. The first link of each item names the
+    page.
+    """
+    lines = source[0].split("\n")
+    entries = []
+    for start, marker in enumerate(lines):
+        if marker != "<!-- toctree -->":
+            continue
+        listed = False
+        for line in lines[start + 1:]:
+            if not line.strip():
+                if listed:
+                    break
+                continue
+            item = re.match(r"^[-*] \[[^\]]*\]\(([^)#\s]+)\.md\)", line)
+            if item:
+                entries.append(unquote(item.group(1)))
+                listed = True
+            elif not line.startswith(" "):
+                break
+    if entries:
+        source[0] += "\n\n```{toctree}\n:hidden:\n\n" + "\n".join(entries) + "\n```\n"
 
 
 def skip_reexports(app, what, name, obj, skip, options):
@@ -153,7 +240,7 @@ def write_changelog_index(app):
     """Generate the Changelog page: every version's release notes, newest first.
 
     ``changelog/`` holds one file per version, ``M.m.p.md`` (see "Release
-    notes" in ``Branch and Release Policy.md``). Versions are sorted as numbers,
+    notes" in ``contributing/Releasing.md``). Versions are sorted as numbers,
     so 0.10.0 comes after 0.9.0. The page is regenerated on every build and is
     not checked in, so it always lists exactly the files present.
     """
@@ -178,7 +265,9 @@ def write_changelog_index(app):
 def setup(app):
     app.connect("builder-inited", write_changelog_index)
     app.connect("source-read", link_outside_docs)
+    app.connect("source-read", read_github_math)
     app.connect("source-read", unwrap_environments)
+    app.connect("source-read", add_listed_pages)
     app.connect("autodoc-skip-member", skip_reexports)
 
 

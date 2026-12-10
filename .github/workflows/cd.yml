@@ -5,7 +5,7 @@ name: CD
 run-name: "CD: ${{ github.event.created && format('{0} (created)', github.ref_name) || github.event.head_commit.message || github.ref_name }}"
 
 # CD reacts to every push to a mainline. See "CD: what happens on a push" in
-# docs/Branch and Release Policy.md. prepare works out, changing nothing, which
+# docs/contributing/CD and Publishing.md. prepare works out, changing nothing, which
 # PR the push merged and which of the later jobs have something to do. Those
 # run in order, and the rest show as skipped; a job that fails stops the jobs
 # after it:

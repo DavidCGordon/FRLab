@@ -15,10 +15,11 @@ hotfix branch. Work bound for `dev` gets no notes of its own; a `feature/` or
 `bugfix/` PR only supplies the title, label and `Fixes #N` they are later
 written from. Commits on a mainline are only `Title (#N)`, so the PR title is
 also the change's line in history ("PR titles, descriptions and templates" in
-the policy).
+`docs/contributing/Making a Change.md`).
 
-The rules come from `docs/Branch and Release Policy.md` ("Release notes",
-"Release a version", "Ship a hotfix", and "What `branch-policy` checks"), and
+The rules come from the pages of `docs/contributing/`: `Releasing.md` (the
+release steps and "Release notes"), `Hotfixes.md`, and `CI Checks.md` ("What
+`branch-policy` checks"), and
 `branch-policy` enforces the file rules on every PR
 (`.github/scripts/release_tools/changelog.py` and `policy.py`). This skill
 makes sure the notes are written when the change is made, rather than found
@@ -39,7 +40,7 @@ git tag --list 'v*' --sort=-v:refname | grep -v -- '-rc' | head -1   # the lates
   stood, so do not edit them unless the user asks.
 
 On `dev`, a test branch or `main` itself, stop: nobody commits to a mainline.
-Make a side branch first (see the policy's "Make a change").
+Make a side branch first (see `docs/contributing/Making a Change.md`).
 
 ## 2. Write the notes where they belong
 

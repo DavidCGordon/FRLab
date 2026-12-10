@@ -51,7 +51,7 @@ Spawn `docs-steward` to find everything that references the changed code:
 
 - Theory docs and architecture docs naming the changed symbols
 - Docstrings on and around the changed functions
-- `docs/Theory_Map.md` entries for the changed modules
+- `docs/contributing/Theory_Map.md` entries for the changed modules
 - Code examples in docs and skills that call the changed API
 - Signatures quoted anywhere in `docs/`, `.claude/`, or `CLAUDE.md`
 
@@ -91,7 +91,7 @@ Skip this only for purely mechanical updates — a renamed parameter in a `:para
 
 ### 7. Final structural pass — `docs-steward`
 
-Links resolve, `Theory_Map.md` covers any new or moved modules, examples still run against the current API, nothing was orphaned.
+Links resolve, `contributing/Theory_Map.md` covers any new or moved modules, examples still run against the current API, nothing was orphaned.
 
 ## Scaling Down
 
@@ -116,4 +116,4 @@ Judge by whether the *mathematics* changed, not by how many lines moved.
 - **Never change code.** This workflow moves docs toward code, never the reverse. If a guard concludes the code has a bug, report it — that is a finding for the user, not a fix to apply.
 - **Never document a bug as intended behavior.** If the change looks accidental, ask. The whole point of category 3 is catching this.
 - **Do not fix pre-existing drift silently.** Report it and let the user decide whether it is in scope.
-- **Do not invent mathematics.** The pipeline's standing constraint: every claim sourced or derived, and an honest `**OPEN:**` marker where neither is possible.
+- **Do not invent mathematics.** The pipeline's standing constraint: every claim sourced or derived, and an honest `**OPEN:**` marker where neither is possible, which the user then answers before the change is merged (published pages carry none; `test/spec_tests/test_docs.py` checks).

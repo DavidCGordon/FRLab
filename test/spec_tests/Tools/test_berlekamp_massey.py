@@ -10,7 +10,7 @@ tests here verify:
     polynomial that convolves the sequence to zero (the dual), reversal of
     the sequence reverses the polynomial, and the result divides x^T + 1.
 
-See docs/conventions/Polynomial Conventions.md for the primal/dual framework;
+See docs/theory/conventions/Polynomial Conventions.md for the primal/dual framework;
 keeping BM's dual output is what makes the register constructors round-trip
 without a manual reversal.
 """

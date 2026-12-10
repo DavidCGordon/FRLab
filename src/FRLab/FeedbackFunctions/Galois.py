@@ -29,7 +29,7 @@ class Galois(FeedbackFunction):
     identified with an element of GF(2)[x] / P and the downward shift acts
     as multiplication by x^{-1}, which is what makes the input polynomial
     the dual rather than the primal. See
-    `docs/conventions/Polynomial Conventions.md` for the full primal/dual
+    `docs/theory/conventions/Polynomial Conventions.md` for the full primal/dual
     framework. As a practical consequence,
     `Galois(*Galois.from_seq(seq))` reproduces `seq` with no manual
     reversal at the user boundary.
@@ -64,9 +64,17 @@ class Galois(FeedbackFunction):
         :type size: int
         :param primitive_polynomial: The primitive polynomial of degree n.
             May be given either as a coefficient list of length n+1 (with
-            index i holding the coefficient of x^i) or as a Koopman hex
-            string. The Koopman format encodes the polynomial's lower n
-            coefficients in hex; the leading 1 at degree n is implicit.
+            index i holding the coefficient of x^i) or as a hex
+            string from Koopman's tables of maximal-length LFSRs. Its binary
+            digits, most significant first and padded to n, are taken as the
+            coefficients of x^0 to x^(n-1), and the coefficient of x^n is 1.
+            Koopman reads the same digits as the coefficients of x^n down to
+            x^1 with the constant 1 left out, so the polynomial built here is
+            the reciprocal x^n K(1/x) of his polynomial K: "12" gives
+            1 + x^3 + x^5 here and is x^5 + x^2 + 1 in his notation. The
+            reciprocal of a primitive polynomial is primitive (its roots are the
+            inverses of K's, which have the same multiplicative order), so every
+            entry of his tables gives a primitive polynomial here.
         :type primitive_polynomial: str | list[int]
         """
         self.size = size
@@ -248,7 +256,7 @@ class Galois(FeedbackFunction):
         the output sequence to zero), whereas the characteristic polynomial of
         a transition map is the primal, whose roots are the roots of the state
         sequence; the primal and dual of a sequence are reverses of each other.
-        See `docs/conventions/Polynomial Conventions.md`. Fibonacci and Galois
+        See `docs/theory/conventions/Polynomial Conventions.md`. Fibonacci and Galois
         built from the same polynomial realize the same recurrence through
         similar matrices, so they share this characteristic polynomial even
         though the matrices themselves differ.

@@ -6,7 +6,7 @@ branches, which is all it may do without a PR. ``15368`` in them is GitHub
 Actions' own App ID, the source of the required checks ``branch-policy`` and
 ``tests-passed``; actor ``5`` of type ``RepositoryRole`` is the repository's
 admins, who may also create candidate tags by hand. Rulesets are described in
-"Repository setup" in ``docs/Branch and Release Policy.md``, and
+``docs/contributing/Repository Setup.md``, and
 ``tests/spec_tests/test_rulesets.py`` checks the files against it.
 
 Usage, with the numeric App ID from FRLab Bot's settings page:

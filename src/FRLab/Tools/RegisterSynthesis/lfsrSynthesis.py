@@ -25,7 +25,7 @@ def _berlekamp_massey_bijective(seq):
         failing. Writing rho for the least period and tau for the minimal
         preperiod, positions tau-1 and tau-1+rho carry equal windows but opposite
         targets, so every length up to N - tau - rho is inconsistent and the
-        result is N - tau - rho + 1: slope 1 in len(seq). See `docs/architecture/Bijective Register Synthesis.md`.
+        result is N - tau - rho + 1: slope 1 in len(seq). See `docs/architecture/registers/Bijective Register Synthesis.md`.
 
     :param seq: A prefix of a binary sequence.
     :type seq: list[int]
@@ -90,7 +90,7 @@ def berlekamp_massey(seq, bijective = False):
     The polynomial returned satisfies the **dual** relationship with the
     sequence -- it convolves it to zero -- which is the convention `Fibonacci`
     and `Galois` take as constructor input, so no reversal is needed at the
-    boundary. See `docs/conventions/Polynomial Conventions.md`.
+    boundary. See `docs/theory/conventions/Polynomial Conventions.md`.
 
     The register this produces is **not** always a bijection. It taps bit 0, and
     hence is invertible, only when the returned polynomial reaches full degree L.
