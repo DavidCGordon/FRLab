@@ -1,0 +1,12 @@
+# Roots and the Algebraic Closure
+
+This document develops the algebraic setting in which roots of feedback register sequences live: the algebraic closure $`\overline{\mathbb{F}_2}`$, its subfield lattice, the exponential representation of roots, and the key polynomial types (minimal, primitive, characteristic) that connect field elements to polynomials. These ideas underpin the [primal/dual framework](../conventions/Polynomial%20Conventions.md), [root expression estimation](../linear-complexity/Root%20Expressions%20and%20LC%20Estimation.md), [root multiplicities and Jordan decomposition](../linear-complexity/Root%20Multiplicities%20and%20Jordan%20Decomposition.md), and [resolvent analysis](../linear-complexity/Resolvent%20Analysis.md).
+
+For notation conventions (coefficient ordering, block indexing, vocabulary), see [Notation and Terminology](../conventions/Notation%20and%20Terminology.md).
+
+<!-- toctree -->
+- [The Algebraic Closure and the Exponential Representation](roots-and-the-algebraic-closure/The%20Algebraic%20Closure%20and%20the%20Exponential%20Representation.md): the algebraic closure as the union of the finite fields of characteristic 2, their subfield lattice, and how the period of an element determines which of those fields contain it.
+- [The Compatible Primitive Element Hierarchy](roots-and-the-algebraic-closure/The%20Compatible%20Primitive%20Element%20Hierarchy.md): the compatibility condition on one primitive element per finite field, the fractional exponent notation defined from it, a proof that a compatible system exists, and what the system is used for when naming and adding elements.
+- [Exponential and Polynomial Forms](roots-and-the-algebraic-closure/Exponential%20and%20Polynomial%20Forms.md): the comparison with polar and rectangular coordinates on the complex numbers, what does and does not depend on the choice of hierarchy, and the polynomial quotient, matrix and vector representations the library computes with.
+- [Properties of Roots](roots-and-the-algebraic-closure/Properties%20of%20Roots.md): primitive roots, the Frobenius automorphism and conjugates, and multiplication, field membership, counting, the Carmichael function and decimation in exponential form.
+- [Using Both Forms](roots-and-the-algebraic-closure/Using%20Both%20Forms.md): what the exponential and polynomial forms each reveal, a worked example in the field with eight elements, where the library's frameworks sit between the two forms, a pointer to the polynomial types, and links to related documents.

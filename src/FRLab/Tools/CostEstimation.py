@@ -8,7 +8,7 @@ Both functions return a count of *coefficient flips* — a hardware-agnostic uni
 lets you compare asymptotic scaling without the large constant-factor advantage of
 the cube method (JIT, array-level XOR) obscuring the picture.
 
-See docs/theory/Cube Equation Generation.md for the mathematical background.
+See docs/theory/attacks/Cube Equation Generation.md for the mathematical background.
 """
 from __future__ import annotations
 

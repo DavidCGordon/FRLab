@@ -3,7 +3,7 @@
 Summing the output over every assignment of a set I of tweakable bits (a cube)
 leaves the superpoly of I: a polynomial in the remaining bits, whose monomials
 are those of the output that contain T_I, with T_I removed (see
-`docs/theory/Cube Equation Generation.md` for the identity). Each keystream
+`docs/theory/attacks/Cube Equation Generation.md` for the identity). Each keystream
 position t gives one: an equation P_{I,t}(key) = S_{I,t}, where the offline
 phase recovers P_{I,t} by cube sums on a simulated register and the online
 phase measures S_{I,t} by the same cube sum on the target.

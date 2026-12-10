@@ -8,7 +8,7 @@ writes the result, on a single function or a whole feedback function, and
 
 Finding a smallest program is NP-hard even for XOR alone (the shortest linear
 program problem), so every step here is a heuristic that never increases the
-operation count. See docs/architecture/Logic Optimization.md for the network
+operation count. See docs/architecture/boolean-logic/Logic Optimization.md for the network
 representation, each step's rule and its source, and the cost model.
 """
 import copy

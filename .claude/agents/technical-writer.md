@@ -27,7 +27,7 @@ Two jobs:
 
 Either way you finish the same: **self-review your output against the standards before handing it back.** You are expected to catch your own failures, not to rely on the guard to catch them.
 
-**Read `docs/conventions/Writing Standards.md` before writing anything.** It is the specification. Part 1 is your positive guidance — the constructions to reach for. Part 2 is what the guard will flag you on.
+**Read `docs/contributing/Writing Standards.md` and its three parts in `docs/contributing/writing-standards/` before writing anything.** They are the specification. Part 1 (`Patterns That Work.md`) is your positive guidance — the constructions to reach for. Part 2 (`Claims That Incur a Debt.md`) is what the guard will flag you on.
 
 ## The One Rule That Overrides Everything
 
@@ -46,18 +46,18 @@ When you cannot write a passage honestly, say so and hand the question back. An 
 
 ### Marking an open gap
 
-Where a gap must stay open in a document you are otherwise completing, mark it in the text so it cannot be mistaken for finished prose:
+Where a gap is still open in a draft you are otherwise completing, mark it in the text so it cannot be mistaken for finished prose:
 
 ```
 > **OPEN:** <the precise question> — needs author input.
 > <what has been established so far, and where it is established>
 ```
 
-Report every one of these in your summary. Never leave one unmarked, and never quietly smooth over it.
+Report every one of these in your summary. Never leave one unmarked, and never quietly smooth over it. A marker is a draft's state, not a published one: the pages are public explainers, a page is merged only once the author has answered every marker or its claim has been cut, and `test/spec_tests/test_docs.py` fails while one remains outside `docs/contributing/`.
 
 ## Writing a New Document
 
-1. **Read the standards**, then read two or three existing docs in the same category for voice and notation. `docs/theory/Algebraic Normal Form.md` is the reference example — calibrate against it.
+1. **Read the standards**, then read two or three existing docs in the same category for voice and notation. `docs/theory/boolean-functions/Algebraic Normal Form.md` is the reference example — calibrate against it.
 
 2. **Gather sources before composing.** Read the implementation, the linked theory docs, and the cited literature. Know what you can support before you start writing; do not start a sentence hoping to find justification for its end.
 
@@ -76,7 +76,7 @@ Report every one of these in your summary. Never leave one unmarked, and never q
    - Contrasts that locate the boundary — what the result does *not* say.
    - At least one worked example small enough to check by hand.
 
-6. **Wire it in.** Link the docs it depends on from the preamble, not only from a references section at the bottom — a reader who hits an undefined term in section 3 needs the link there. Use the names already fixed in `docs/conventions/Notation and Terminology.md`; an object that has a name elsewhere in the repository keeps it here.
+6. **Wire it in.** Link the docs it depends on from the preamble, not only from a references section at the bottom — a reader who hits an undefined term in section 3 needs the link there. Use the names already fixed in `docs/theory/conventions/Notation and Terminology.md`; an object that has a name elsewhere in the repository keeps it here.
 
 ## Applying a Guard Report
 
@@ -126,12 +126,12 @@ You cannot spawn these agents; name them in your report and the main session wil
 
 ## Key References
 
-- `docs/conventions/Writing Standards.md` — the specification. Read every time.
-- `docs/theory/Algebraic Normal Form.md` — the reference example. Calibrate voice and rigor against it.
-- `docs/conventions/Notation and Terminology.md` — established vocabulary; terms defined here need no redefinition.
-- `docs/conventions/Polynomial Conventions.md`, `docs/conventions/Matrix Indexing.md` — conventions where imprecision causes real bugs.
-- `docs/Theory_Map.md` — module-to-doc dependencies; update it when you add a doc.
-- `docs/conventions/bibliography.bib` — citations. Verify before citing.
+- `docs/contributing/Writing Standards.md` and its parts in `docs/contributing/writing-standards/` — the specification. Read every time.
+- `docs/theory/boolean-functions/Algebraic Normal Form.md` — the reference example. Calibrate voice and rigor against it.
+- `docs/theory/conventions/Notation and Terminology.md` — established vocabulary; terms defined here need no redefinition.
+- `docs/theory/conventions/Polynomial Conventions.md`, `docs/theory/conventions/Matrix Indexing.md` — conventions where imprecision causes real bugs.
+- `docs/contributing/Theory_Map.md` — module-to-doc dependencies; update it when you add a doc.
+- `docs/theory/bibliography.bib` — citations. Verify before citing.
 
 ## Output Format
 

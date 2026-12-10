@@ -1,0 +1,82 @@
+# The Iterator
+
+The vectors, trades and values below, and the sets $`R_j`$ of Lemma 1, are defined in [Weight Vectors and Their Value](The%20Recursion%20and%20Weight%20Vectors.md#weight-vectors-and-their-value).
+
+The mesh iterator (`_re_mesh_iterator` in `MeshOptimization.py`) enumerates the vectors of $`R_m`$ for the driven block $`m`$ by a depth-first traversal of trades, skips some of them, and yields those that pass two further checks. It is a generator compiled with `numba.njit`. Its inputs are the block sizes, the degree list, and the lock flags. [Correctness of the Iterator](Correctness%20of%20the%20Iterator.md) proves that, when no block is locked, it yields each maximal term of $`T_m`$ exactly once, and [Locked Blocks and Tests](Locked%20Blocks%20and%20Tests.md) states what it computes when blocks are locked.
+
+## Degree Extraction
+
+Before the mesh runs, the CMPR driver extracts a degree for each block. The pipeline is:
+
+1. `MonomialProfile.from_merged()` computes the monomial profile of the XOR of the block's update functions (each bit's MPR update together with its chaining), recording each variable by the index of its block. The XOR is evaluated on profiles, where it is a union, so a monomial in one bit's update is not cancelled by the same monomial in another's; the profile covers every bit of the block.
+2. `.to_BooleanFunction()` converts to an ANF representation where each ANF term becomes an `AND` of `VAR(block_id)` references, with repeated VARs representing same-field powers. Because of the repeats, the ordinary degree of the function cannot be used: ANF degree counts distinct variables, so a repeated VAR would collapse by $`x \cdot x = x`$.
+3. The degree is `max(len(term.args))` across all ANF terms — the maximum number of factors in any single product.
+
+The profile bounds the block's functions as they are written, not their true ANFs. An `AND` of the same variable twice counts 2, although $`x \cdot x = x`$, and a monomial occurring twice in one XOR is kept, although the two copies cancel. It never misses a monomial of the true ANF, which is what the next claim states.
+
+**Profile coverage.** Let $`f`$ be a node of a function's DAG, and $`\mu`$ a monomial of $`f`$'s true ANF. Then the profile $`P(f)`$ that `eval_ANF` computes contains a term $`t`$ whose block set is the set of blocks $`\mu`$ meets, and whose count at each such block $`b`$ is at least $`|\mu \cap b|`$, the number of $`\mu`$'s variables in block $`b`$.
+
+The profile is computed by the gate rules that compute the ANF, with two changes: XOR becomes a union of terms, so nothing cancels, and a product adds counts (capped at the block size) where the ANF would use $`x \cdot x = x`$, so nothing collapses. The proof checks, gate by gate, that neither change loses a monomial.
+
+*Proof.* By induction over the nodes in the postorder `eval_ANF` uses.
+
+- A `VAR` of a bit in block $`b`$ gets the profile `TermSet({b: s_b}, {b: 1})` (`from_merged`), which covers its one monomial. `CONST(1)` gets the empty term (`MonomialProfile.logical_one()`), which covers the empty monomial; `CONST(0)` has no monomials.
+- **XOR.** A monomial appears in $`\mathrm{ANF}(f \oplus g)`$ only if it appears in exactly one of $`\mathrm{ANF}(f)`$ and $`\mathrm{ANF}(g)`$, so it is covered by a term of $`P(f)`$ or of $`P(g)`$. `MonomialProfile.__add__` keeps the maximal terms of both (`maximal_elements` with `is_monomial_subset`), and removes a term only when another term with the same blocks and counts at least as large remains, which covers whatever the removed one covered.
+- **AND.** Since $`x \cdot x = x`$, every monomial of $`\mathrm{ANF}(fg)`$ is $`\mu_f \cup \mu_g`$ for monomials $`\mu_f`$ of $`f`$ and $`\mu_g`$ of $`g`$. If $`t_f`$ and $`t_g`$ cover them, `TermSet.__mul__` gives $`t_f t_g`$ the union of their blocks and, at block $`b`$, the count $`\min(s_b, c_f + c_g) \ge \min(s_b, |\mu_f \cap b| + |\mu_g \cap b|) \ge |(\mu_f \cup \mu_g) \cap b|`$; the last step holds because a monomial has at most $`s_b`$ variables in block $`b`$. The pruning in `MonomialProfile.__mul__` is the same as for XOR.
+- Every other gate is evaluated through these: the `_eval_ANF` methods in `Gates.py` combine `&`, `^`, and `invert`, and `invert` on a profile is `MonomialProfile.__invert__`, an XOR with `logical_one()`. $`\square`$
+
+Write $`D_i`$ for the largest count at block $`i - 1`$ among the profile terms of block $`i`$ whose only block is $`i - 1`$. Under (H), take a bit $`b`$ of block $`i`$ and a monomial of degree $`d_i`$ in $`\mathcal{C}_{i,b}`$. It lies in the true ANF of that bit's update, because the MPR update's monomials are single variables of block $`i`$. By the claim it is covered by a term of the bit's profile with only block $`i - 1`$ and count at least $`d_i`$, and the merged XOR keeps that term or one covering it. So $`D_i \ge d_i`$. The cap in `TermSet.__mul__` (the `min` with the block size in `MonomialProfile.py`) gives $`D_i \le s_{i-1}`$. Equality $`D_i = d_i`$ holds when each chaining function is written as an XOR of distinct monomials, each an AND of distinct variables. The default path evaluates the same profile, so the two paths use the same exponent $`D_i`$; and by step 3 of [The Recursion](The%20Recursion%20and%20Weight%20Vectors.md#the-recursion), every term of $`(\text{RE}_{i-1})^{d_i}`$ is dominated by a term of $`(\text{RE}_{i-1})^{D_i}`$, so the larger exponent keeps the result an upper bound. This carries from block to block by induction on $`i`$. Let $`E`$ be the true $`\text{RE}_{i-1}`$ and $`E'`$ the expression the paths computed for block $`i - 1`$, and suppose every term of $`E`$ is dominated by a term of $`E'`$. For $`d = d_i \ge 1`$, every term of $`E^{d}`$ is dominated by a term of $`E'^{d}`$ (fact (a) of [Terms and Dominance](The%20Nested%20Power%20Model.md#terms-and-dominance), applied once per factor), hence by a term of $`E'^{D}`$ for $`D = D_i \ge d`$, and adding the same own term $`\langle s_i \cdot 1 \rangle`$ to both keeps the comparison. When $`d_i = 0`$, the chaining is constant in its true ANF (as for `XOR(y, y)`), the power contributes at most the constant term, and the computed expression carries the constant term whenever the true ANF has one ([Constants and Blocks Without Chaining Input](The%20Recursion%20and%20Weight%20Vectors.md#constants-and-blocks-without-chaining-input) and the last sentence of this paragraph). The rates the iterator receives are these $`D_i`$. The recursion, Lemma 1, and the lemmas of [Correctness of the Iterator](Correctness%20of%20the%20Iterator.md) assume only rates of at least 1, so they apply with $`D_i`$ in place of $`d_i`$. The same claim at the empty monomial shows that a constant term of the true ANF appears as `CONST(1)` in the profile, so `constants_possible`, which is read from the profile, over-approximates the constant terms.
+
+The extracted degree also counts factors from the block's own bits. The block's MPR update is linear, so it contributes only terms with a single variable of the block itself, each counting 1. Under (H), when the block chains from upstream ($`D_i \ge 1`$), the extracted degree is therefore $`\max(1, D_i) = D_i`$. A block after the source with no upstream input has $`d_i = D_i = 0`$, but its extracted degree is 1, from its own linear update. Run with that degree, the mesh would trade through the block as if it chained linearly. The drivers detect such a block (`chains_upstream` in `_re_mesh_optimization` and `_mp_mesh_optimization`) and compute the whole register with the default algorithm; `test_mesh_path_on_a_block_without_chaining_input` in `test/spec_tests/Tools/linear_complexity_test.py` covers this case. A term multiplying own bits would also enter `len(term.args)`, but such terms are rejected before any degree is extracted ([Checks on Both Paths](Output%20Construction%20and%20Eligibility.md#checks-on-both-paths)). The degree extracted for the source block itself is never used as a rate.
+
+## Tree Traversal
+
+The traversal runs from the driven block, the rightmost array position, toward the source, the leftmost; array position $`j`$ is block $`j`$.
+
+1. **Initialization:** `arr[0][-1] = 1` places weight 1 at block $`m`$, giving the vector $`e_m`$, which is yielded at once. It is the summand $`\langle s_m \cdot 1 \rangle`$: the driven block's own roots, which the resolvent contributes whatever the chaining ([Root Expressions — Why the Resolvent Justifies Propagation](../../../theory/linear-complexity/root-expressions-and-lc-estimation/How%20Root%20Expressions%20Are%20Propagated.md#why-the-resolvent-justifies-propagation)). By Lemma 1(c) it stands alone.
+
+2. **Trading:** The row `arr[depth]` handles block $`j = m - \texttt{depth}`$. Each pass trades `num_traded` units from block $`j`$ to block $`j - 1`$ (`arr[depth][block] -= num_traded` and `arr[depth][block-1] += num_traded * degrees[block]`), which is `num_traded` trades of [Weight Vectors and Their Value](The%20Recursion%20and%20Weight%20Vectors.md#weight-vectors-and-their-value) at rate $`d_j`$ and preserves the value. After each pass the iterator considers the new vector for yielding, copies the row to the next depth, and descends to block $`j - 1`$. It returns to the previous depth when block $`j`$ is empty or $`j = 0`$; nothing is traded out of the source. The count is `num_traded = max(1, weight - size)`: one unit per pass, except that the first pass out of a block holding more than $`s_j + 1`$ units moves all but $`s_j`$ of them at once (the jump rule under [Pruning](#pruning)).
+
+3. **Saturation:** A block with weight $`\geq s_j`$ is saturated: additional weight does not enlarge its coset class (Proposition 2 caps the weight at $`s_j`$). The excess beyond $`s_j`$ is what the jump rule trades on and what the fillable space rule measures.
+
+4. **Accumulated rates:** The `values` array stores $`\texttt{values}[i] = d_0 \cdot d_1 \cdots d_i = d_0 P_i`$, where $`d_0`$, `degrees[0]`, is the degree extracted for the source block ($`d_0 \ge 1`$, from the source's own linear update). The iterator uses only ratios $`\texttt{values}[j] / \texttt{values}[p] = P_j / P_p`$, in which $`d_0`$ cancels. For $`j > p`$ this ratio is $`d_{p+1} \cdots d_j`$, the number of units at block $`p`$ that one unit at block $`j`$ is worth.
+
+## Pruning
+
+Three rules keep the iterator from yielding dominated or repeated terms. [Correctness of the Iterator](Correctness%20of%20the%20Iterator.md) proves what each one does without locked blocks (Lemmas 3 to 5), and [Locked Blocks](Locked%20Blocks%20and%20Tests.md#locked-blocks) with them (Lemmas 8 and 9); this subsection states them.
+
+**Jump rule.** This is the `num_traded` count of step 2. When block $`j \ge 1`$ holds more than $`s_j + 1`$ units before its first trade, that trade moves all but $`s_j`$ of them at once. The vectors in which block $`j`$ has traded some units yet still holds more than $`s_j`$ are therefore never visited. The visited vectors are exactly those of $`R_m`$ in which no block holds more than its size, except possibly the leftmost nonzero block (Lemma 3(a)). Every skipped vector is dominated by a visited one, obtained by moving the excess at the overfull block on to the leftmost nonzero block (Lemma 4).
+
+**Leftmost saturation rule.** The iterator yields a vector only if no saturated block other than the leftmost saturated one holds more than its size. Weight above saturation is invisible in the term, so the rule is meant to keep one placement of that excess. Without locked blocks, every vector the traversal visits already satisfies it (Lemma 3(b)), because of the jump rule. With locked blocks, whose sizes are set to 0, it can reject vectors; Lemma 9 says which, and shows that the rejected placement's term is still produced.
+
+**Fillable space rule.** A block $`p`$ is **partially filled** when $`0 < k_p < s_p`$. The iterator converts the excess $`\max(0, k_j - s_j)`$ of every block into units at $`p`$ at the accumulated rates,
+
+```math
+\frac{1}{\texttt{values}[p]} \sum_{j} \max(0,\, k_j - s_j)\, \texttt{values}[j],
+```
+
+and skips the vector if this is at least 1 for some partially filled $`p`$. On a visited vector, only the leftmost nonzero block $`\ell`$ can hold excess, and the quantity is $`(k_\ell - s_\ell) P_\ell / P_p`$. The rule fires when the excess at $`\ell`$ is worth at least one unit at $`p`$. Undoing that much trading moves one unit back to $`p`$ and leaves $`\ell`$ saturated, giving a vector of $`R_m`$ that strictly dominates the skipped one (Lemma 5; Lemma 8 for locked blocks).
+
+## Pruning Example
+
+The example of [Worked Example](The%20Recursion%20and%20Weight%20Vectors.md#worked-example) triggers neither the jump nor the fillable space rule. This one triggers both. Take sizes $`[5, 3, 2, 7]`$ and chaining degrees $`d_1 = 2`$, $`d_2 = 3`$, $`d_3 = 2`$ (degree list $`[1, 2, 3, 2]`$). These degrees are possible: a function of the $`s_{i-1}`$ bits of block $`i - 1`$ has degree at most $`s_{i-1}`$, and $`2 \le 5`$, $`3 \le 3`$, $`2 \le 2`$. Here $`P = (1, 2, 6, 12)`$, so every vector satisfies $`k_0 + 2k_1 + 6k_2 + 12k_3 = 12`$. The thirteen vectors of $`R_3`$, in traversal order, with the trade counts $`t_j`$ (the number of units traded out of block $`j`$) and what happens to each:
+
+| Vector $`k`$ | $`(t_1, t_2, t_3)`$ | Outcome | Term |
+|---|---|---|---|
+| $`[0,\; 0,\; 0,\; 1]`$ | $`(0, 0, 0)`$ | yielded | $`\langle 7 \cdot 1 \rangle`$ |
+| $`[0,\; 0,\; 2,\; 0]`$ | $`(0, 0, 1)`$ | yielded | $`\langle 2 \cdot 2 \rangle`$ |
+| $`[0,\; 3,\; 1,\; 0]`$ | $`(0, 1, 1)`$ | yielded | $`\langle 3 \cdot 3 \rangle \times \langle 2 \cdot 1 \rangle`$ |
+| $`[2,\; 2,\; 1,\; 0]`$ | $`(1, 1, 1)`$ | yielded | $`\langle 5 \cdot 2 \rangle \times \langle 3 \cdot 2 \rangle \times \langle 2 \cdot 1 \rangle`$ |
+| $`[4,\; 1,\; 1,\; 0]`$ | $`(2, 1, 1)`$ | yielded | $`\langle 5 \cdot 4 \rangle \times \langle 3 \cdot 1 \rangle \times \langle 2 \cdot 1 \rangle`$ |
+| $`[6,\; 0,\; 1,\; 0]`$ | $`(3, 1, 1)`$ | yielded | $`\langle 5 \cdot 5 \rangle \times \langle 2 \cdot 1 \rangle`$ |
+| $`[0,\; 6,\; 0,\; 0]`$ | $`(0, 2, 1)`$ | yielded | $`\langle 3 \cdot 3 \rangle`$ |
+| $`[2,\; 5,\; 0,\; 0]`$ | $`(1, 2, 1)`$ | not visited (jump rule) | — |
+| $`[4,\; 4,\; 0,\; 0]`$ | $`(2, 2, 1)`$ | not visited (jump rule) | — |
+| $`[6,\; 3,\; 0,\; 0]`$ | $`(3, 2, 1)`$ | yielded | $`\langle 5 \cdot 5 \rangle \times \langle 3 \cdot 3 \rangle`$ |
+| $`[8,\; 2,\; 0,\; 0]`$ | $`(4, 2, 1)`$ | rejected (fillable space) | — |
+| $`[10,\; 1,\; 0,\; 0]`$ | $`(5, 2, 1)`$ | rejected (fillable space) | — |
+| $`[12,\; 0,\; 0,\; 0]`$ | $`(6, 2, 1)`$ | yielded | $`\langle 5 \cdot 5 \rangle`$ |
+
+When $`t_2 = 2`$, block 1 receives 6 units, more than $`s_1 + 1 = 4`$, so its first trade moves 3 at once and $`t_1`$ jumps from 0 to 3. The two vectors skipped, $`[2, 5, 0, 0]`$ and $`[4, 4, 0, 0]`$, are those in which block 1 has traded but still holds more than 3. Moving their excess at block 1 to block 0 (2 units become 4, and 1 unit becomes 2) gives $`[6, 3, 0, 0]`$ in both cases, which dominates them: saturated weights $`(5, 3)`$ against $`(2, 3)`$ and $`(4, 3)`$. The vector $`[8, 2, 0, 0]`$ has excess 3 at block 0, worth $`3/2 \ge 1`$ unit at block 1, which is partially filled ($`2 < 3`$), so the fillable space rule rejects it; moving one unit back to block 1 gives $`[6, 3, 0, 0]`$, which strictly dominates it. The vector $`[10, 1, 0, 0]`$ has excess 5 at block 0, worth $`5/2`$ units at block 1; the vector Lemma 5 gives for it is $`[8, 2, 0, 0]`$, which strictly dominates it (saturated weights $`(5, 2)`$ against $`(5, 1)`$). The vector $`[6, 0, 1, 0]`$ has excess 1 at block 0, but that is worth only $`1/6`$ of a unit at the partially filled block 2, so it is kept; no other vector of $`R_3`$ uses exactly blocks 0 and 2. The two vectors over blocks $`\{0, 1, 2\}`$, $`[2, 2, 1, 0]`$ and $`[4, 1, 1, 0]`$, are incomparable. The nine yielded terms are the maximal terms of $`T_3`$.
+
+With three blocks and no locked block, the jump rule cannot fire: the weight arriving at block 1 is the rate $`D_2`$, and $`D_2 \le s_1`$ because `TermSet.__mul__` caps counts at the block size ([Degree Extraction](#degree-extraction)), so it is never more than $`s_1 + 1`$. With block 1 locked, its size is set to 0, and its first trade moves its whole holding at once, which [Locked Blocks](Locked%20Blocks%20and%20Tests.md#locked-blocks) relies on.

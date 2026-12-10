@@ -3,9 +3,9 @@
 An FCSR emits the 2-adic expansion of a rational p/q with q odd, one bit per
 clock. This module runs that backwards -- given a prefix, find the fraction.
 
-See `docs/theory/2-adic Integers and Rational Sequences.md` for the arithmetic
+See `docs/theory/2-adic-sequences/` for the arithmetic
 (the shift on numerators, which fractions are purely periodic, cycle structure),
-and `docs/architecture/FCSR Implementation.md` for how a fraction is realized as
+and `docs/architecture/registers/FCSR Implementation.md` for how a fraction is realized as
 a register.
 """
 # May be very optimiseable, but nicely leans on pythons integer

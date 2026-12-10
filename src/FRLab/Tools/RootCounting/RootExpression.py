@@ -300,8 +300,8 @@ class RootExpression:
         """Upper bound on the linear complexity: the number of roots the expression allows.
 
         When the field degrees of a basis are pairwise coprime this is the size of
-        the union of the terms' root sets (see docs/theory/Root Expressions and LC
-        Estimation.md, Proposition 3 and the paragraph after Proposition 5). When
+        the union of the terms' root sets (see docs/theory/linear-complexity/root-expressions-and-lc-estimation/
+        Estimating Linear Complexity.md, Counting a Root Expression). When
         they are not, distinct tuples can give the same product, and the box count
         overstates the term. For such a basis a warning is logged and the count
         is capped by `_capped_basis_count`: per term at the smaller of its box and

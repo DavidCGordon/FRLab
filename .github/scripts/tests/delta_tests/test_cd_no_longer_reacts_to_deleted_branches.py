@@ -3,8 +3,8 @@
 Migration guarded: abandoning a staged release used to start CD's
 ``test-deleted`` job, on a ``delete`` trigger, which opened a PR from ``main``
 into ``dev``. Abandoning is now only deleting the branch; a person opens that
-PR if they want it (docs/Branch and Release Policy.md, "How do I abandon the
-staged release?"). The intended behavior is specified in
+PR if they want it (docs/contributing/Problems and Questions.md, "How do I
+abandon the staged release?"). The intended behavior is specified in
 ``spec_tests/test_ci_workflow.py`` and ``spec_tests/test_flows.py``; this file
 only checks that no piece of the old mechanism is left behind.
 

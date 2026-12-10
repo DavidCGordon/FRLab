@@ -10,7 +10,7 @@ the encoding section.
 Fusion nodes (`TseytinFuse`) come after: a way to control the CNF a subtree
 emits without changing the function it computes.
 
-See `docs/architecture/SAT Encoding.md` for the per-node invariant the walks
+See `docs/architecture/boolean-logic/SAT Encoding.md` for the per-node invariant the walks
 rely on and fusion nodes exploit.
 """
 from collections.abc import Callable, Iterator, Mapping

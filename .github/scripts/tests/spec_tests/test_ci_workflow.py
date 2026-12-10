@@ -15,8 +15,9 @@ branch name, a PR title) into a shell script.
 publish.yml runs only for a release tag, so the copy that runs is a release
 commit's, on main. It holds no secret: the GitHub Release uses its run's own
 token, and PyPI trusts it through a short-lived identity token, only in the
-upload job. See "CI: checks on every PR", "CD: what happens on a push",
-"Publishing" and "Repository setup" in docs/Branch and Release Policy.md.
+upload job. See docs/contributing/: "CI: checks on every PR" (CI Checks.md),
+"CD: what happens on a push" and "Publishing" (CD and Publishing.md), and
+Repository Setup.md.
 
 These tests read the workflows as text, so they need nothing beyond pytest.
 """
@@ -203,13 +204,12 @@ def test_cd_runs_its_jobs_in_order_and_one_run_per_branch_at_a_time():
     assert "cancel-in-progress: false" in text
 
 
-def test_cd_skips_everything_on_a_deleted_branch_and_on_a_test_branch_s_creation():
-    # A new test branch starts at main's tip, a release commit: it merged no
-    # PR, so there is nothing to tag or clean up. Every later job needs
-    # prepare's outputs, so skipping prepare skips them all.
+def test_cd_skips_everything_on_a_deleted_branch_and_only_there():
+    # Every later job needs prepare's outputs, so skipping prepare skips them
+    # all. A test branch's creation is not skipped: made from a dev that lacks
+    # a release on main, it needs the PR from main.
     condition = "".join(line for line in _jobs(CD)["prepare"] if line.startswith("    if:"))
-    assert "!github.event.deleted" in condition
-    assert "!(github.event.created && startsWith(github.ref, 'refs/heads/test/'))" in condition
+    assert condition.strip() == "if: ${{ !github.event.deleted }}"
 
 
 def test_cd_runs_a_job_only_when_prepare_says_it_has_something_to_do():

@@ -4,9 +4,10 @@
 kind of claim.  `upper` counts the maximum number of roots the expression
 could represent, so nothing can exceed it and a measured complexity above it
 is a genuine defect.  `lower` is a statistical expectation computed with
-`pessimistic_expected_value`; Root Expressions and LC Estimation.md records a
-diagnostic in which 2 of 10 trials landed below it.  The final section
-therefore asserts only the upper bound.
+`pessimistic_expected_value` under the model derived in Estimating Linear
+Complexity.md (in docs/theory/linear-complexity/root-expressions-and-lc-estimation/),
+and a measured complexity can fall below it.  The final section therefore
+asserts only the upper bound.
 
 Both RNGs must be seeded in any test that builds chaining: the templates draw
 their taps through `np.random.choice` (TemplateBuilding.SAMPLE), not through
@@ -68,8 +69,8 @@ def test_estimate_lc_bounds():
     Both RNGs must be seeded: the chaining templates draw their taps through
     `np.random.choice` (TemplateBuilding.SAMPLE), not through `random`, so
     seeding only `random` leaves the draw at the mercy of whatever consumed
-    numpy randomness earlier in the process.  Root Expressions and LC
-    Estimation.md records that ~2 in 10 chaining draws for this configuration
+    numpy randomness earlier in the process.  Estimating Linear
+    Complexity.md records that ~2 in 10 chaining draws for this configuration
     fall below the lower bound, so an unseeded draw makes this test flaky.
     """
     random.seed(0)
@@ -169,7 +170,7 @@ def test_propagation_matrices_default_update_all_ones():
 
     The resolvent is (I + UD)^{-1} = sum_t U^t D^t, and U is multiplication
     by x on F_2[x]/P. x is invertible of finite order N, so U^t e_j = x^{t+j}
-    reaches every x^i (docs/theory/Resolvent Analysis.md, Proposition).
+    reaches every x^i (docs/theory/linear-complexity/Resolvent Analysis.md, Proposition).
     """
     random.seed(0)
     np.random.seed(0)
@@ -272,6 +273,50 @@ def test_upper_bound_holds_for_a_chained_cmpr(sizes):
     assert complexity <= upper, (
         f"{sizes} bit 0: measured LC {complexity} exceeds the upper bound {upper}"
     )
+
+
+@pytest.mark.parametrize(
+    "polys",
+    [
+        # Two 3-bit blocks with different primitive polynomials, then a 5-bit block.
+        [[1, 1, 0, 1], [1, 0, 1, 1], [1, 0, 1, 0, 0, 1]],
+        # Two 5-bit blocks with different primitive polynomials, a 3-bit block between.
+        [[1, 0, 1, 0, 0, 1], [1, 1, 0, 1], [1, 0, 0, 1, 0, 1]],
+    ],
+    ids=["3,3,5", "5,3,5"],
+)
+def test_upper_bound_holds_when_two_blocks_share_a_size_but_not_a_multiplier(polys):
+    """Equal sizes with different multipliers: the bound holds for every bit of the last block.
+
+    Two blocks of size s with different primitive polynomials have own roots in
+    the same field F_{2^s} but in different Frobenius cosets, so their classes are
+    not measured against one primitive element and Proposition 2's weight rule
+    does not describe their products. The root expression still files both
+    under one field, and this checks that the upper value stays an upper bound
+    on the measured linear complexity there.
+    """
+    random.seed(0)
+    np.random.seed(0)
+    fn = CMPR([MPR(len(p) - 1, p) for p in polys])
+    fn.generate_chaining(arman_template(max_and=2))
+    fn.compile()
+    # CMPR lays its components out in reverse, so the last block holds register
+    # bits 0 .. last-1. The all-ones seed starts every block nonzero; a block
+    # seeded at zero stays at zero and contributes no roots at all.
+    last = len(polys[-1]) - 1
+    measured = []
+    for bit in range(last):
+        _, upper = fn.estimate_LC(bit)
+        reg = FeedbackRegister([1] * len(fn), fn)
+        seq = [int(state[bit]) for state in reg.run(limit=4 * upper + 64)]
+        complexity, _ = berlekamp_massey(seq)
+        assert complexity <= upper, (
+            f"bit {bit}: measured LC {complexity} exceeds the upper bound {upper}"
+        )
+        measured.append(complexity)
+    # The last block's own roots alone give at most `last`; anything above that
+    # comes through the chaining, so the check above saw the earlier blocks.
+    assert max(measured) > last
 
 
 @pytest.mark.parametrize("sizes", [[3, 4], [3, 5], [4, 5]], ids=str)
@@ -515,4 +560,34 @@ def test_chaining_nonlinear_in_own_bits_is_rejected():
         fn.monomial_profiles()
     with pytest.raises(ValueError, match="multiplies its own bits"):
         fn.estimate_LC(0)
+
+
+def test_chaining_into_an_earlier_block_is_rejected():
+    """A block whose update reads a block after it is outside the model, so the estimators refuse it.
+
+    Blocks are composed in the order 0, 1, ...; when the 5-bit block (block 0)
+    is composed, the 3-bit block's entry is still empty, so before this check
+    the product below was dropped: for bit 3, in block 0, estimate_LC(3) gave
+    (5, 5) where Berlekamp-Massey measures 11. The same register chained
+    forward is accepted.
+    """
+    def chained(chaining):
+        fn = CMPR([MPR(5, [1, 0, 0, 1, 0, 1]), MPR(3, [1, 1, 0, 1])])
+        fn.generate_chaining(lambda cmpr: chaining)
+        return fn
+
+    # bit 3 is in block 0 (bits 3..7); bits 0 and 1 are in block 1 (bits 0..2)
+    backward = chained({3: AND(VAR(0), VAR(1))})
+    with pytest.raises(ValueError, match="reads block 1, which comes after it"):
+        backward.root_expressions()
+    with pytest.raises(ValueError, match="reads block 1, which comes after it"):
+        backward.monomial_profiles()
+    with pytest.raises(ValueError, match="reads block 1, which comes after it"):
+        backward.estimate_LC(0)
+    # a linear term reading a later block is dropped the same way
+    with pytest.raises(ValueError, match="reads block 1, which comes after it"):
+        chained({3: VAR(0)}).root_expressions()
+
+    forward = chained({0: AND(VAR(3), VAR(4))})
+    assert forward.estimate_LC(0)[1] == 18
 

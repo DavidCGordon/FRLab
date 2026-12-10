@@ -34,8 +34,9 @@ pytest                      # run the test suite
 
 ## Documentation
 
-- [Getting Started](https://github.com/DavidCGordon/FRLab/blob/main/docs/Getting%20Started.md): worked examples.
-- [`docs/`](https://github.com/DavidCGordon/FRLab/tree/main/docs): the theory, architecture and conventions behind the code, indexed by [`docs/Theory_Map.md`](https://github.com/DavidCGordon/FRLab/blob/main/docs/Theory_Map.md).
+- [Getting Started](https://github.com/DavidCGordon/FRLab/blob/main/docs/getting-started/index.md): a tutorial series that builds each part of the library by hand and then with FRLab.
+- [`docs/`](https://github.com/DavidCGordon/FRLab/tree/main/docs): the theory, architecture and conventions behind the code, indexed by [`docs/contributing/Theory_Map.md`](https://github.com/DavidCGordon/FRLab/blob/main/docs/contributing/Theory_Map.md).
+- [Contributing](https://github.com/DavidCGordon/FRLab/blob/main/docs/contributing/index.md): the branch and release policy.
 - [Changelog](https://github.com/DavidCGordon/FRLab/releases): the release notes of every version.
 - [`CLAUDE.md`](https://github.com/DavidCGordon/FRLab/blob/main/CLAUDE.md): contributor conventions.
 

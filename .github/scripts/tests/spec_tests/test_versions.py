@@ -1,7 +1,7 @@
 """Versions, and the branch and tag names that carry them.
 
 No file holds the version: it is a tag's (see "Versions" in
-docs/Branch and Release Policy.md), so these names are the only places a
+docs/contributing/Releasing.md), so these names are the only places a
 version is written.
 """
 import pytest

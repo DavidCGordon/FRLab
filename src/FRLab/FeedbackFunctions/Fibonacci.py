@@ -27,7 +27,7 @@ class Fibonacci(FeedbackFunction):
     convention returned by Berlekamp-Massey), and the output sequence at any
     single bit satisfies its reverse. This is the disambiguation case where
     primal/dual terminology pays off: see
-    `docs/conventions/Polynomial Conventions.md` for the full primal/dual framework
+    `docs/theory/conventions/Polynomial Conventions.md` for the full primal/dual framework
     and worked-out matrix examples. As a practical consequence,
     `Fibonacci(*Fibonacci.from_seq(seq))` reproduces `seq` with no manual
     reversal at the user boundary.
@@ -105,9 +105,17 @@ class Fibonacci(FeedbackFunction):
         :type size: int
         :param primitive_polynomial: The primitive polynomial of degree n.
             May be given either as a coefficient list of length n+1 (with
-            index i holding the coefficient of x^i) or as a Koopman hex
-            string. The Koopman format encodes the polynomial's lower n
-            coefficients in hex; the leading 1 at degree n is implicit.
+            index i holding the coefficient of x^i) or as a hex
+            string from Koopman's tables of maximal-length LFSRs. Its binary
+            digits, most significant first and padded to n, are taken as the
+            coefficients of x^0 to x^(n-1), and the coefficient of x^n is 1.
+            Koopman reads the same digits as the coefficients of x^n down to
+            x^1 with the constant 1 left out, so the polynomial built here is
+            the reciprocal x^n K(1/x) of his polynomial K: "12" gives
+            1 + x^3 + x^5 here and is x^5 + x^2 + 1 in his notation. The
+            reciprocal of a primitive polynomial is primitive (its roots are the
+            inverses of K's, which have the same multiplicative order), so every
+            entry of his tables gives a primitive polynomial here.
         :type primitive_polynomial: str | list[int]
         """
         #convert koopman strings
@@ -213,7 +221,7 @@ class Fibonacci(FeedbackFunction):
            Reversal acts on both sides of that relationship at once -- P is
            dual with S exactly when the reciprocal P-tilde is dual with the
            reversed sequence S-tilde (the four-way equivalence in
-           `docs/conventions/Polynomial Conventions.md`, which follows from
+           `docs/theory/conventions/Polynomial Conventions.md`, which follows from
            reversal inverting roots on either side). So `_from_poly` applied to
            the reciprocal builds the register generating the time-reversed
            sequence.
@@ -300,7 +308,7 @@ class Fibonacci(FeedbackFunction):
             no bijective register to find, and the search degenerates silently:
             the returned length grows with the amount of data supplied rather
             than converging. Hence the default is False -- the assertion has to
-            be earned. See `docs/architecture/Bijective Register Synthesis.md`.
+            be earned. See `docs/architecture/registers/Bijective Register Synthesis.md`.
         :type bijective: bool
         :return: The initial state and the recovered Fibonacci register.
         :rtype: tuple[list[int], Fibonacci]
@@ -376,7 +384,7 @@ class Fibonacci(FeedbackFunction):
         sequence to zero), whereas the characteristic polynomial of a
         transition map is the primal, whose roots are the roots of the state
         sequence; primal and dual are reverses of each other. See
-        `docs/conventions/Polynomial Conventions.md`. Fibonacci and Galois
+        `docs/theory/conventions/Polynomial Conventions.md`. Fibonacci and Galois
         built from the same polynomial realize the same recurrence through
         similar matrices, so they share this characteristic polynomial even
         though the matrices themselves differ.

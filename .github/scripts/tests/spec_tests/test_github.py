@@ -8,7 +8,7 @@ from release_tools.github import Hub
 
 
 def _pull_data(**changes):
-    data = {"number": 7, "node_id": "PR_node7", "title": "Sync: Release 0.4.0 -> dev", "body": None,
+    data = {"number": 7, "node_id": "PR_node7", "title": "Sync release 0.4.0 -> dev", "body": None,
             "state": "open", "merged_at": None, "merge_commit_sha": None, "auto_merge": None, "labels": [],
             "head": {"ref": "sync/main-to-dev", "sha": "a" * 40, "repo": {"full_name": "o/r"}},
             "base": {"ref": "dev", "repo": {"full_name": "o/r"}}}
@@ -44,7 +44,7 @@ def test_a_pull_request_reads_its_state_merge_commit_and_auto_merge():
 def test_auto_merge_is_turned_on_with_a_merge_commit_and_off_by_the_pr_s_node():
     hub, calls = _hub([_pull_data(), None, _pull_data(), None])
 
-    hub.enable_auto_merge(7)
+    hub.enable_auto_merge(7, "Sync release 0.4.0 -> dev (#7)")
     hub.disable_auto_merge(7)
 
     (enable, _), (disable, _) = calls[1], calls[3]
@@ -52,6 +52,9 @@ def test_auto_merge_is_turned_on_with_a_merge_commit_and_off_by_the_pr_s_node():
     assert "enablePullRequestAutoMerge" in " ".join(enable)
     assert "mergeMethod: MERGE" in " ".join(enable)
     assert "id=PR_node7" in enable
+    # The merge commit is the headline alone, as every commit on a mainline is.
+    assert "headline=Sync release 0.4.0 -> dev (#7)" in enable
+    assert 'commitBody: ""' in " ".join(enable)
     assert "disablePullRequestAutoMerge" in " ".join(disable)
     assert "id=PR_node7" in disable
 

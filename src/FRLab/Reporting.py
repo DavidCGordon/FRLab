@@ -14,7 +14,9 @@ Library code reports what it is doing through a `Reporter`, obtained with
 
 Everything else is ordinary logging (`log.info(...)`, `log.debug(...)`), and
 every line is indented by how many stages and steps enclose it, so the output
-reads as a tree of the computation::
+reads as a tree of the computation:
+
+.. code-block:: text
 
     Offline phase (Reduced Algebraic Attack)
     |   Monomial profile

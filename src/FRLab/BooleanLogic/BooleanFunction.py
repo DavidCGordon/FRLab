@@ -2,8 +2,8 @@
 
 Every whole-function method is a loop over `BooleanFunction.postorder` that
 calls one hook per node; code generation shares one driver,
-`_generate_assignments`. See docs/architecture/BooleanFunction Traversal and
-Code Generation.md for the walk's contract, the hooks a node class provides,
+`_generate_assignments`. See
+docs/architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md for the walk's contract, the hooks a node class provides,
 and how subfunctions and overrides become separate assignments.
 """
 from collections.abc import Callable, Collection, Iterator, Mapping

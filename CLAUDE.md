@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Much of this code is highly theoretical and implements non-trivial mathematics from academic papers — algebraic attacks, finite field arithmetic, annihilator theory, resolvent polynomials, root counting via Jordan partitions, etc. The correctness of many algorithms depends on subtle invariants that are not obvious from reading the code alone.
 
-**Before editing a file, consult `docs/Theory_Map.md` for required reading.** Load and read those theory docs before making changes. Use the `/theory-context` skill to automate this lookup.
+**Before editing a file, consult `docs/contributing/Theory_Map.md` for required reading.** Load and read those theory docs before making changes. Use the `/theory-context` skill to automate this lookup.
 
 ### Safe Edits (no domain expertise required)
 
@@ -28,7 +28,7 @@ These changes require understanding the underlying mathematics. If uncertain, sp
 - Polynomial arithmetic (GF(2) operations, coefficient ordering, primal/dual conventions)
 - Annihilator computation or low-degree pair selection
 - Period calculation or root-counting logic
-- Store/solver compatibility wiring (see `docs/architecture/Components_Architecture.md`)
+- Store/solver compatibility wiring (see `docs/architecture/cryptanalysis/Components_Architecture.md`)
 - Any change that alters what a function computes, not just how it's structured
 
 The user is the domain expert — lean on them for mathematical questions.
@@ -47,11 +47,11 @@ Requires Python 3.12+. Key dependencies: `numba` (JIT), `numpy`, `galois` (finit
 
 ## Branches and Releases
 
-(Not yet rehearsed on GitHub.) The mainlines are `dev`, the staged release `test/M.m.0`, and `main`. **Squash into a mainline; merge commit between mainlines.** Side branches start from the mainline they merge into and are squashed back: `feature/`, `bugfix/`, `chore/` into `dev`; `testfix/`, `chore/` into the staged test branch; `hotfix/M.m.p` into `main`. A PR from one mainline into another (`dev` into a test branch, a test branch into `main`, `main` back into `dev` or a test branch), and every `sync/` and `repair/` branch, takes a merge commit; the `merge-policy` check names the button. Never commit to a mainline directly. A conflict between mainlines is resolved on `sync/<source>-to-<destination>` (such as `sync/main-to-dev` or `sync/dev-to-0.4.0`), made from the destination with the source merged in. The only workflows are CI (`branch-policy` judges every PR), CD (reacts to pushes to the mainlines, never hotfix branches or deleted branches, and skips every job on the push that creates a test branch; otherwise a `prepare` job works out which of its jobs the push needs and the rest show as skipped; it repairs a mistaken squash, tags test-branch candidates and releases, opens the PR from `main` after a release or hotfix, deletes merged side branches) and Publish (`publish.yml`, on a release tag only: builds it, publishes the GitHub Release and uploads to PyPI; candidates are never published). CD never pushes to, creates or deletes a mainline, and test branches are created and deleted by people; abandoning a release is only deleting its test branch. **The version comes from the git tags** (setuptools-scm): no file holds it, the branch name (`test/M.m.0`, `hotfix/M.m.p`) chooses it, and only CD makes `v*` tags. Release notes live in `docs/changelog/M.m.p.md`, one file per version, written on the test or hotfix branch, never on `dev`. **Before committing on a side branch or opening a PR, run the `change-notes` skill**: it writes the change's notes where the policy puts them (notes are batched: they are written only on a test or hotfix branch, and work bound for `dev` gets none, only a PR title, label and `Fixes #N` for the notes to be written from later) and ends your message with a **Change notes** line telling the user what was written. Full rules, rationale, and edge cases: `docs/Branch and Release Policy.md`.
+The mainlines are `dev`, the staged release `test/M.m.0`, and `main`. **Squash into a mainline; merge commit between mainlines.** Either way the commit is only the PR's title and number, `Title (#N)`: PR titles are imperative, say what changes for a user (`feature/`, `bugfix/`, `testfix/`) or a contributor (`chore/`), and become the history; descriptions start from the templates in `.github/` and never reach git. A test branch is created at `dev`'s tip; later `dev` work joins it by a `Bring <what> into M.m.0` PR. Side branches start from the mainline they merge into and are squashed back: `feature/`, `bugfix/`, `chore/` into `dev`; `testfix/`, `chore/` into the staged test branch; `hotfix/M.m.p` into `main`. A PR from one mainline into another (`dev` into a test branch, a test branch into `main`, `main` back into `dev` or a test branch), and every `sync/` and `repair/` branch, takes a merge commit; the `merge-policy` check names the button. Never commit to a mainline directly. A conflict between mainlines is resolved on `sync/<source>-to-<destination>` (such as `sync/main-to-dev` or `sync/dev-to-0.4.0`), made from the destination with the source merged in. The only workflows are CI (`branch-policy` judges every PR), CD (reacts to pushes to the mainlines, never hotfix branches or deleted branches; on the push that creates a test branch it only brings in, by a PR from `main`, a release `dev` lacked; otherwise a `prepare` job works out which of its jobs the push needs and the rest show as skipped; it repairs a mistaken squash, tags test-branch candidates and releases, opens the PR from `main` (`Sync release M.m.p -> <branch>`) after a release or hotfix, deletes merged side branches) and Publish (`publish.yml`, on a release tag only: builds it, publishes the GitHub Release and uploads to PyPI; candidates are never published). CD never pushes to, creates or deletes a mainline, and test branches are created and deleted by people; abandoning a release is only deleting its test branch. **The version comes from the git tags** (setuptools-scm): no file holds it, the branch name (`test/M.m.0`, `hotfix/M.m.p`) chooses it, and only CD makes `v*` tags. Release notes live in `docs/changelog/M.m.p.md`, one file per version, written on the test or hotfix branch, never on `dev`. **Before committing on a side branch or opening a PR, run the `change-notes` skill**: it writes the change's notes where the policy puts them (notes are batched: they are written only on a test or hotfix branch, and work bound for `dev` gets none, only a PR title, label and `Fixes #N` for the notes to be written from later) and ends your message with a **Change notes** line telling the user what was written. Full rules, rationale, and edge cases: `docs/contributing/`, one page per task, starting from `index.md`.
 
 ## Running Tests
 
-The suite is **pytest**-based — about 1,500 tests in `test/`, plus the release tooling's tests in `.github/scripts/tests/` (they build throwaway git repositories, and play the policy end to end against a mock of GitHub, `github_mock.py`; see `docs/Branch and Release Policy.md`). Each tree is split into `spec_tests/` and `delta_tests/` (see below); `test/spec_tests/` mirrors the `src/` structure. Plain `pytest` runs everything.
+The suite is **pytest**-based — about 1,500 tests in `test/`, plus the release tooling's tests in `.github/scripts/tests/` (they build throwaway git repositories, and play the policy end to end against a mock of GitHub, `github_mock.py`; see `docs/contributing/`). Each tree is split into `spec_tests/` and `delta_tests/` (see below); `test/spec_tests/` mirrors the `src/` structure. Plain `pytest` runs everything.
 
 ```bash
 pip install -e ".[dev]"                   # installs pytest
@@ -185,18 +185,23 @@ src/FRLab/
 └── JSON_Serialization.py        # custom serialization framework
 ```
 
-Documentation lives in `docs/` at the project root, organized into three categories:
-- **`docs/theory/`** — mathematical foundations (polynomial duality, root expressions, monomial profiles, algebraic attacks, etc.)
-- **`docs/architecture/`** — implementation details and component interactions (Components Architecture, Attack Compatibilities)
-- **`docs/conventions/`** — style, terminology, patterns (Notation and Terminology)
+Documentation lives in `docs/` at the project root:
+- **`docs/theory/`** — mathematical foundations (polynomial duality, root expressions, monomial profiles, algebraic attacks, etc.), grouped by topic into `boolean-functions/`, `foundations/`, `sequence-operations/`, `linear-complexity/`, `2-adic-sequences/` and `attacks/`, in reading order, followed by `conventions/` (notation, polynomial and matrix conventions; an appendix the other pages link into) and `Bibliography.md`, which `make_bibliography.py` writes from `bibliography.bib`. Cite a paper by linking its heading there.
+- **`docs/architecture/`** — implementation details and component interactions, grouped into `registers/`, `root-counting/`, `boolean-logic/` and `cryptanalysis/`
+- **`docs/getting-started/`** — the tutorial series (`basics/`, then `cryptanalysis/`). Each page builds a piece by hand, then shows FRLab's version, and reuses what earlier pages built: a "by hand" version is written with the library pieces the earlier pages introduced, so it is a simplified implementation of the next one. `test/spec_tests/test_getting_started.py` runs every block in order and compares what it prints with the `#` lines under it, so a page that falls behind the API fails the suite.
+- **`docs/contributing/`** — the branch and release policy, one page per task, the writing standards, and the Theory Map
 
-See `docs/Theory_Map.md` for the full index mapping source modules to required reading.
+See `docs/contributing/Theory_Map.md` for the full index mapping source modules to required reading.
 
-`docs/` is also a Sphinx site (`docs/conf.py`, `docs/index.md`): `pip install -e ".[docs]"`, then `sphinx-build -b html docs docs/_build/html`. The Markdown is read as it stands through MyST, and the API reference under `docs/api/` is generated from the docstrings on each build and is not checked in. Keep doc links working on GitHub and in the site: relative paths, and no spaces in image folder names (the site cannot resolve `%20` in an image path).
+A group folder has an `index.md` that lists its pages. A document too long for one page is an overview followed by a list of its parts, which live in a folder beside it named after it in kebab case (`Mesh Optimization.md` and `mesh-optimization/`); reading such a doc means reading every part. A list that should become the site's navigation follows a line `<!-- toctree -->`, and `conf.py` turns it into a hidden toctree.
+
+`docs/` is also a Sphinx site (`docs/conf.py`, `docs/index.md`): `pip install -e ".[docs]"`, then `sphinx-build -b html docs docs/_build/html`. The Markdown is read as it stands through MyST, and the API reference under `docs/api/` is generated from the docstrings on each build and is not checked in. Keep doc links working on GitHub and in the site: relative paths, and no spaces in image folder names (the site cannot resolve `%20` in an image path). Link to the API from a doc by linking the source file (`../../src/FRLab/FeedbackRegister.py`): on GitHub that opens the source, and the site rewrites it to the module's API page.
+
+Write math so GitHub renders it too: inline math as $`...`$, display math as a fenced block with the language `math`, never `$...$` or `$$...$$`. GitHub applies Markdown inside `$...$` before rendering the math, so a `_` in one formula and a `_` in the next become italics and `\,` or `\{` lose their backslash; `conf.py` converts both forms for the site. Give every fenced code block a language (`python`, `bash`, `text`, `math`, ...): the site highlights an unlabelled block as Python.
 
 ### Performance Pattern
 
-Critical paths use numba `@njit`. All feedback functions and register clocking have both compiled and uncompiled modes. Call `.compile()` on a `FeedbackFunction` before creating a `FeedbackRegister` to enable the compiled path. `compile()` compiles `generate_python(optimize=True)`: the update's logic is optimized first where that saves operations (`docs/architecture/Logic Optimization.md`). The `optimize` flag lives on `generate_python` and is off by default there; it changes generated code only, never `fn_list`. Pointer swapping via XOR avoids array copies in the hot loop. The compiled loops in `FeedbackRegister.py` keep their declared numba signatures on purpose: inlining the update by dropping them was measured and rejected (`docs/architecture/Compiled Evaluation.md` §3).
+Critical paths use numba `@njit`. All feedback functions and register clocking have both compiled and uncompiled modes. Call `.compile()` on a `FeedbackFunction` before creating a `FeedbackRegister` to enable the compiled path. `compile()` compiles `generate_python(optimize=True)`: the update's logic is optimized first where that saves operations (`docs/architecture/boolean-logic/Logic Optimization.md`). The `optimize` flag lives on `generate_python` and is off by default there; it changes generated code only, never `fn_list`. Pointer swapping via XOR avoids array copies in the hot loop. The compiled loops in `FeedbackRegister.py` keep their declared numba signatures on purpose: inlining the update by dropping them was measured and rejected (`docs/architecture/registers/Compiled Evaluation.md` §3).
 
 ### Serialization Pattern
 
@@ -208,15 +213,15 @@ Solvers in `Cryptanalysis/Components/EquationSolving/` follow a function + thin-
 
 ### Components Architecture (Stores / Adapters / Annihilators / Generators / Solvers)
 
-`Cryptanalysis/Components/` has five subdirectories that interoperate in specific, non-obvious ways — which store types each solver natively accepts vs. only reaches via conversion, what an annihilator is and how it's (manually) wired into RAA/FAA, and the one hard incompatibility (NAA rejects `GrobnerSolver`). See `docs/architecture/Components_Architecture.md` before making changes that cross these subdirectories, and `docs/architecture/Attack_Compatibilities.md` for the attack-by-attack (NAA/RAA/FAA) store+solver compatibility reference.
+`Cryptanalysis/Components/` has five subdirectories that interoperate in specific, non-obvious ways — which store types each solver natively accepts vs. only reaches via conversion, what an annihilator is and how it's (manually) wired into RAA/FAA, and the one hard incompatibility (NAA rejects `GrobnerSolver`). See `docs/architecture/cryptanalysis/Components_Architecture.md` before making changes that cross these subdirectories, and `docs/architecture/cryptanalysis/Attack_Compatibilities.md` for the attack-by-attack (NAA/RAA/FAA) store+solver compatibility reference.
 
 ### Writing Style for Mathematical Prose
 
-`docs/conventions/Writing Standards.md` is the specification for theory docs, architecture docs, and the theory paragraphs of docstrings. The governing rule: **every sentence asserting a mathematical relationship incurs a debt**, discharged by stating the relationship precisely enough that the reader could verify or reconstruct it without an outside source.
+`docs/contributing/Writing Standards.md` and its three parts in `docs/contributing/writing-standards/` are the specification for theory docs, architecture docs, and the theory paragraphs of docstrings. The governing rule: **every sentence asserting a mathematical relationship incurs a debt**, discharged by stating the relationship precisely enough that the reader could verify or reconstruct it without an outside source.
 
 The test to apply to any framing sentence: *if I deleted this, would the reader lose information, or only lose the impression that something was explained?*
 
-This is not a vocabulary restriction. Words like *natural*, *canonical*, and *analogous* are correct in many places — the requirement is that the construction, correspondence, or map they refer to is written down nearby. Read the standards doc before writing theory content; the `docs-theory-guard` agent enforces it, and `technical-writer` writes to it.
+This is not a vocabulary restriction. Words like *natural*, *canonical*, and *analogous* are correct in many places — the requirement is that the construction, correspondence, or map they refer to is written down nearby. Read the standards, all three parts, before writing theory content; the `docs-theory-guard` agent enforces it, and `technical-writer` writes to it.
 
 ### Code Style
 
@@ -261,9 +266,9 @@ No single-use helpers. Inline helper functions rather than extracting them unles
 Two **guards** review and never write. One **writer** writes and never signs off on itself. Two support agents handle structure and experiments.
 
 - **`code-theory-guard`** — Read-only. Validates that a change to mathematical code preserves correctness and stays aligned with the theory docs. Reports SAFE / CONCERN / INCORRECT with the invariant named and the failure case described. Reports code/doc divergence but does not adjudicate it — that goes to `docs-steward`.
-- **`docs-theory-guard`** — Read-only. Validates mathematical prose. Flags passages that assert a relationship without establishing it, **adjudicates whether the claim is actually true**, searches for where the missing content already exists, and prescribes the fix. Every flag carries a failure mode, a verdict (TRUE / FALSE / OVERSTATED / UNDETERMINED), a sourcing label (SOURCED / DERIVED / STANDARD / UNSOURCED), and a prescription (EXPAND / WEAKEN / CUT / CORRECT / ASK AUTHOR). Enforces `docs/conventions/Writing Standards.md`. Never rewrites.
+- **`docs-theory-guard`** — Read-only. Validates mathematical prose. Flags passages that assert a relationship without establishing it, **adjudicates whether the claim is actually true**, searches for where the missing content already exists, and prescribes the fix. Every flag carries a failure mode, a verdict (TRUE / FALSE / OVERSTATED / UNDETERMINED), a sourcing label (SOURCED / DERIVED / STANDARD / UNSOURCED), and a prescription (EXPAND / WEAKEN / CUT / CORRECT / ASK AUTHOR). Enforces `docs/contributing/Writing Standards.md`. Never rewrites.
 - **`technical-writer`** — The only generative agent. Authors theory docs, architecture docs, and docstring theory paragraphs; applies guard reports; and self-reviews its own drafts against the standards before handing them back. Never signs off on its own work — always returns to `docs-theory-guard`.
-- **`docs-steward`** — Documentation structure **and drift arbiter**. Links resolve, documented signatures match the code, `Theory_Map.md` is current, cross-references hold. Tracks coverage and liveness: orphaned docs, uncovered modules, dangling references. When code and docs contradict each other, it detects the contradiction, gathers historical evidence (`git log`/`blame`, tests, commit intent), and dispatches **both guards independently on a neutrally framed question** to determine which side is wrong. Fixes mechanical drift directly. Does **not** judge writing quality or mathematics — including never breaking a tie between the guards.
+- **`docs-steward`** — Documentation structure **and drift arbiter**. Links resolve, documented signatures match the code, `contributing/Theory_Map.md` is current, cross-references hold. Tracks coverage and liveness: orphaned docs, uncovered modules, dangling references. When code and docs contradict each other, it detects the contradiction, gathers historical evidence (`git log`/`blame`, tests, commit intent), and dispatches **both guards independently on a neutrally framed question** to determine which side is wrong. Fixes mechanical drift directly. Does **not** judge writing quality or mathematics — including never breaking a tie between the guards.
 - **`experimenter`** — Designs and runs probe scripts when a claim needs empirical verification. The guards do not run code; they name this agent instead.
 
 ### Recommended Workflow for Domain-Sensitive Changes
@@ -282,12 +287,12 @@ The distinction that matters: a sweep turns up three kinds of mismatch, and they
 
 ### Recommended Workflow for Writing Documentation
 
-1. Read `docs/conventions/Writing Standards.md`.
+1. Read `docs/contributing/Writing Standards.md` and its three parts in `docs/contributing/writing-standards/`.
 2. Spawn `technical-writer` to author or revise the document. It self-reviews before returning.
 3. Spawn `docs-theory-guard` to review the result.
 4. Loop 2–3 until no HIGH flags remain. The writer applies EXPAND / WEAKEN / CUT / CORRECT itself; only `ASK AUTHOR` flags need you.
-5. Answer the open questions. They are marked `**OPEN:**` in the text where they occur.
-6. Spawn `docs-steward` to wire the doc into `Theory_Map.md` and verify links resolve.
+5. Answer the open questions. They are marked `**OPEN:**` in the text where they occur, and every one is answered, or its claim cut, before the doc is merged: the published pages carry no open questions, and `test/spec_tests/test_docs.py` checks it.
+6. Spawn `docs-steward` to wire the doc into `contributing/Theory_Map.md` and verify links resolve.
 
 ### Why the Roles Are Split This Way
 
@@ -321,9 +326,9 @@ Each agent answers exactly one question:
 
 Project knowledge lives in `docs/` — not in memory files. When you discover a convention gotcha, a non-obvious invariant, or a mathematical subtlety while working on this codebase:
 
-1. **Add it to the appropriate doc** in `docs/theory/`, `docs/architecture/`, or `docs/conventions/`.
+1. **Add it to the appropriate doc** in `docs/theory/`, `docs/architecture/`, or `docs/theory/conventions/`.
 2. **Add inline cross-links** (wiki-style) to related docs where the new content is referenced.
-3. **Update `docs/Theory_Map.md`** if the new content adds a required-reading entry for a source module.
+3. **Update `docs/contributing/Theory_Map.md`** if the new content adds a required-reading entry for a source module.
 
 Do not create memory files. All persistent project knowledge belongs in the versioned docs.
 
@@ -332,6 +337,6 @@ Do not create memory files. All persistent project knowledge belongs in the vers
 - Update the appropriate versioned documentation in the same change whenever an experiment, code inspection, test, or review reveals new information. This is especially important for corrections to mathematical assumptions, polynomial conventions, coefficient ordering, shift direction, field representations, recurrence identities, or algorithmic invariants.
 - Keep implementation, docstrings, theory docs, architecture docs, examples, and tests in parity. When a public signature, behavior, convention, or invariant changes, inspect and update every affected surface.
 - Do not preserve a documented claim after evidence shows it is false or incomplete. Replace it with the verified relationship and record important limitations or counterexamples.
-- Keep mathematical foundations in `docs/theory/`, implementation and component relationships in `docs/architecture/`, and terminology or representation conventions in `docs/conventions/`. Split documents when they become catch-alls or mix independent topics; avoid oversized files.
-- Keep `docs/Theory_Map.md` current when source modules gain prerequisites, topics move, or new required-reading documents are added. Add pointers from relevant module and class docstrings to the documents they require.
+- Keep mathematical foundations in `docs/theory/`, implementation and component relationships in `docs/architecture/`, and terminology or representation conventions in `docs/theory/conventions/`. Split documents when they become catch-alls or mix independent topics; avoid oversized files.
+- Keep `docs/contributing/Theory_Map.md` current when source modules gain prerequisites, topics move, or new required-reading documents are added. Add pointers from relevant module and class docstrings to the documents they require.
 - Use focused probes or tests to establish mathematical claims, and distinguish verified behavior from intended behavior or untested conjecture.

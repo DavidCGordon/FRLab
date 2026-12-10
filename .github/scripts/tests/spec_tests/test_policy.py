@@ -1,7 +1,9 @@
 """The rules of branch-policy that read names, versions and files.
 
-Each test is a row, or a group of rows, of "The branches", "Which merge button
-to use" and "What branch-policy checks" in docs/Branch and Release Policy.md.
+Each test is a row, or a group of rows, of "The branches"
+(docs/contributing/index.md), "Which merge button to use" (docs/contributing/
+Syncing and Conflicts.md) and "What branch-policy checks" (docs/contributing/
+CI Checks.md).
 The checks that need the repository as a whole (where a branch's commits come
 from, what a sync/ or repair/ branch brings) are played end to end in
 test_flows.py.
@@ -238,6 +240,18 @@ def test_a_release_pr_names_each_problem(args, expected):
     problems = _release(*args)
     assert len(problems) == 1, problems
     assert expected in problems[0]
+
+
+def test_a_release_pr_is_rejected_while_its_notes_still_have_the_template_s_placeholder():
+    # Row "into main: the notes' Highlights are written". Released notes are
+    # published as they stand, so a draft cannot ship.
+    notes = [changelog.path("1.5.0")]
+    draft = release_problems("test/1.5.0", "Release 1.5.0", Version.parse("1.4.0"), ["v1.4.0"], notes,
+                             changelog.template("1.5.0"))
+    assert len(draft) == 1
+    assert "write the Highlights in docs/changelog/1.5.0.md" in draft[0]
+    written = changelog.template("1.5.0").replace(changelog.PLACEHOLDER, "Faster solvers.")
+    assert release_problems("test/1.5.0", "Release 1.5.0", Version.parse("1.4.0"), ["v1.4.0"], notes, written) == []
 
 
 def test_a_release_pr_for_a_tagged_version_or_a_hotfix_before_any_release_is_rejected():

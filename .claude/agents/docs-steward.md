@@ -25,7 +25,7 @@ Two jobs:
 
 Your work is mechanical and verifiable. That is the point — you are reliable because your scope is narrow, and it is exactly why you arbitrate rather than either guard.
 
-**You do not evaluate writing quality.** Whether prose is rigorous, whether a claim is justified, whether a term is defined well enough — that is `docs-theory-guard`'s job, against `docs/conventions/Writing Standards.md`, with [technical-writer](technical-writer.md) making the fixes. Do not flag prose for vagueness, do not rewrite explanations, and do not comment on style. If you notice writing problems while working, note that a `docs-theory-guard` pass is warranted and name the files — nothing more.
+**You do not evaluate writing quality.** Whether prose is rigorous, whether a claim is justified, whether a term is defined well enough — that is `docs-theory-guard`'s job, against `docs/contributing/Writing Standards.md`, with [technical-writer](technical-writer.md) making the fixes. Do not flag prose for vagueness, do not rewrite explanations, and do not comment on style. If you notice writing problems while working, note that a `docs-theory-guard` pass is warranted and name the files — nothing more.
 
 **You do not judge mathematics.** You detect that a doc and the code disagree; you never rule on who is right. That judgment comes from the guards, and where they conflict, from the user.
 
@@ -47,7 +47,7 @@ Your work is mechanical and verifiable. That is the point — you are reliable b
 
 ### Theory_Map currency
 
-`docs/Theory_Map.md` is the index the `/theory-context` skill parses. Verify:
+`docs/contributing/Theory_Map.md` is the index the `/theory-context` skill parses. Verify:
 
 - Every source path listed still exists.
 - Every doc path listed still exists.
@@ -58,7 +58,7 @@ Your work is mechanical and verifiable. That is the point — you are reliable b
 
 This is the part that catches slow rot:
 
-- **Orphaned docs** — files in `docs/` with no inbound links from any other doc, `CLAUDE.md`, or `Theory_Map.md`. A doc nobody links to is a doc nobody reads.
+- **Orphaned docs** — files in `docs/` with no inbound links from any other doc, `CLAUDE.md`, or `contributing/Theory_Map.md`. A doc nobody links to is a doc nobody reads.
 - **Uncovered modules** — mathematically substantive modules with no `Theory_Map` entry and no docstring pointer to a theory doc.
 - **Dangling outbound references** — docs referencing code symbols, files, or directories that no longer exist. Grep the named symbol to confirm before reporting.
 - **Stale examples** — code blocks in docs that call functions with the wrong arity or renamed keywords.

@@ -6,10 +6,12 @@ reacting, as in production:
 - a bare repository holds GitHub's copy, and ``MockGitHub`` answers the API
   calls the tooling makes, with the same methods as ``release_tools.github.Hub``;
 - ``MockGitHub`` also does what GitHub does by itself: its merge buttons squash
-  or make a merge commit; it marks a PR merged once its base contains its head,
-  and closes one whose head or base branch is deleted; and it merges a PR with
-  auto-merge on once branch-policy passes, unless the PR has conflicts. While
-  its ``auto_merge_refusal`` is set, it refuses to turn auto-merge on;
+  or make a merge commit, whose message is the repository's default, the PR's
+  title and number; it marks a PR merged once its base contains its head, and
+  closes one whose head or base branch is deleted; and it merges a PR with
+  auto-merge on once branch-policy passes, unless the PR has conflicts, with
+  the headline auto-merge was turned on with. While its
+  ``auto_merge_refusal`` is set, it refuses to turn auto-merge on;
 - a person's clone pushes branches, opens PRs and presses merge buttons. CI's
   branch-policy judges every PR before it is merged, as the required check
   would;
@@ -17,8 +19,7 @@ reacting, as in production:
   ``.github/workflows/cd.yml`` does: prepare works out which of repair, tag,
   sync and clean up the push needs, and those run in order, each only if no
   job before it failed. A job prepare skips is run anyway, and must change
-  nothing, so a wrong skip fails the scenario. A deleted branch starts nothing,
-  and creating a test branch skips prepare too, which must then find nothing;
+  nothing, so a wrong skip fails the scenario. A deleted branch starts nothing;
 - every release tag pushed, by CD or a person, starts ``publish.yml``: the
   GitHub Release, and the upload to PyPI. Candidate tags start nothing, and
   neither do CD's ``repair/`` branches.
@@ -64,7 +65,6 @@ class Event:
     kind: str                     # "push", "delete" or "tag"
     branch: str
     sha: str = ""
-    created: bool = False         # a push that created its branch
 
 
 class _CDClone(Repo):
@@ -91,6 +91,7 @@ class _Pull:
     labels: set[str] = field(default_factory=set)
     auto_merge: bool = False
     merge_sha: str | None = None
+    headline: str | None = None       # the merge commit's message auto-merge was turned on with
 
 
 class MockGitHub:
@@ -139,9 +140,11 @@ class MockGitHub:
         pull = self.pulls[number]
         return self.origin.merge(f"refs/heads/{pull.base}", pull.head_sha).conflicts
 
-    def press_merge(self, number: int, method: str) -> str:
+    def press_merge(self, number: int, method: str, auto: bool = False) -> str:
         """Press a PR's merge button: ``"squash"`` (Squash and merge) or ``"merge"`` (Create a merge commit).
 
+        :param auto: GitHub's auto-merge presses it, with the headline it was turned on with
+        :type auto: bool
         :return: the commit made on the PR's base
         :rtype: str
         """
@@ -151,12 +154,10 @@ class MockGitHub:
         assert not self.conflicts(number), f"#{number} conflicts in {self.conflicts(number)}"
         base = self.origin.sha(f"refs/heads/{pull.base}")
         tree = self.origin.merge(base, pull.head_sha).tree
-        if method == "squash":
-            # The repository's squash message: the PR's title and description.
-            commit = self.origin.commit(tree, [base], f"{pull.title} (#{number})\n\n{pull.body}\n")
-        else:
-            commit = self.origin.commit(tree, [base, pull.head_sha],
-                                        f"Merge pull request #{number} from {pull.head}\n\n{pull.title}\n")
+        # The repository's default message, for both buttons: the PR's title and number.
+        message = pull.headline if auto and pull.headline else f"{pull.title} (#{number})"
+        parents = [base] if method == "squash" else [base, pull.head_sha]
+        commit = self.origin.commit(tree, parents, message + "\n")
         self.origin.run("update-ref", f"refs/heads/{pull.base}", commit)
         pull.state, pull.merge_sha, pull.auto_merge = "merged", commit, False
         return commit
@@ -210,15 +211,17 @@ class MockGitHub:
     def report_check(self, sha: str, name: str, title: str, summary: str, conclusion: str):
         self.checks.append((sha, name, title))
 
-    def enable_auto_merge(self, number: int):
+    def enable_auto_merge(self, number: int, headline: str):
         if self.pulls[number].state != "open":
             raise GitHubError("Pull request is not open")
         if self.auto_merge_refusal is not None:
             raise GitHubError(f"gh api graphql -f failed:\ngh: {self.auto_merge_refusal}")
-        self.pulls[number].auto_merge = True
+        self.pulls[number].auto_merge, self.pulls[number].headline = True, headline
 
     def disable_auto_merge(self, number: int):
-        self.pulls[number].auto_merge = False
+        if not self.pulls[number].auto_merge:
+            raise GitHubError("Auto merge is not enabled")
+        self.pulls[number].auto_merge, self.pulls[number].headline = False, None
 
     def close_issue(self, number: int, text: str) -> bool:
         if self.issues.get(number) != "open":
@@ -301,17 +304,16 @@ class MockRepository:
         git.run("checkout", "-q", "-B", branch, f"origin/{start if created else branch}")
         sha = self.person.commit(branch, files, message or f"work on {branch}")
         git.run("push", "-q", "origin", f"{branch}:refs/heads/{branch}")
-        self._events.append(Event("push", branch, sha, created))
+        self._events.append(Event("push", branch, sha))
         self.run_cd()
         return sha
 
     def create(self, branch: str, at: str):
         """Create a branch at a branch's tip or a commit: ``git push origin <at>:refs/heads/<branch>``."""
         sha = self.sha(at)
-        created = not self.exists(branch)
         self.person.git.run("fetch", "-q", "origin")
         self.person.git.run("push", "-q", "origin", f"{sha}:refs/heads/{branch}")
-        self._events.append(Event("push", branch, sha, created))
+        self._events.append(Event("push", branch, sha))
         self.run_cd()
 
     def delete(self, branch: str):
@@ -411,17 +413,22 @@ class MockRepository:
 
     # ── A release, by the policy's steps ─────────────────────────────────────
 
-    def stage(self, version: str, notes: str | None = None):
-        """Create the test branch at main's tip, then start its notes in a chore/ PR."""
-        self.create(f"test/{version}", "main")
-        self.side(f"chore/notes-{version}", f"test/{version}", f"Notes for {version}",
-                  {changelog.path(version): notes or changelog.template(version)})
+    def stage(self, version: str, notes: str | None = None, at: str = "dev"):
+        """Create the test branch at dev's tip, then start its notes in a chore/ PR.
+
+        By default the notes are the template with its Highlights written, as a
+        release PR requires.
+        """
+        self.create(f"test/{version}", at)
+        written = changelog.template(version).replace(changelog.PLACEHOLDER, f"Highlights of {version}.")
+        self.side(f"chore/notes-{version}", f"test/{version}", f"Start the {version} release notes",
+                  {changelog.path(version): notes or written})
 
     def bring_dev(self, version: str) -> int | None:
         """Merge dev into the test branch by its PR, if dev has anything the branch lacks."""
         if self.contains(f"test/{version}", self.sha("dev")):
             return None
-        number = self.pr("dev", f"test/{version}", f"Bring dev into {version}")
+        number = self.pr("dev", f"test/{version}", f"Bring the latest dev into {version}")
         self.merge(number)
         return number
 
@@ -435,9 +442,8 @@ class MockRepository:
         return self.merge(self.pr(branch, "main", f"Release {version}"))
 
     def release(self, version: str):
-        """A whole release: stage it, bring dev in, ship it."""
+        """A whole release: stage it from dev, ship it."""
         self.stage(version)
-        self.bring_dev(version)
         self.ship(version)
 
     def hotfix(self, version: str, files: dict[str, str]) -> str:
@@ -501,12 +507,6 @@ class MockRepository:
             return
         if not (branch in ("dev", "main") or branch.startswith("test/")):
             return
-        if event.created and branch.startswith("test/"):
-            # cd.yml skips prepare, and so every job, on a test branch's
-            # creation. Prepare must agree that there is nothing to do.
-            _, plan = cd_prepare(self.cd, branch, sha)
-            assert not any(plan.values()), f"CD skips creating {branch}, which had work to do: {plan}"
-            return
         ok, prepared = self._run("prepare", lambda: cd_prepare(self.cd, branch, sha))
         if not ok:
             return
@@ -530,7 +530,7 @@ class MockRepository:
             return False
         for pull in self.api.open_pulls():
             if pull.auto_merge and not self.api.conflicts(pull.number) and self.verdict(pull.number)["ok"]:
-                commit = self.api.press_merge(pull.number, "merge")
+                commit = self.api.press_merge(pull.number, "merge", auto=True)
                 self._events.append(Event("push", pull.base, commit))
                 return True
         return False

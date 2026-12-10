@@ -1,6 +1,6 @@
 """Decimation and expansion of periodic binary sequences, measured by Berlekamp-Massey.
 
-Theory: docs/theory/Decimation Expansion and Linear Complexity.md
+Theory: docs/theory/sequence-operations/Decimation Expansion and Linear Complexity.md
 """
 import itertools
 from math import gcd

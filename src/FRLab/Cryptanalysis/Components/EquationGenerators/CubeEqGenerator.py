@@ -128,7 +128,7 @@ def CubeEqGenerator(
        numba compile it to speed it up even further.
 
     Measured comparisons with the other generators are in
-    `docs/theory/Cube Equation Generation.md`.
+    `docs/theory/attacks/Cube Equation Generation.md`.
 
     :param feedback_fn: The function used to update the state on each clock cycle
     :type feedback_fn: FeedbackFunction

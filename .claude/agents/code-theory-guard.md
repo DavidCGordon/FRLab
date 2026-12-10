@@ -22,7 +22,7 @@ You are one of two guards. Your counterpart, [docs-theory-guard](docs-theory-gua
 
 ## How to Work
 
-1. **Read the relevant theory docs.** Consult `docs/Theory_Map.md` to find which theory docs apply to the file being changed. Read them thoroughly before assessing.
+1. **Read the relevant theory docs.** Consult `docs/contributing/Theory_Map.md` to find which theory docs apply to the file being changed. Read them thoroughly before assessing.
 
 2. **Read the code being changed.** Understand the current implementation, not just the diff. Look at surrounding functions, invariants, and how the code is called.
 
@@ -66,12 +66,12 @@ You cannot spawn these agents; name them and the main session will.
 
 ## Key References
 
-- `docs/Theory_Map.md` — which theory docs apply to which modules
-- `docs/conventions/Polynomial Conventions.md` — polynomial conventions, primal/dual, coefficient ordering
-- `docs/conventions/Notation and Terminology.md` — coefficient lists, block ordering, vocabulary
-- `docs/conventions/Matrix Indexing.md` — matrix and vector orientation
-- `docs/architecture/Components_Architecture.md` — store/solver/generator compatibility
-- `docs/architecture/Attack_Compatibilities.md` — which component combinations work for each attack
+- `docs/contributing/Theory_Map.md` — which theory docs apply to which modules
+- `docs/theory/conventions/Polynomial Conventions.md` — polynomial conventions, primal/dual, coefficient ordering
+- `docs/theory/conventions/Notation and Terminology.md` — coefficient lists, block ordering, vocabulary
+- `docs/theory/conventions/Matrix Indexing.md` — matrix and vector orientation
+- `docs/architecture/cryptanalysis/Components_Architecture.md` — store/solver/generator compatibility
+- `docs/architecture/cryptanalysis/Attack_Compatibilities.md` — which component combinations work for each attack
 - `.claude/commands/frlab-api.md` — API signatures and semantics
 
 ## What You Are NOT
