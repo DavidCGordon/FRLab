@@ -78,7 +78,7 @@ MPR(
 )
 ```
 
-`primitive_poly` as Koopman hex string is also accepted.
+`primitive_poly` as a hex string from Koopman's tables is also accepted: its binary digits, MSB first, are the coefficients of x^0..x^(n-1), and x^n is appended. That is the reciprocal of Koopman's own reading ("12" is 1 + x^3 + x^5 here, x^5 + x^2 + 1 in his notation), and still primitive.
 
 **Attributes:** `primitive_polynomial: list[int]`, `update_polynomial: list[int]`  
 **Cached:** `minimal_polynomial: list[int]`
@@ -131,7 +131,7 @@ Galois(size: int, primitive_polynomial: str | list[int])
 bijection, on both the linear and nonlinear paths. It raises `ValueError` when
 no such register shorter than `len(seq)` exists, and degenerates (returning a
 length that grows with `len(seq)`) on sequences that are not purely periodic.
-See `docs/architecture/Bijective Register Synthesis.md`.
+See `docs/architecture/registers/Bijective Register Synthesis.md`.
 
 `Fibonacci.invert()` raises `ValueError` when the register is not a bijection
 — the discarded bit must enter the feedback as a lone linear term. Registers
@@ -243,7 +243,7 @@ XNOR(*args)
 | `optimize(functions)` | `→ list[BooleanFunction]` — several functions rewritten as one DAG computing the same outputs in fewer two-input operations: equal logic built once across outputs, constants and cancelling terms simplified, shared pairs of terms extracted, common literals factored. Assumes bit values (0/1); other node classes and non-bit constants are kept as they are. Never more operations than the input; not guaranteed minimal. Inputs unchanged |
 | `operation_count(functions)` | `→ int` — two-input operations to evaluate the functions together, each node object counted once |
 
-See `docs/architecture/Logic Optimization.md` for the passes, their sources and measurements.
+See `docs/architecture/boolean-logic/Logic Optimization.md` for the passes, their sources and measurements.
 
 **String / code generation:**
 
@@ -298,7 +298,7 @@ meet the argument is always parenthesized.
 | `tseytin(prev_clauses=None, prev_node_labels=None, prev_variable_labels=None)` | `→ (clauses, node_labels, variable_labels)` — CNF encoding; pass a previous result back in to encode several circuits on shared wires |
 | `tseytin_labels(node_labels=None, variable_labels=None)` / `tseytin_clauses(label_map)` | The two passes `tseytin` runs, exposed separately. A node's last label is its result wire; labels ±1 are reserved for the constants, with the unit clause `(1,)` fixing them |
 
-`TseytinFuse(template)(*args)` (from `FRLab.BooleanLogic.SAT`, also re-exported by `FRLab.BooleanLogic`) builds a node that evaluates `template` on `args` but is encoded as one unit: its interior wires are private to the node, and a template that is a single n-input AND or OR is encoded directly on one wire in n+1 clauses instead of a chain of two-input gates. `node.verify()` checks the fused encoding against the expanded subtree (`node.expand()`) with a SAT equivalence call; it is not run during encoding. See `docs/architecture/SAT Encoding.md` for the per-node invariant every encoding, fused or not, satisfies.
+`TseytinFuse(template)(*args)` (from `FRLab.BooleanLogic.SAT`, also re-exported by `FRLab.BooleanLogic`) builds a node that evaluates `template` on `args` but is encoded as one unit: its interior wires are private to the node, and a template that is a single n-input AND or OR is encoded directly on one wire in n+1 clauses instead of a chain of two-input gates. `node.verify()` checks the fused encoding against the expanded subtree (`node.expand()`) with a SAT equivalence call; it is not run during encoding. See `docs/architecture/boolean-logic/SAT Encoding.md` for the per-node invariant every encoding, fused or not, satisfies.
 
 ---
 
@@ -606,7 +606,7 @@ bijection (for `BM_FCSR`, to numerators with `-q <= p <= 0`, which makes the
 *emitted sequence* purely periodic). It raises `ValueError` when no such fit
 exists below `len(seq)`. Read the precondition before using it: on a sequence
 with a genuine transient the search degenerates silently rather than failing.
-See `docs/architecture/Bijective Register Synthesis.md`.
+See `docs/architecture/registers/Bijective Register Synthesis.md`.
 
 Streaming variants: `berlekamp_massey_iterator(seq, yield_rate=1000)`,
 `BM_NL_iterator(seq, yield_rate=1000, yield_corrected=True)`,

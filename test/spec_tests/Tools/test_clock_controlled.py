@@ -7,7 +7,7 @@ Verifies:
 - interleaving a sequence with itself gives LC 2L or 2L - 1
 - All three work on arbitrary (non-LFSR) sequences
 
-Theory: docs/theory/Interleaving and Clock-Controlled Registers.md
+Theory: docs/theory/sequence-operations/Interleaving and Clock-Controlled Registers.md
 """
 import itertools
 import random

@@ -52,7 +52,17 @@ class CrossJoin(FeedbackFunction):
         :type size: int
         :param primitive_poly: The primitive polynomial of the base LFSR.
             May be given as a coefficient list of length n+1 (with index i
-            holding the coefficient of x^i) or as a Koopman hex string.
+            holding the coefficient of x^i) or as a hex
+            string from Koopman's tables of maximal-length LFSRs. Its binary
+            digits, most significant first and padded to n, are taken as the
+            coefficients of x^0 to x^(n-1), and the coefficient of x^n is 1.
+            Koopman reads the same digits as the coefficients of x^n down to
+            x^1 with the constant 1 left out, so the polynomial built here is
+            the reciprocal x^n K(1/x) of his polynomial K: "12" gives
+            1 + x^3 + x^5 here and is x^5 + x^2 + 1 in his notation. The
+            reciprocal of a primitive polynomial is primitive (its roots are the
+            inverses of K's, which have the same multiplicative order), so every
+            entry of his tables gives a primitive polynomial here.
         :type primitive_poly: str | list[int]
         """
         # convert koopman string into polynomial:

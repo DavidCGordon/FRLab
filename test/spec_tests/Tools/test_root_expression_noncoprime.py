@@ -2,8 +2,8 @@
 
 `RootExpression.upper()` counts a product of coset classes from different fields
 as the product of their sizes (the box), which is exact only when the degrees
-are pairwise coprime (Proposition 3 of docs/theory/Root Expressions and LC
-Estimation.md). When they share a factor, `upper()` and `lower()` cap such a
+are pairwise coprime (Proposition 3 of docs/theory/linear-complexity/root-expressions-and-lc-estimation/
+The Five Root-Expression Propositions.md). When they share a factor, `upper()` and `lower()` cap such a
 product at the subgroup the fields generate, and `upper()` logs a warning.
 These tests check that the cap keeps `upper()` an upper bound, against brute
 force and against Berlekamp-Massey on CMPRs with non-coprime block sizes.

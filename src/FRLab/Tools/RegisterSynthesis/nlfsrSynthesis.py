@@ -27,7 +27,7 @@ and every claim below about "the sequence" is a claim about f evaluated on the
 sliding frames of that sequence. Synthesis is the problem of finding the
 shortest m for which some f satisfies that system, together with such an f.
 
-See `docs/architecture/Bijective Register Synthesis.md` for the full development,
+See `docs/architecture/registers/Bijective Register Synthesis.md` for the full development,
 including the proof that the update map is a bijection exactly when the discarded
 bit occurs in f as a lone linear term.
 """

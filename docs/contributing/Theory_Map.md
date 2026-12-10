@@ -1,0 +1,96 @@
+# Theory Prerequisites Map
+
+Maps each source module to the docs an agent should read before editing.
+Skills like `/theory-context` parse this file. Agents can also consult it directly.
+
+Paths are relative to `docs/`.
+
+## Documentation Categories
+
+- **`theory/`** — Pure mathematical foundations, in six groups read in this order: `boolean-functions/` (ANF, Möbius inversion, division property), `foundations/` (roots and the algebraic closure, polynomial types), `sequence-operations/` (decimation and expansion, interleaving), `linear-complexity/` (registers as linear systems, root expressions, root multiplicities and Jordan decomposition, monomial profiles, resolvents), `2-adic-sequences/` (2-adic integers, rational sequences, FCSRs and algebraic feedback shift registers) and `attacks/` (algebraic attacks, cube equation generation). After them come `theory/conventions/` and the bibliography.
+- **`theory/conventions/`** — The appendix of conventions the other pages rely on: notation, matrix indexing, bit ordering, coefficient representation, vocabulary, polynomial conventions, coset region diagrams.
+- **`theory/Bibliography.md`** — Every paper and book the docs and code cite, written by `theory/make_bibliography.py` from `theory/bibliography.bib`.
+- **`architecture/`** — Library structure and implementation details, in four groups: `registers/` (compiled evaluation, FCSR implementation, T-functions, bijective register synthesis), `root-counting/` (mesh optimization), `boolean-logic/` (traversal and code generation, logic optimization, SAT encoding) and `cryptanalysis/` (component interactions, store/solver/generator compatibility)
+- **`getting-started/`** — The tutorial series: `basics/` rebuilds the library's core by hand, one level of abstraction at a time, each version built from the pieces earlier pages introduced, and `cryptanalysis/` builds on it. Every code block is run in order by the series' test, so rerun it when the API the pages use changes.
+- **`contributing/`** — The branch and release policy, one page per task, the writing standards, and this map.
+
+A doc that is too long for one page is an overview followed by a list of its parts, and the parts are pages in a folder beside it named after it (`Mesh Optimization.md` and `mesh-optimization/`). Where this map lists such a doc, the required reading is the overview **and every part**.
+
+## Writing Documentation
+
+```text
+Any theory/ or architecture/ doc     → contributing/Writing Standards.md
+Docstring theory paragraphs          → contributing/Writing Standards.md
+```
+
+Required reading before writing or substantially revising mathematical prose. Written to by the `technical-writer` agent; enforced by `docs-theory-guard`.
+
+## Cryptanalysis
+
+```text
+Cryptanalysis/Attacks/*                → theory/attacks/Algebraic Attacks.md, architecture/cryptanalysis/Attack_Compatibilities.md
+Cryptanalysis/Components/*             → architecture/cryptanalysis/Components_Architecture.md
+Cryptanalysis/Components/Annihilators/*        → architecture/cryptanalysis/Components_Architecture.md §3
+Cryptanalysis/Components/Adapters/*            → architecture/cryptanalysis/Components_Architecture.md §2
+Cryptanalysis/Components/EquationGenerators/*  → architecture/cryptanalysis/Components_Architecture.md §4, theory/attacks/Cube Equation Generation.md
+Cryptanalysis/Components/EquationSolving/*     → architecture/cryptanalysis/Components_Architecture.md §5
+Cryptanalysis/Components/EquationStores/*      → architecture/cryptanalysis/Components_Architecture.md §1
+```
+
+## Tools
+
+```text
+Tools/RootCounting/*            → theory/foundations/Roots and the Algebraic Closure.md, theory/linear-complexity/Root Expressions and LC Estimation.md, theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md, theory/linear-complexity/Monomial Profile Theory.md
+Tools/RootCounting/MeshOptimization.py → architecture/root-counting/Mesh Optimization.md
+Tools/RootCounting/MonomialProfile.py → theory/linear-complexity/Monomial Profile Theory.md, theory/attacks/Algebraic Attacks.md (Cube Attack section, for get_cube_candidates)
+Tools/ResolventSolving.py       → theory/linear-complexity/Resolvent Analysis.md
+Tools/RegisterSynthesis/*       → theory/conventions/Polynomial Conventions.md (Berlekamp-Massey section)
+Tools/RegisterSynthesis/lfsrSynthesis.py  → architecture/registers/Bijective Register Synthesis.md
+Tools/RegisterSynthesis/nlfsrSynthesis.py → architecture/registers/Bijective Register Synthesis.md
+Tools/RegisterSynthesis/fcsrSynthesis.py  → theory/2-adic-sequences/, architecture/registers/FCSR Implementation.md
+Tools/AlgClosure/*              → theory/foundations/Roots and the Algebraic Closure.md, theory/2-adic-sequences/, theory/sequence-operations/Decimation Expansion and Linear Complexity.md
+Tools/CostEstimation.py         → theory/attacks/Cube Equation Generation.md
+Tools/ClockControlled.py        → theory/sequence-operations/Interleaving and Clock-Controlled Registers.md
+Tools/MersenneTools.py          → (no theory doc yet — the CMPR period formulas are stated and argued in the docstrings of max_period and expected_period here and of CMPR.expected_period)
+```
+
+## FeedbackFunctions
+
+```text
+FeedbackFunctions/Fibonacci.py  → theory/conventions/Polynomial Conventions.md, architecture/registers/Bijective Register Synthesis.md (for from_seq / invert / _inverse_feedback)
+FeedbackFunctions/Galois.py     → theory/conventions/Polynomial Conventions.md, architecture/registers/Bijective Register Synthesis.md (for from_seq / invert)
+FeedbackFunctions/FCSR.py       → architecture/registers/FCSR Implementation.md, theory/2-adic-sequences/
+FeedbackFunctions/MPR.py        → theory/conventions/Polynomial Conventions.md (MPR section)
+FeedbackFunctions/CMPR.py       → theory/conventions/Notation and Terminology.md, theory/linear-complexity/Root Expressions and LC Estimation.md, theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md, architecture/root-counting/Mesh Optimization.md
+FeedbackFunctions/TFunction.py  → architecture/registers/TFunctions.md, theory/conventions/Notation and Terminology.md (CMPR Block Ordering and T-Functions section), theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md
+FeedbackFunctions/CrossJoin.py  → theory/conventions/Notation and Terminology.md, theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md
+FeedbackFunctions/FeedbackFunction.py (generate_python, compile) → architecture/registers/Compiled Evaluation.md, architecture/boolean-logic/Logic Optimization.md §6
+```
+
+## BooleanLogic
+
+```text
+BooleanLogic/*                  → (no required theory docs — self-contained)
+BooleanLogic/SAT.py             → architecture/boolean-logic/SAT Encoding.md (per-node encoding invariant, threading, fusion nodes)
+BooleanLogic/BooleanFunction.py → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md (postorder contract, per-node hooks, code generation driver, copying)
+BooleanLogic/Latex.py           → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md §4
+BooleanLogic/Optimization.py    → architecture/boolean-logic/Logic Optimization.md (network, passes and their sources, guarantees)
+BooleanLogic/Gates.py, BooleanLogic/FunctionInputs.py → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md §2 (hooks a node class provides)
+```
+
+## Division Property
+
+```text
+Division-property analysis       → theory/boolean-functions/Division Property.md, theory/boolean-functions/Algebraic Normal Form.md, theory/boolean-functions/Moebius Inversion on the Bit-Subset Lattice.md
+```
+
+## Other
+
+```text
+Interleaved and clock-controlled constructions → theory/sequence-operations/Interleaving and Clock-Controlled Registers.md, theory/sequence-operations/Decimation Expansion and Linear Complexity.md, theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md
+```
+
+```text
+FeedbackRegister.py             → architecture/registers/Compiled Evaluation.md (the compiled loops, what each path costs, and why the update is not inlined into them)
+JSON_Serialization.py           → (no required theory docs — mechanical serialization code)
+```

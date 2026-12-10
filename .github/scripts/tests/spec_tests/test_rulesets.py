@@ -1,5 +1,5 @@
-"""The rulesets in .github/rulesets/, against "Repository setup" in
-docs/Branch and Release Policy.md.
+"""The rulesets in .github/rulesets/, against
+docs/contributing/Repository Setup.md.
 
 What matters most is what the App may do without a PR: CD never pushes to,
 creates or deletes a mainline, so the App bypasses only the rules for creating

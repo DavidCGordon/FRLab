@@ -3,7 +3,7 @@
 A staged release is ``test/M.m.0``, a hotfix is ``hotfix/M.m.p`` with
 ``p >= 1``, a release is tagged ``vM.m.p``, and a candidate ``vM.m.p-rcN``. No
 file holds the version: a package built from a tag takes the tag's (see
-"Versions" in ``docs/Branch and Release Policy.md``).
+"Versions" in ``docs/contributing/Releasing.md``).
 """
 import re
 from dataclasses import dataclass

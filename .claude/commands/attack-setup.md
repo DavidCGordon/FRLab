@@ -16,7 +16,7 @@ Use this skill when setting up a new algebraic attack experiment (NAA, RAA, or F
 
 ## Step 2 — Select Components
 
-Read `docs/architecture/Attack_Compatibilities.md` for the full compatibility reference. Summary:
+Read `docs/architecture/cryptanalysis/Attack_Compatibilities.md` for the full compatibility reference. Summary:
 
 ### NAA Components
 - **Generator:** `CubeEqGenerator` (with monomial profiles) or `SubstitutionEqGenerator` (dynamic)

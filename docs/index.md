@@ -8,9 +8,9 @@ with nonlinear feedback.
 Installation is in the [README](../README.md#setup).
 
 ```{toctree}
-:maxdepth: 1
+:maxdepth: 2
 
-Getting Started
+getting-started/index
 ```
 
 ```{toctree}
@@ -23,26 +23,25 @@ api/modules
 ```{toctree}
 :caption: Theory
 :maxdepth: 1
-:glob:
 
-theory/*
+theory/boolean-functions/index
+theory/foundations/index
+theory/sequence-operations/index
+theory/linear-complexity/index
+theory/2-adic-sequences/index
+theory/attacks/index
+theory/conventions/index
+theory/Bibliography
 ```
 
 ```{toctree}
 :caption: Architecture
 :maxdepth: 1
-:glob:
 
-architecture/*
-architecture/*/*
-```
-
-```{toctree}
-:caption: Conventions
-:maxdepth: 1
-:glob:
-
-conventions/*
+architecture/registers/index
+architecture/root-counting/index
+architecture/boolean-logic/index
+architecture/cryptanalysis/index
 ```
 
 ```{toctree}
@@ -56,6 +55,5 @@ changelog/index
 :caption: Contributing
 :maxdepth: 1
 
-Theory_Map
-Branch and Release Policy
+contributing/index
 ```

@@ -4,7 +4,7 @@ Separates the stores that make *progress* from those that merely accumulate,
 and gives that progress a single name every consumer can read regardless of
 how the store represents it internally.
 
-See `docs/architecture/Components_Architecture.md` §1 for how this axis crosses
+See `docs/architecture/cryptanalysis/Components_Architecture.md` §1 for how this axis crosses
 `IndexedEqStore`, and for why the progress figure is a member of the contract
 rather than a duck-typed check at each call site.
 """

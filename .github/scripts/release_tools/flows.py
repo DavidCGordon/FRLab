@@ -1,7 +1,8 @@
 """CD's jobs on each push, and branch-policy's verdict on a PR.
 
-Each function follows "CD: what happens on a push" or "What branch-policy
-checks" in ``docs/Branch and Release Policy.md``. They work on a local clone
+Each function follows "CD: what happens on a push" in
+``docs/contributing/CD and Publishing.md`` or "What branch-policy checks" in
+``docs/contributing/CI Checks.md``. They work on a local clone
 whose ``origin/*`` refs mirror the repository, and publish with ordinary
 pushes: never forced. CD pushes only tags and ``repair/`` branches, and deletes
 only side branches: it never pushes to, creates or deletes a mainline.
@@ -9,6 +10,9 @@ only side branches: it never pushes to, creates or deletes a mainline.
 For each push, ``cd_prepare`` first works out which of CD's jobs have
 something to do, and changes nothing. The jobs it names then run in order, and
 the others are skipped: ``cd_repair``, ``cd_tag``, ``cd_sync``, ``cd_cleanup``.
+A push that merged no PR has nothing to do, except the push that creates a
+test branch from a ``dev`` that lacks a release on ``main``: that release is
+brought in by a PR from ``main``, as after a hotfix.
 Each job's decision is one function, ``_repair_plan``, ``_tag_plan``,
 ``_sync_plan`` or ``_cleanup_plan``, that both ``cd_prepare`` and the job call,
 so the two cannot disagree. Each job still works out what to do from the
@@ -52,7 +56,7 @@ from release_tools.versions import (
 )
 
 _CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #(\d+)\b", re.IGNORECASE)
-_POLICY = "docs/Branch and Release Policy.md"
+_POLICY = "docs/contributing/Syncing and Conflicts.md"
 
 
 class FlowError(RuntimeError):
@@ -123,13 +127,15 @@ def staged_branches(repo: Repo) -> list[str]:
             and (latest is None or version > latest) and version.tag not in tags]
 
 
-def _enable_auto_merge(repo: Repo, number: int) -> str | None:
+def _enable_auto_merge(repo: Repo, number: int, title: str) -> str | None:
     """Turn on auto-merge for a PR; return GitHub's reason if it refuses, else None.
 
-    A refusal is not a failure: the PR is open, and a person can merge it.
+    The merge commit will be ``title (#number)``, like every commit a PR makes
+    on a mainline. A refusal is not a failure: the PR is open, and a person
+    can merge it.
     """
     try:
-        repo.hub.enable_auto_merge(number)
+        repo.hub.enable_auto_merge(number, f"{title} (#{number})")
     except GitHubError as error:
         # The gh CLI's last line is GitHub's message, such as
         # "gh: Resource not accessible by integration".
@@ -199,7 +205,10 @@ def cd_prepare(repo: Repo, branch: str, sha: str) -> tuple[list[str], dict[str, 
     repo.refresh()
     pull = merged_pull(repo, branch, sha)
     if pull is None:
-        return [f"{sha[:12]} on {branch} merged no PR: nothing to do."], plan
+        lines = [f"{sha[:12]} on {branch} merged no PR."]
+        destination, _, why = _sync_plan(repo, branch, None)
+        plan["sync"] = destination is not None
+        return lines + [f"Sync: {why}"], plan
     lines = [f"{sha[:12]} merged #{pull.number}, {pull.head} into {branch}."]
     squashed, why = _repair_plan(repo, branch, sha)
     if why is not None:
@@ -209,7 +218,7 @@ def cd_prepare(repo: Repo, branch: str, sha: str) -> tuple[list[str], dict[str, 
     tag, why = _tag_plan(repo, branch, sha, pull, acting)
     plan["tag"] = tag is not None
     lines.append(f"Tag: {why}")
-    destination, why = _sync_plan(repo, branch, acting)
+    destination, _, why = _sync_plan(repo, branch, acting)
     plan["sync"] = destination is not None
     lines.append(f"Sync: {why}")
     actions = _cleanup_plan(repo, branch, pull, acting)
@@ -238,12 +247,13 @@ def _repair_plan(repo: Repo, branch: str, sha: str) -> tuple[PullRequest | None,
 def cd_repair(repo: Repo, branch: str, sha: str) -> list[str]:
     """Repair a PR that needed a merge commit but was squashed.
 
-    The repair is a PR, ``History repair for #N`` from ``repair/N``, with one
-    commit: the squash's files exactly, with the squashed PR's head as its
-    second parent. It changes no files, and records the history the squash
-    left out. CD turns on auto-merge for it; the later jobs wait until it has
-    merged. If GitHub refuses auto-merge, the job warns, and a person merges
-    the repair with a merge commit.
+    The repair is a PR, ``Repair the squash merge of #N`` from ``repair/N``,
+    with one commit, ``Record the merge #N should have made``: the squash's
+    files exactly, with the squashed PR's head as its second parent. It
+    changes no files, and records the history the squash left out. CD turns on
+    auto-merge for it; the later jobs wait until it has merged. If GitHub
+    refuses auto-merge, the job warns, and a person merges the repair with a
+    merge commit.
 
     :param repo: the repository
     :type repo: Repo
@@ -261,19 +271,17 @@ def cd_repair(repo: Repo, branch: str, sha: str) -> list[str]:
     git, repair = repo.git, repair_branch(pull.number)
     if not git.exists(pull.head_sha):
         repo.fetch_pull(pull.number)
-    commit = git.commit(git.tree(sha), [sha, pull.head_sha],
-                        f"History repair for #{pull.number}\n\n#{pull.number} needed a merge commit but was "
-                        f"squashed. This commit changes no files: it records that {branch} contains "
-                        f"{pull.head_sha}, as the merge commit would have.\n")
+    # Like every commit on a mainline, one line; the PR says why it exists.
+    commit = git.commit(git.tree(sha), [sha, pull.head_sha], f"Record the merge #{pull.number} should have made\n")
     repo.push(f"{commit}:refs/heads/{repair}")
-    number = repo.hub.create_pull(repair, branch, f"History repair for #{pull.number}",
+    title = f"Repair the squash merge of #{pull.number}"
+    number = repo.hub.create_pull(repair, branch, title,
                                   f"#{pull.number} needed a merge commit but was squashed, so `{branch}` has its "
-                                  "changes but not its history, and the next merge between these branches would "
-                                  "treat them as new. This PR records the history and changes no files. It merges "
-                                  f"itself once its checks pass; then CD tags, syncs and cleans up for #{pull.number}."
-                                  f" See \"Which merge button to use\" in `{_POLICY}`.")
+                                  "changes but not its history. This PR records the history, changes no files, and "
+                                  f"merges itself once its checks pass. See \"Which merge button to use\" in "
+                                  f"`{_POLICY}`.")
     lines = [f"#{pull.number} was squashed but needed a merge commit: opened #{number} to repair it."]
-    refused = _enable_auto_merge(repo, number)
+    refused = _enable_auto_merge(repo, number, title)
     if refused is not None:
         lines.append(f"{WARNING}GitHub refused auto-merge for #{number} ({refused}). Merge it by hand with "
                      f"Create a merge commit once its checks pass; CD then tags, syncs and cleans up for "
@@ -338,10 +346,12 @@ def cd_publish(repo: Repo, tag: str, files: list[str]) -> list[str]:
 
     ``publish.yml`` runs this when a release tag is pushed, after building the
     package from the tag, and uploads the build to PyPI itself. The GitHub
-    Release has the release's notes as its text and the built files attached;
-    a release from a test branch also closes the issues named by ``Fixes #N``
-    in the commits it brought (a hotfix PR's own close through GitHub). A
-    candidate tag is never published.
+    Release has the release's notes as its text, without their first heading,
+    and the built files attached. A release from a test branch also closes the
+    issues named by ``Fixes #N`` in the descriptions of the PRs it brought; a
+    hotfix PR's own close through GitHub, which closes them when a PR merges
+    into the default branch. Commits carry only their PR's title, so the
+    descriptions are read from GitHub. A candidate tag is never published.
 
     :param repo: the repository
     :type repo: Repo
@@ -357,17 +367,31 @@ def cd_publish(repo: Repo, tag: str, files: list[str]) -> list[str]:
         return [f"{tag} is a candidate: candidates are never published."]
     git, version = repo.git, tag[1:]
     sha = git.sha(tag)
-    notes = git.read(sha, changelog.path(version)) or f"FRLab {version}\n"
+    notes = git.read(sha, changelog.path(version))
+    text = changelog.release_text(notes, version) if notes is not None else f"FRLab {version}\n"
     lines = [f"Published {tag}."]
     pull = merged_pull(repo, "main", sha)
     acting = _acting(repo, pull) if pull is not None else None
     if acting is not None and staged_branch_version(acting.head) is not None:
-        messages = git.run("log", "--format=%B", sha, f"^{sha}^1").stdout
-        for number in sorted({int(found) for found in _CLOSES.findall(messages)}):
+        brought = git.out("rev-list", "--reverse", sha, f"^{sha}^1").split()
+        descriptions = "\n".join(merged.body for merged in _merged_pulls(repo, brought))
+        for number in sorted({int(found) for found in _CLOSES.findall(descriptions)}):
             if repo.hub.close_issue(number, f"Released in {tag}."):
                 lines.append(f"Closed #{number}.")
-    repo.hub.create_release(tag, f"FRLab {version}", notes.strip() + "\n", files)
+    repo.hub.create_release(tag, f"FRLab {version}", text, files)
     return lines
+
+
+def _merged_pulls(repo: Repo, commits: list[str]) -> list[PullRequest]:
+    """The PRs whose merges made these commits, in the commits' order.
+
+    Every commit on a mainline was made by a PR's merge button (or by CD's
+    repair), so this finds each change's PR without reading commit messages.
+    """
+    pulls = []
+    for commit in commits:
+        pulls += [pull for pull in repo.hub.commit_pulls(commit) if pull.state == "merged" and pull.merge_sha == commit]
+    return pulls
 
 
 # ── CD: sync ─────────────────────────────────────────────────────────────────
@@ -380,6 +404,13 @@ def cd_sync(repo: Repo, branch: str, sha: str) -> list[str]:
     - A PR from ``main``, or a ``sync/main-to-…`` PR, merged into a branch
       that still lacks ``main``'s tip (``main`` moved meanwhile): the next PR
       into that branch.
+    - A test branch was created from a ``dev`` that lacks ``main``'s tip,
+      such as a hotfix whose PR into ``dev`` has not merged yet: into the test
+      branch.
+
+    The PR is titled ``Sync release M.m.p -> <branch>``, for the latest
+    release. If one is already open and a newer release reaches ``main``, the
+    open PR follows ``main`` by itself, and is retitled for the newer release.
 
     :param repo: the repository
     :type repo: Repo
@@ -390,24 +421,53 @@ def cd_sync(repo: Repo, branch: str, sha: str) -> list[str]:
     :return: summary lines
     :rtype: list[str]
     """
-    pull, acting = _settled(repo, branch, sha)
-    if pull is None:
+    repo.refresh()
+    pull = merged_pull(repo, branch, sha)
+    if pull is not None and _needs_repair(repo, pull):
         return []
-    destination, why = _sync_plan(repo, branch, acting)
+    destination, existing, why = _sync_plan(repo, branch, _acting(repo, pull) if pull is not None else None)
     if destination is None:
         return [why[0].upper() + why[1:]]
-    return _sync_from_main(repo, destination)
+    if existing is not None:
+        return _retitle_sync(repo, existing, _sync_version(repo, branch, pull), destination)
+    return _sync_from_main(repo, _sync_version(repo, branch, pull), destination)
 
 
-def _sync_plan(repo: Repo, branch: str, acting: PullRequest) -> tuple[str | None, str]:
-    """The branch a settled push needs a PR from ``main`` into, or None, and a line saying why.
+def _sync_version(repo: Repo, branch: str, pull: PullRequest | None) -> Version | None:
+    """The release a PR from ``main`` brings: the one this push made, or else the latest.
 
-    A branch that already contains ``main``, or already has the PR from
-    ``main`` open, needs none: that PR's head is ``main`` itself, so it
+    A release merged into ``main`` is tagged after this is first asked, by
+    ``cd_prepare``, so its version comes from its branch's name.
+    """
+    if branch == "main" and pull is not None:
+        acting = _acting(repo, pull)
+        version = staged_branch_version(acting.head) or hotfix_branch_version(acting.head)
+        if version is not None:
+            return version
+    return repo.latest()
+
+
+def _sync_title(version: Version | None, destination: str) -> str:
+    """The title of the PR from ``main`` into ``destination``, such as ``Sync release 0.4.1 -> dev``."""
+    return f"Sync release {version} -> {destination}" if version is not None else f"Sync main -> {destination}"
+
+
+def _sync_plan(repo: Repo, branch: str,
+               acting: PullRequest | None) -> tuple[str | None, PullRequest | None, str]:
+    """The branch a push needs a PR from ``main`` into, or None; the open PR to
+    retitle instead of opening one, or None; and a line saying why.
+
+    ``acting`` is the PR the push acts for, or None for a push that merged no
+    PR, such as the one creating a test branch. A branch that already
+    contains ``main`` needs no PR. Nor does one whose PR from ``main`` is open,
+    titled for the latest release: that PR's head is ``main`` itself, so it
     follows ``main``.
     """
     destination = None
-    if branch == "main":
+    if acting is None:
+        if branch in staged_branches(repo):
+            destination = branch
+    elif branch == "main":
         if staged_branch_version(acting.head) is not None:
             destination = "dev"
         elif hotfix_branch_version(acting.head) is not None:
@@ -418,39 +478,46 @@ def _sync_plan(repo: Repo, branch: str, acting: PullRequest) -> tuple[str | None
         if acting.head == "main" or (route is not None and route[0] == "main"):
             destination = branch
     if destination is None:
-        return None, f"#{acting.number} brings nothing back from main."
+        if acting is None:
+            return None, None, "nothing to do."
+        return None, None, f"#{acting.number} brings nothing back from main."
     if repo.git.is_ancestor(repo.tip("main"), repo.tip(destination)):
-        return None, f"{destination} already contains main."
+        return None, None, f"{destination} already contains main."
+    title = _sync_title(_sync_version(repo, branch, acting if branch == "main" else None), destination)
     for pull in repo.open_pulls():
         if pull.head == "main" and pull.base == destination:
-            return None, f"the PR from main into {destination}, #{pull.number}, is open; it follows main."
-    return destination, f"open a PR from main into {destination}."
+            if pull.title == title:
+                return None, None, f"the PR from main into {destination}, #{pull.number}, is open; it follows main."
+            return destination, pull, f"retitle #{pull.number}, which follows main, {title}."
+    return destination, None, f"open a PR from main into {destination}, {title}."
 
 
-def _sync_from_main(repo: Repo, destination: str) -> list[str]:
+def _sync_from_main(repo: Repo, version: Version | None, destination: str) -> list[str]:
     """Open a PR from ``main`` itself into ``destination``, with auto-merge.
 
-    Only failing to open the PR fails the job. If it conflicts, a notice names
-    the paths and the ``sync/`` branch that resolves them, as the policy
-    expects. If GitHub refuses auto-merge for a PR that does not conflict, a
-    warning says to merge it by hand.
+    Only failing to open the PR fails the job. If it conflicts, a comment on
+    the PR and a notice name the paths and the ``sync/`` branch that resolves
+    them, as the policy expects. If GitHub refuses auto-merge for a PR that
+    does not conflict, a warning says to merge it by hand.
     """
+    title = _sync_title(version, destination)
     try:
-        number = repo.hub.create_pull("main", destination, f"Sync: main -> {destination}",
-                                      f"Brings what `main` has shipped into `{destination}`. Without a conflict, "
-                                      "it merges itself, with a merge commit, once its checks pass. With a "
-                                      f"conflict, resolve it on a `sync/` branch made from `{destination}`; this "
-                                      f"PR then closes by itself. See \"PRs from main\" in `{_POLICY}`.")
+        number = repo.hub.create_pull("main", destination, title, _sync_body(version, destination))
     except GitHubError as error:
         raise FlowError(f"Could not open the PR from main into {destination}: {error}") from error
-    lines = [f"Opened #{number}, from main into {destination}."]
+    lines = [f"Opened #{number}, {title}."]
     # Auto-merge is turned on even for a conflict: once a sync/ branch resolves
     # it, GitHub marks the PR merged, and if main moved meanwhile, auto-merge
     # brings the rest without anyone pressing a button.
-    refused = _enable_auto_merge(repo, number)
+    refused = _enable_auto_merge(repo, number, title)
     conflicts = repo.git.merge(repo.tip(destination), repo.tip("main")).conflicts
     if conflicts:
         name = "dev" if destination == "dev" else staged_branch_version(destination)
+        repo.hub.comment(number, f"This PR conflicts in {', '.join(f'`{path}`' for path in conflicts)}. Make a "
+                                 f"branch `sync/main-to-{name}` from `{destination}`, merge `main` into it, resolve "
+                                 f"the conflicts, and open its PR into `{destination}`, titled `{title}`. Once that "
+                                 f"merges, this PR closes by itself. See \"Resolve a conflict between mainlines\" "
+                                 f"in `{_POLICY}`.")
         lines.append(f"{NOTICE}#{number} conflicts in {', '.join(conflicts)}. Resolve it on a branch "
                      f"sync/main-to-{name} made from {destination}; #{number} then closes by itself."
                      + (f" GitHub also refused auto-merge ({refused})." if refused is not None else ""))
@@ -458,6 +525,30 @@ def _sync_from_main(repo: Repo, destination: str) -> list[str]:
         lines.append(f"{WARNING}GitHub refused auto-merge for #{number} ({refused}). Merge it by hand with "
                      "Create a merge commit once its checks pass.")
     return lines
+
+
+def _retitle_sync(repo: Repo, pull: PullRequest, version: Version | None, destination: str) -> list[str]:
+    """Retitle an open PR from ``main`` for a newer release, and its merge commit with it."""
+    title = _sync_title(version, destination)
+    repo.hub.update_pull(pull.number, title=title, body=_sync_body(version, destination))
+    lines = [f"Retitled #{pull.number}, which follows main, {title}."]
+    # Auto-merge holds the merge commit's headline it was turned on with.
+    if pull.auto_merge:
+        try:
+            repo.hub.disable_auto_merge(pull.number)
+        except GitHubError:
+            pass                                    # GitHub turned it off meanwhile: it is turned on below
+    refused = _enable_auto_merge(repo, pull.number, title)
+    if refused is not None:
+        lines.append(f"{WARNING}GitHub refused auto-merge for #{pull.number} ({refused}). Merge it by hand with "
+                     "Create a merge commit once its checks pass.")
+    return lines
+
+
+def _sync_body(version: Version | None, destination: str) -> str:
+    """The description of the PR from ``main`` into ``destination``."""
+    shipped = f"release {version}" if version is not None else "what has shipped"
+    return f"Brings {shipped} from `main` into `{destination}`. It merges itself once its checks pass."
 
 
 # ── CD: clean up ─────────────────────────────────────────────────────────────
@@ -529,8 +620,8 @@ def policy_verdict(repo: Repo, pull: PullRequest) -> dict:
     :param pull: the PR
     :type pull: PullRequest
     :return: ``{"ok": bool, "merge": "squash" | "merge", "problems": [...],
-        "summary": str}``; the summary lists, for a PR that brings ``dev`` into
-        a test branch, the PRs it brings in
+        "summary": str}``; the summary lists, for a PR into a test branch and
+        for a test branch's release PR, the PRs the release holds
     :rtype: dict
     """
     problems = source_problems(pull.base, pull.head)
@@ -556,15 +647,18 @@ def policy_verdict(repo: Repo, pull: PullRequest) -> dict:
         problems += changelog_problems("dev", git.changed_files(git.out("merge-base", base, head), head), tags)
     if staged_branch_version(pull.base) is not None:
         problems += staged_problems(pull.base, latest, tags, [branch for branch in staged if branch != pull.base])
-        if pull.head == "dev" or (route is not None and route[0] == "dev"):
-            summary = _staging_summary(repo, base, head)
+        summary = _release_summary(repo, head)
     if route is not None and route[1] == pull.base:
         problems += _sync_problems(repo, route[0], base, head)
     if repaired is not None:
         problems += _repair_problems(repo, pull, base, head, repaired)
     if pull.base == "main" and repaired is None:
-        if staged_branch_version(pull.head) or hotfix_branch_version(pull.head):
-            problems += release_problems(pull.head, pull.title, latest, tags, git.files(head, changelog.DIRECTORY))
+        version = staged_branch_version(pull.head) or hotfix_branch_version(pull.head)
+        if version is not None:
+            problems += release_problems(pull.head, pull.title, latest, tags, git.files(head, changelog.DIRECTORY),
+                                         git.read(head, changelog.path(str(version))))
+        if staged_branch_version(pull.head) is not None:
+            summary = _release_summary(repo, head)
         if staged_branch_version(pull.head) is not None and not git.is_ancestor(repo.tip("main"), head):
             problems.append("this branch does not contain main's tip, which has a hotfix: merge the PR from main "
                             "into the test branch first")
@@ -611,17 +705,16 @@ def _repair_problems(repo: Repo, pull: PullRequest, base: str, head: str, number
     return []
 
 
-def _staging_summary(repo: Repo, base: str, head: str) -> str:
-    """The feature/ and bugfix/ PRs that a PR brings into a test branch, for the release notes."""
-    git = repo.git
-    entries, seen = [], set()
-    for subject in reversed(git.out("log", "--format=%s", head, f"^{base}").splitlines()):
-        number = changelog.pr_number(subject)
-        if number is None or number in seen:
-            continue
-        seen.add(number)
-        merged = repo.hub.pull_for_number(number)
-        if merged is not None and merged.state == "merged" and merged.base == "dev":
-            entries.append(changelog.Entry(number, merged.title, merged.head.split("/", 1)[0],
-                                           "breaking" in merged.labels))
-    return changelog.block(entries, "PRs this brings in") or "This brings in no feature/ or bugfix/ PRs."
+def _release_summary(repo: Repo, head: str) -> str:
+    """The PRs a staged release holds once this PR merges, for its notes.
+
+    Everything on ``head`` that ``main`` lacks: the feature/, bugfix/ and
+    testfix/ PRs, and any PR labelled ``breaking``. The list is the whole
+    release so far, whichever PR into the test branch, or the release PR,
+    shows it.
+    """
+    commits = repo.git.out("rev-list", "--reverse", head, f"^{repo.tip('main')}").split()
+    entries = [changelog.Entry(merged.number, merged.title, merged.head.split("/", 1)[0], "breaking" in merged.labels)
+               for merged in _merged_pulls(repo, commits)]
+    return (changelog.block(entries, "PRs in this release")
+            or "This release holds no feature/, bugfix/ or testfix/ PR yet.")

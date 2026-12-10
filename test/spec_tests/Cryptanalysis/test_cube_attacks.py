@@ -21,8 +21,9 @@ from each block to the next -- which is what the shipped templates such as
 separate key block: on the arman CMPRs checked while writing this (block sizes
 7/5/3, 7/5/3/2 and 13/7/5/3, four seeds each), no cube candidate lies outside
 every block its superpoly involves, at any degree. The degree a superpoly would
-need has been traded into higher-degree terms of the next block (the trading is
-described in `docs/architecture/Mesh Optimization.md`). So the tests use a
+need has been traded into higher-degree terms of the next block (trades are
+defined in `docs/architecture/root-counting/mesh-optimization/The Recursion and
+Weight Vectors.md`, "Weight Vectors and Their Value"). So the tests use a
 design built to be attacked, fixed rather than sampled: Arman's 17-bit
 CMPR(M7, M5, M3, M2) from the cube-attack experiments, whose chaining functions
 are written out by hand below and reach across blocks.

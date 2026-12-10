@@ -1,6 +1,6 @@
 """The policy end to end: people's PRs, CI's branch-policy, and CD's reactions.
 
-Each test plays a task or a case from docs/Branch and Release Policy.md against
+Each test plays a task or a case from the pages of docs/contributing/ against
 a mock of GitHub (tests/github_mock.py). A person pushes, opens PRs and
 presses merge buttons; CI judges every PR before it merges; CD reacts to every
 push as cd.yml's triggers would; GitHub's auto-merge merges what CD left to it.
@@ -38,6 +38,60 @@ def test_a_change_is_squashed_into_dev_and_cd_deletes_its_branch(tmp_path):
 
 
 # ── Start the release ────────────────────────────────────────────────────────
+
+def test_a_release_is_staged_from_dev_and_its_prs_are_listed_for_the_notes(tmp_path):
+    github = MockRepository(tmp_path)
+    feature = github.side("feature/a", "dev", "Add a", {"a": "x\n"})
+    fix = github.side("bugfix/b", "dev", "Fix b", {"b": "x\n"})
+    github.side("chore/c", "dev", "Tidy c", {"c": "x\n"})
+    merged = github.side("feature/d", "dev", "Add d", {"d": "x\n"}, method="merge")   # the wrong button
+    assert not github.exists(f"repair/{merged}")                      # harmless on a side branch
+
+    github.create("test/0.1.0", "dev")
+
+    # Creating the branch makes no commit, and CD tags nothing for it.
+    assert github.sha("test/0.1.0") == github.sha("dev")
+    assert github.candidates("0.1.0") == []
+    # Every PR into the test branch lists the whole release so far, for its notes.
+    github.push("chore/notes-0.1.0", {changelog.path("0.1.0"): changelog.template("0.1.0")}, start="test/0.1.0")
+    notes = github.pr("chore/notes-0.1.0", "test/0.1.0", "Start the 0.1.0 release notes")
+    summary = github.verdict(notes)["summary"]
+    for line in (f"- Add a (#{feature})", f"- Fix b (#{fix})", f"- Add d (#{merged})"):
+        assert line in summary
+    assert "Tidy c" not in summary
+    github.merge(notes)
+    testfix = github.side("testfix/e", "test/0.1.0", "Fix e", {"e": "x\n"})
+
+    github.push("chore/notes-more", {changelog.path("0.1.0"): "# 0.1.0\n\nA release.\n"}, start="test/0.1.0")
+    summary = github.verdict(github.pr("chore/notes-more", "test/0.1.0", "Write the 0.1.0 notes"))["summary"]
+    assert f"- Fix e (#{testfix})" in summary                       # a test fix is listed with the fixes
+    assert f"- Add a (#{feature})" in summary
+    assert github.candidates("0.1.0") == ["v0.1.0-rc1", "v0.1.0-rc2"]
+    assert github.failed_runs == []
+
+
+def test_a_test_branch_made_from_a_dev_that_lacks_a_hotfix_gets_it_by_a_pr_from_main(tmp_path):
+    github = MockRepository(tmp_path, {"code": "bug\n"})
+    github.release("0.1.0")
+    github.auto_merge_paused = True
+    github.hotfix("0.1.1", {"code": "fixed\n"})
+    (into_dev,) = github.pulls(head="main")                          # not merged yet
+
+    github.create("test/0.2.0", "dev")
+
+    # CD's only work on a creation: the PR from main, as after a hotfix.
+    (into_test,) = github.pulls(head="main", base="test/0.2.0")
+    assert "0.1.1" in into_test.title                                # it names the release it brings
+    assert into_test.auto_merge
+    assert github.candidates("0.2.0") == []
+    github.auto_merge_paused = False
+    github.run_cd()
+
+    assert github.read("test/0.2.0", "code") == "fixed\n"
+    assert github.read("dev", "code") == "fixed\n"
+    assert github.api.pulls[into_dev.number].state == "merged"
+    assert github.failed_runs == []
+
 
 def test_a_test_branch_that_breaks_a_rule_can_receive_nothing(tmp_path):
     github = MockRepository(tmp_path)
@@ -96,35 +150,26 @@ def test_candidates_start_with_the_first_merged_pr_and_are_never_published(tmp_p
     assert github.api.releases == []
 
 
-# ── Bring in the work from dev ───────────────────────────────────────────────
+# ── Bring in more work from dev ──────────────────────────────────────────────
 
-def test_dev_is_brought_in_with_a_merge_commit_and_its_prs_are_listed_for_the_notes(tmp_path):
+def test_later_work_from_dev_is_brought_in_with_a_merge_commit(tmp_path):
     github = MockRepository(tmp_path)
-    feature = github.side("feature/a", "dev", "Add a", {"a": "x\n"})
-    fix = github.side("bugfix/b", "dev", "Fix b", {"b": "x\n"})
-    github.side("chore/c", "dev", "Tidy c", {"c": "x\n"})
-    merged = github.side("feature/d", "dev", "Add d", {"d": "x\n"}, method="merge")   # the wrong button
+    first = github.side("feature/a", "dev", "Add a", {"a": "x\n"})
     github.stage("0.1.0")
-    number = github.pr("dev", "test/0.1.0", "Bring dev in")
+    later = github.side("feature/e", "dev", "Add e", {"e": "x\n"})
 
+    number = github.pr("dev", "test/0.1.0", "Bring e into 0.1.0")
     verdict = github.verdict(number)
     assert verdict["merge"] == "merge"
-    for line in (f"- Add a (#{feature})", f"- Fix b (#{fix})", f"- Add d (#{merged})"):
-        assert line in verdict["summary"]
-    assert "Tidy c" not in verdict["summary"]
+    assert f"- Add e (#{later})" in verdict["summary"]
+    assert f"- Add a (#{first})" in verdict["summary"]                 # the whole release, as before
     github.merge(number)
 
     assert github.origin.parents("refs/heads/test/0.1.0")[1] == github.sha("dev")
-    assert github.read("test/0.1.0", "a") == "x\n"
+    assert github.read("test/0.1.0", "e") == "x\n"
     assert github.candidates("0.1.0") == ["v0.1.0-rc1", "v0.1.0-rc2"]
     assert github.exists("dev")                                      # CD never deletes a mainline
-    assert not github.exists("feature/d")                            # a merge commit on a side branch: harmless
-    assert github.pulls(head="repair/" + str(merged)) == []
-
-    later = github.side("feature/e", "dev", "Add e", {"e": "x\n"})
-    summary = github.verdict(github.pr("dev", "test/0.1.0", "Bring dev in again"))["summary"]
-    assert f"- Add e (#{later})" in summary
-    assert "Add a" not in summary                                    # already staged
+    assert github.failed_runs == []
 
 
 # ── Ship it ──────────────────────────────────────────────────────────────────
@@ -132,21 +177,26 @@ def test_dev_is_brought_in_with_a_merge_commit_and_its_prs_are_listed_for_the_no
 def test_a_release_is_merged_tagged_published_and_synced_back_into_dev(tmp_path):
     github = MockRepository(tmp_path, {"a": "0\n", "b": "0\n", "c": "0\n"})
     issue = github.open_issue()
-    github.side("feature/a", "dev", "Add a", {"a": "1\n"}, body=f"Fixes #{issue}")
+    # Commits carry only their PR's title: the issue is named in the PR's description.
+    feature = github.side("feature/a", "dev", "Add a", {"a": "1\n"}, body=f"Fixes #{issue}")
     github.stage("0.1.0", "# 0.1.0\n\nThe first release.\n")
-    github.bring_dev("0.1.0")
-    github.side("testfix/b", "test/0.1.0", "Fix b", {"b": "fix\n"})
+    fix = github.side("testfix/b", "test/0.1.0", "Fix b", {"b": "fix\n"})
     github.side("feature/c", "dev", "Add c", {"c": "1\n"})          # dev moves on
     github.push("testfix/pending", {"p": "x\n"}, start="test/0.1.0")
     pending = github.pr("testfix/pending", "test/0.1.0", "A fix that missed the release")
     head, before = github.sha("test/0.1.0"), github.sha("main")
+    release_pr = github.pr("test/0.1.0", "main", "Release 0.1.0")
+    summary = github.verdict(release_pr)["summary"]                  # to check the notes against
+    assert f"- Add a (#{feature})" in summary
+    assert f"- Fix b (#{fix})" in summary
+    assert "Add c" not in summary                                    # dev moved on after staging
 
-    release = github.ship("0.1.0")
+    release = github.merge(release_pr)
 
     assert github.origin.parents(release) == [before, head]          # a merge commit
     assert github.sha("refs/tags/v0.1.0") == release
-    assert github.api.releases == [{"tag": "v0.1.0", "title": "FRLab 0.1.0",
-                                    "notes": "# 0.1.0\n\nThe first release.\n"}]
+    # The Release's title names the version, so its text drops the notes' heading.
+    assert github.api.releases == [{"tag": "v0.1.0", "title": "FRLab 0.1.0", "notes": "The first release.\n"}]
     assert "0.1.0" in github.pypi
     assert github.api.issues[issue] == "closed"
     assert (issue, "Released in v0.1.0.") in github.api.comments
@@ -157,7 +207,11 @@ def test_a_release_is_merged_tagged_published_and_synced_back_into_dev(tmp_path)
     assert [github.read("dev", name) for name in "abc"] == ["1\n", "fix\n", "1\n"]
     assert github.read("dev", changelog.path("0.1.0")) == "# 0.1.0\n\nThe first release.\n"
     assert github.contains("dev", release)
-    assert github.origin.message("refs/heads/dev").splitlines()[2] == "Sync: main -> dev"
+    # The PR from main names the release; its merge commit, which CD words, is
+    # its title and number alone, like every commit a PR makes.
+    (sync,) = [number for number, pull in github.api.pulls.items() if pull.head == "main"]
+    assert "0.1.0" in github.api.pulls[sync].title
+    assert github.origin.message("refs/heads/dev").strip() == f"{github.api.pulls[sync].title} (#{sync})"
     assert github.origin.out("log", "--first-parent", "--format=%H", "refs/heads/main").split() == [
         release, before]                                             # one commit per release
     assert github.pulls() == []
@@ -207,7 +261,7 @@ def test_a_release_pr_is_held_until_it_contains_main(tmp_path):
 
     (sync,) = github.pulls(head="main")
     assert sync.base == "test/0.2.0"
-    assert sync.title == "Sync: main -> test/0.2.0"
+    assert "0.1.1" in sync.title
     assert sync.auto_merge
     assert github.pulls(base="dev") == []                            # dev gets it with the release
     held = github.pr("test/0.2.0", "main", "Release 0.2.0")
@@ -249,6 +303,30 @@ def test_a_hotfix_with_nothing_staged_reaches_dev_by_a_pr_from_main(tmp_path):
     assert github.failed_runs == []
 
 
+def test_a_second_hotfix_retitles_the_open_pr_from_main_for_itself(tmp_path):
+    github = MockRepository(tmp_path, {"code": "bug\n", "more": "bug\n"})
+    github.release("0.1.0")
+    github.auto_merge_paused = True
+    github.hotfix("0.1.1", {"code": "fixed\n"})
+    (sync,) = github.pulls(head="main", base="dev")
+    assert sync.title == "Sync release 0.1.1 -> dev"
+
+    github.hotfix("0.1.2", {"more": "fixed\n"})
+
+    # The one PR follows main, and is retitled for what it now brings.
+    (retitled,) = github.pulls(head="main", base="dev")
+    assert retitled.number == sync.number
+    assert retitled.title == "Sync release 0.1.2 -> dev"
+    assert retitled.auto_merge
+    github.auto_merge_paused = False
+    github.run_cd()
+    assert [github.read("dev", name) for name in ("code", "more")] == ["fixed\n", "fixed\n"]
+    # Its merge commit carries the new title too.
+    assert github.origin.message("refs/heads/dev").strip() == f"{retitled.title} (#{sync.number})"
+    assert github.pulls() == []
+    assert github.failed_runs == []
+
+
 def test_abandoning_a_release_is_only_deleting_its_branch(tmp_path):
     github = MockRepository(tmp_path, {"code": "bug\n"})
     github.release("0.1.0")
@@ -264,7 +342,7 @@ def test_abandoning_a_release_is_only_deleting_its_branch(tmp_path):
     assert github.read("dev", "code") == "bug\n"
     assert github.pulls() == []
     # A person who wants the hotfix on dev now opens the PR from main into it.
-    github.merge(github.pr("main", "dev", "Sync: main -> dev"))
+    github.merge(github.pr("main", "dev", "Sync release 0.1.1 -> dev"))
     assert github.read("dev", "code") == "fixed\n"
     assert github.pulls() == []
     assert github.failed_runs == []
@@ -292,6 +370,9 @@ def test_a_conflicting_pr_from_main_is_resolved_on_a_sync_branch(tmp_path):
     # The policy's ordinary case: sync succeeds, and says what to do next.
     assert github.notices == [(f"sync: #{from_main.number} conflicts in l. Resolve it on a branch "
                                f"sync/main-to-dev made from dev; #{from_main.number} then closes by itself.")]
+    # The PR itself says what to do, in a comment: its description stays one sentence.
+    (comment,) = [text for number, text in github.api.comments if number == from_main.number]
+    assert "sync/main-to-dev" in comment
     assert github.warnings == []
     assert github.failed_runs == []
 
@@ -312,10 +393,9 @@ def test_a_conflicting_pr_from_dev_is_resolved_on_a_sync_branch(tmp_path):
     github = MockRepository(tmp_path, {"l": "0\n"})
     github.side("feature/l", "dev", "Change l", {"l": "1\n"})
     github.stage("0.1.0")
-    github.bring_dev("0.1.0")
     github.side("testfix/l", "test/0.1.0", "Fix l", {"l": "fix\n"})
     github.side("feature/l2", "dev", "Change l again", {"l": "dev\n"})
-    staging = github.pr("dev", "test/0.1.0", "Bring dev in again")
+    staging = github.pr("dev", "test/0.1.0", "Bring l2 into 0.1.0")
     assert github.api.conflicts(staging) == ("l",)
 
     sync = github.sync("sync/dev-to-0.1.0", {"l": "both\n"})
@@ -323,7 +403,7 @@ def test_a_conflicting_pr_from_dev_is_resolved_on_a_sync_branch(tmp_path):
     assert github.verdict(sync)["merge"] == "merge"
     assert github.api.pulls[staging].state == "merged"
     assert github.read("test/0.1.0", "l") == "both\n"
-    assert github.candidates("0.1.0")[-1] == "v0.1.0-rc4"
+    assert github.candidates("0.1.0")[-1] == "v0.1.0-rc3"
     github.ship("0.1.0")
     assert github.read("dev", "l") == "both\n"                       # no conflict the second time
     assert github.pulls() == []
@@ -359,15 +439,18 @@ def test_branch_policy_checks_what_a_sync_branch_carries(tmp_path):
 
 def test_a_squash_between_mainlines_is_repaired_before_anything_else(tmp_path):
     github = MockRepository(tmp_path, {"a": "0\n"})
-    github.side("feature/a", "dev", "Add a", {"a": "1\n"})
     github.stage("0.1.0")
-    staging = github.pr("dev", "test/0.1.0", "Bring dev in")
+    github.side("feature/a", "dev", "Add a", {"a": "1\n"})
+    staging = github.pr("dev", "test/0.1.0", "Bring a into 0.1.0")
     github.auto_merge_paused = True
 
     github.merge(staging, "squash")                                   # the wrong button
 
     (repair,) = github.pulls(head=f"repair/{staging}")
-    assert repair.title == f"History repair for #{staging}"
+    assert f"#{staging}" in repair.title
+    # CD's repair commit is one line, like every commit on a mainline.
+    (line,) = github.origin.message(f"refs/heads/repair/{staging}").strip().splitlines()
+    assert f"#{staging}" in line
     assert repair.auto_merge
     assert github.verdict(repair.number)["merge"] == "merge"
     assert github.candidates("0.1.0") == ["v0.1.0-rc1"]              # no candidate until it is repaired
@@ -388,9 +471,9 @@ def test_a_squash_between_mainlines_is_repaired_before_anything_else(tmp_path):
 
 def test_a_repair_whose_auto_merge_is_refused_warns_and_is_merged_by_hand(tmp_path):
     github = MockRepository(tmp_path, {"a": "0\n"})
-    github.side("feature/a", "dev", "Add a", {"a": "1\n"})
     github.stage("0.1.0")
-    staging = github.pr("dev", "test/0.1.0", "Bring dev in")
+    github.side("feature/a", "dev", "Add a", {"a": "1\n"})
+    staging = github.pr("dev", "test/0.1.0", "Bring a into 0.1.0")
     github.api.auto_merge_refusal = "Resource not accessible by integration"
 
     github.merge(staging, "squash")                                   # the wrong button

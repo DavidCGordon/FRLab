@@ -15,9 +15,9 @@ Audit the source tree, tests, examples, `docs/`, `.claude/`, `CLAUDE.md`, and re
 
 ## Workflow
 
-1. Read `CLAUDE.md` and `docs/Theory_Map.md`.
+1. Read `CLAUDE.md` and `docs/contributing/Theory_Map.md`.
 2. Inventory source modules, public classes and functions, docstrings, tests, examples, theory documents, architecture documents, convention documents, skills, agents, and cross-references.
-3. For each mathematically sensitive module, read every document mapped by `docs/Theory_Map.md` before evaluating its documentation.
+3. For each mathematically sensitive module, read every document mapped by `docs/contributing/Theory_Map.md` before evaluating its documentation.
 4. Inspect Git history when available:
    - `git log --oneline -- <path>` for relevant changes and prior intent.
    - `git blame <path>` for the origin of a claim or convention.
@@ -27,11 +27,11 @@ Audit the source tree, tests, examples, `docs/`, `.claude/`, `CLAUDE.md`, and re
    - changed signatures, imports, paths, or public behavior;
    - mathematical conventions, coefficient ordering, polynomial orientation, shift direction, field bases, recurrence identities, and invariants;
    - claims that experiments or tests disprove;
-   - missing or stale links and `docs/Theory_Map.md` entries;
+   - missing or stale links and `docs/contributing/Theory_Map.md` entries;
    - documentation files that mix unrelated topics or have become oversized.
 6. Use the cheapest focused test, probe, type check, or executable example to distinguish competing interpretations. Record whether each conclusion is verified, historical, intended, or unresolved.
-7. Update all affected surfaces in one focused change: implementation docstrings, theory or architecture docs, conventions, examples, tests, agent/skill guidance, and `docs/Theory_Map.md` pointers as applicable.
-8. Prefer concise, topic-specific documents in `docs/theory/`, `docs/architecture/`, and `docs/conventions/`. Split catch-all documents when necessary and add cross-links from the index and affected source docstrings.
+7. Update all affected surfaces in one focused change: implementation docstrings, theory or architecture docs, conventions, examples, tests, agent/skill guidance, and `docs/contributing/Theory_Map.md` pointers as applicable.
+8. Prefer concise, topic-specific documents in `docs/theory/`, `docs/architecture/`, and `docs/theory/conventions/`. Split catch-all documents when necessary and add cross-links from the index and affected source docstrings.
 9. Validate changed examples, links, headings, and focused tests. Re-run the audit for references to renamed or corrected material.
 
 ## Editing Rules
