@@ -12,8 +12,9 @@ PRs, so the copy of cd.yml that runs arrived through a merged PR; it runs
 main's copy of the tooling, never a PR's code, and never writes event text (a
 branch name, a PR title) into a shell script.
 
-publish.yml runs only for a release tag, so the copy that runs is a release
-commit's, on main. It holds no secret: the GitHub Release uses its run's own
+publish.yml runs for a release tag, so the copy that runs is a release
+commit's, on main, and for a candidate tag, for which it only builds and
+benchmarks, with tokens that can only read. It holds no secret: the GitHub Release uses its run's own
 token, and PyPI trusts it through a short-lived identity token, only in the
 upload job. See docs/contributing/: "CI: checks on every PR" (CI Checks.md),
 "CD: what happens on a push" and "Publishing" (CD and Publishing.md), and
@@ -258,32 +259,39 @@ def test_cd_runs_a_job_only_when_prepare_says_it_has_something_to_do():
 
 # ── publish.yml ──────────────────────────────────────────────────────────────
 
-def test_publishing_starts_only_for_a_release_tag():
+def test_publish_starts_for_release_and_candidate_tags_and_publishes_only_releases():
+    # A candidate, v0.4.0-rc2, is built and benchmarked; only a release is
+    # published, and the two jobs that publish check the tag themselves.
     trigger = _trigger(PUBLISH)
-    assert "tags: ['v[0-9]+.[0-9]+.[0-9]+']" in trigger                    # never a candidate, v0.4.0-rc2
+    assert "tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+']" in trigger
     assert "branches" not in trigger
-    for name, job in _jobs(PUBLISH).items():
-        assert "!contains(github.ref_name, '-rc')" in "\n".join(job), name    # and each job checks again
+    jobs = _jobs(PUBLISH)
+    for name in ("release", "pypi"):
+        assert "!contains(github.ref_name, '-rc')" in "\n".join(jobs[name]), name
+    # What runs for a candidate can write nothing.
+    for name, job in jobs.items():
+        if "!contains(github.ref_name, '-rc')" not in "\n".join(job):
+            assert name in ("build", "benchmark"), name
+            assert not _writes(job), name
 
 
 def test_publishing_holds_no_secret_and_writes_only_where_it_must():
     assert not [line for line in _code(PUBLISH) if "secrets." in line or "secrets[" in line]
     jobs = _jobs(PUBLISH)
-    assert sorted(jobs) == ["benchmark", "build", "pypi", "record-benchmarks", "release"]
+    assert sorted(jobs) == ["benchmark", "build", "pypi", "release"]
     assert _writes(jobs["build"]) == []
     # The GitHub Release, and closing the issues it fixes, with the run's own token.
     assert sorted(_writes(jobs["release"])) == ["contents: write", "issues: write"]
     # PyPI's trusted publishing: a short-lived identity token, in this job only.
     assert _writes(jobs["pypi"]) == ["id-token: write"]
-    # The benchmarks run the release's code, so they can only read; attaching
-    # their results to the Release is a separate job that runs no code.
-    assert _writes(jobs["benchmark"]) == []
-    assert _writes(jobs["record-benchmarks"]) == ["contents: write"]
+    # The benchmarks run the tagged commit's code, so they can only read: the
+    # code, and the runs whose results they compare with.
+    assert sorted(_grants(jobs["benchmark"])) == ["actions: read", "contents: read"]
 
 
-def test_the_benchmarks_time_the_release_s_wheel_and_a_job_that_runs_no_code_records_them():
+def test_the_benchmarks_time_the_built_wheel_against_the_release_before_s_own_run():
     # See docs/contributing/Benchmarks.md. The benchmark job installs the wheel
-    # this run built -- what the release ships -- and runs the tagged commit's
+    # this run built -- what a release ships -- and runs the tagged commit's
     # benchmarks/ against it, inside a limit that a 30-minute budget allows.
     jobs = _jobs(PUBLISH)
     benchmark = "\n".join(jobs["benchmark"])
@@ -295,13 +303,15 @@ def test_the_benchmarks_time_the_release_s_wheel_and_a_job_that_runs_no_code_rec
     assert "python -m benchmarks run" in benchmark
     assert "timeout-minutes: 30" in benchmark
     assert "cache" not in benchmark                                       # Publish uses no cache
-    # The record job waits for both the Release and the results, and holds only
-    # its own run's artifact: no checkout, so no code of anyone's runs there.
-    record = "\n".join(jobs["record-benchmarks"])
-    assert "needs: [release, benchmark]" in record
-    assert "actions/checkout" not in record
-    assert "name: benchmarks" in record
-    assert "gh release upload" in record
+    # The results are this run's artifact, kept as long as GitHub allows, and
+    # the baseline is the release before's: only from a push run of this
+    # workflow at that tag's commit, so a PR's CI run cannot supply one.
+    assert "name: benchmarks" in benchmark
+    assert "retention-days: 90" in benchmark
+    assert "--workflow publish.yml --event push" in benchmark
+    assert 'select(.headSha == \\"$commit\\")' in benchmark
+    assert "gh run download" in benchmark
+    assert "gh release" not in benchmark                                  # nothing is attached to a Release
 
 
 def test_the_package_is_built_once_from_the_tag_and_pypi_waits_until_it_is_set_up():

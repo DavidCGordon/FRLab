@@ -94,8 +94,19 @@ still checked by CI on its PR, tagged by CD once it reaches `main`, and can be
 shared before that with a candidate tagged by hand.
 
 **Why is publishing a separate workflow?**
-So that PyPI trusts one small file, `publish.yml`, which starts only for a
+So that PyPI trusts one small file, `publish.yml`, which publishes only for a
 release tag, and so that nothing in CD can ever publish. A workflow that CD
 called would not do: PyPI's trusted publishing does not accept a reusable
 workflow. Release tags are made only by CD, on commits of `main`, and never
-move, so the copy of `publish.yml` that runs is always one merged into `main`.
+move, so the copy of `publish.yml` that publishes is always one merged into
+`main`. A candidate tag starts it too, but then only its build and benchmark
+jobs run, and neither can write.
+
+**Why are the benchmarks in Publish, not CD?**
+Because CD handles one push per branch at a time, and GitHub keeps only one
+run waiting: a third push cancels the waiting one. A 16-minute benchmark
+inside CD's run would hold up the next merge's tag and cleanup by that long,
+and two quick merges into a test branch could cancel one of them outright,
+losing its candidate tag and leaving its side branch undeleted. Publish
+starts from the tags CD pushes, has no such queue, and so benchmarks every
+candidate and release without delaying CD.

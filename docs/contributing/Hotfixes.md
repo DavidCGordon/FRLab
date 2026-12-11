@@ -22,7 +22,11 @@
    git push origin v0.4.1-rc1
    ```
    Nothing publishes a candidate, and no tag can be moved or deleted once
-   pushed. Otherwise, testers install the hotfix by its commit (see
+   pushed. The tag starts Publish, which benchmarks the candidate against
+   the release before (see [Benchmarks](Benchmarks.md)), and the copy of
+   `publish.yml` that runs is the tagged commit's: hotfix branches take
+   pushes directly, so before tagging, check what the branch changes under
+   `.github/`. Otherwise, testers install the hotfix by its commit (see
    [Versions](Releasing.md#versions)).
 6. When the checks pass, use **Squash and merge**.
 7. **(CD)** On the push to `main`:

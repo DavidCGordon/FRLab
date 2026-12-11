@@ -68,13 +68,16 @@ GitHub runs a different copy of a workflow file depending on what starts it:
 | CI | a PR (`pull_request_target`) | `main`'s, whatever the PR's base |
 | CD | a push to `dev`, a test branch or `main` | the pushed commit's |
 | Publish | a release tag | the tagged commit's, which is on `main` |
+| Publish | a candidate tag | the tagged commit's: on a test branch if CD tagged it, on a hotfix branch if an admin did |
 
-So every copy that runs arrived through a merged PR. CD runs only on branches
+So every copy that runs arrived through a merged PR, except a hand-tagged
+hotfix candidate's, which an admin chose to tag. CD runs only on branches
 that take changes through PRs, and holds the App's key only there; it does
 not run on hotfix branches, because people push to those directly, and a copy
-of `cd.yml` edited on one would otherwise run with the key. Publish runs only
-for release tags, which only CD creates, on commits of `main`. CD's jobs also
-check out `main` and run `main`'s copy of the tooling.
+of `cd.yml` edited on one would otherwise run with the key. Publish runs for
+release tags, which only CD creates, on commits of `main`, and for candidate
+tags, for which it only builds and benchmarks, with tokens that can only
+read. CD's jobs also check out `main` and run `main`'s copy of the tooling.
 
 A change to CI, or to the tooling, takes effect when it reaches `main`, with
 the next release; one that cannot wait ships as a hotfix. Anyone with write
@@ -84,8 +87,11 @@ is what narrows that further.
 ## Publishing
 
 The workflow **Publish** (`publish.yml`) starts when a release tag, `vM.m.p`,
-is pushed. CD pushes it when a release or a hotfix reaches `main`. Publish
-never starts for a candidate tag, and every job in it checks that again.
+or a candidate tag, `vM.m.p-rcN`, is pushed. CD pushes a release tag when a
+release or a hotfix reaches `main`, and a candidate tag for each PR merged
+into a test branch. For a release, all four jobs below run. For a candidate,
+named **Benchmark: vM.m.p-rcN**, only build and benchmark do: release and
+pypi check the tag themselves and are skipped, so nothing is published.
 
 1. **build**: builds the sdist and wheel from the tagged commit, with its whole
    history, so they take the tag's version. This job holds nothing that can
@@ -101,16 +107,15 @@ never starts for a candidate tag, and every job in it checks that again.
    [Repository setup](Repository%20Setup.md)). PyPI never accepts the same version
    twice, so a rerun skips files already there.
 4. **benchmark**: installs the built wheel and times it on the library's main
-   workloads, compared with the release before, which is the run's summary.
-   It runs the release's code with a token that can only read, takes about 16
+   workloads, compared with the release before, whose results it downloads
+   from that release's own Publish run. The report is the run's summary, and
+   the results are the run's artifact `benchmarks`, kept for 90 days. It runs
+   the tagged commit's code with a token that can only read, takes about 16
    minutes, and nothing waits for it. See [Benchmarks](Benchmarks.md).
-5. **record-benchmarks**: once the Release and the results both exist, attaches
-   `benchmarks.json` and `benchmarks.md` to the Release, where the next
-   release's run finds them. It checks out nothing, so it runs no code.
 
 Publish holds no secret. Candidates, whether CD tagged them on a test branch or
-an admin tagged them by hand on a hotfix branch, are never published: install
-one by its tag.
+an admin tagged them by hand on a hotfix branch, are benchmarked and never
+published: install one by its tag.
 
 ## Documentation site
 

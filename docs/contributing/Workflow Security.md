@@ -14,7 +14,7 @@ rule closes each:
 |---|---|---|
 | Running the PR's code | A privileged job checks out a PR and installs, builds, tests or imports it, so the PR's code runs with whatever the job holds. | Only CI's code checks run a PR's code, and they hold no secret and a token that can only read. `branch-policy` reads the PR's branches, commits and files as git objects, parses them as data, and never checks out the PR. Every CD job checks out `main` and runs `main`'s copy of the tooling, never a PR's (see [Which copy runs](CD%20and%20Publishing.md#which-copy-runs)). |
 | Command injection through event text | A PR title or branch name written into a `run:` script with `${{ … }}` is executed by the shell. Git allows `$`, `(`, `)`, `;` and `\|` in branch names, and a fork's branches are not bound by this repository's rulesets, so `feature/$(curl …)` can arrive in a PR. | Event text never appears in a script. It reaches scripts only as environment variables, read by Python as data. `branch-policy` also rejects branch names containing anything but letters, digits, `.`, `_`, `-` and `/`. |
-| Trusting what a PR's run produced | A privileged job uses a cache or artifact that a PR's run wrote, or acts on a `workflow_run` event that a fork's PR triggered. | CI's runs can read the default branch's cache, never write it. CD and Publish use no cache, and Publish downloads only the artifacts its own run built. No workflow runs on `workflow_run`. CD runs on `push`, and a fork cannot push to this repository: a fork's `test/0.4.0` lives in the fork. |
+| Trusting what a PR's run produced | A privileged job uses a cache or artifact that a PR's run wrote, or acts on a `workflow_run` event that a fork's PR triggered. | CI's runs can read the default branch's cache, never write it. CD and Publish use no cache. Publish downloads only the artifacts its own run built, and one other: the release before's benchmark results, from that release's own Publish run, which it finds as a push run of `publish.yml` at that tag's commit, so no PR's run can supply it; it reads them as numbers, and runs nothing from them. No workflow runs on `workflow_run`. CD runs on `push`, and a fork cannot push to this repository: a fork's `test/0.4.0` lives in the fork. |
 
 Further layers, so that a single mistake does not expose anything:
 
@@ -22,10 +22,11 @@ Further layers, so that a single mistake does not expose anything:
   default (`permissions: {}`), and each job declares only what it needs. Each
   token minted from the App asks only for the permissions its job needs. CD's
   `prepare` job, which only reads, holds no key at all: it uses the run's own
-  read-only token. Publish's `benchmark` job runs the release's code, so its
-  token can only read; attaching its results to the Release is a separate
-  job, `record-benchmarks`, that checks nothing out. `actions/checkout` runs
-  with `persist-credentials: false`, so no token is left in `.git/config`.
+  read-only token. Publish's `benchmark` job runs the tagged commit's code, so
+  its token can only read: the code, and the runs whose results it compares
+  with. For a candidate tag, Publish runs only that job and the build, neither
+  of which can write. `actions/checkout` runs with `persist-credentials:
+  false`, so no token is left in `.git/config`.
 - **No stored PyPI credential.** Publish uploads through trusted publishing
   (see [Publishing](CD%20and%20Publishing.md#publishing)), with a short-lived identity token that only
   its `pypi` job may request. That job checks out no code.
@@ -63,9 +64,10 @@ guard against mistakes rather than against the author.
 workflow other than CI, CD and Publish; a secret named in CI or Publish; a CI
 job that runs a PR's code without waiting for the policy and the approval; a
 write permission beyond the policy's `checks: write` in CI, or beyond what
-Publish's release, `pypi` and `record-benchmarks` jobs need; a Publish
-benchmark job that can write, or a `record-benchmarks` job that checks
-anything out; a CD job that uses the App's key other
+Publish's release and `pypi` jobs need; a Publish job that runs for a
+candidate tag and can write, or one that publishes without checking the tag;
+a benchmark baseline taken from any run but the release before's own Publish
+run; a CD job that uses the App's key other
 than to mint a token, or checks out anything but `main`; a key in CD's
 `prepare` job; a CD trigger on a deleted branch; event text written into a
 script; or an action not pinned to a commit.

@@ -37,8 +37,8 @@ these pages and raise it.
    checks every PR. CD reacts to every push to a mainline: it repairs, tags,
    opens PRs, and deletes merged side branches; it never pushes commits to
    `dev`, a test branch, or `main`. Publish turns each release tag into a
-   GitHub Release and a release on PyPI, and benchmarks it. Candidates are
-   never published.
+   GitHub Release and a release on PyPI, and benchmarks every release and
+   candidate. Candidates are never published.
 
 ## The branches
 

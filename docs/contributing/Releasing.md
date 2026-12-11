@@ -114,6 +114,12 @@ pip install "frlab @ git+https://github.com/DavidCGordon/FRLab@v0.4.0-rc2"
 ```
 It reports its version as `0.4.0rc2`.
 
+Each candidate is also benchmarked: its tag starts a run named
+**Benchmark: v0.4.0-rc2** in the Actions tab, whose summary compares the
+candidate's speed with the latest release before 0.4.0, and whose
+artifact `benchmarks` holds the results. A regression found there can still
+be fixed before the release ships. See [Benchmarks](Benchmarks.md).
+
 ## 6. Ship it
 
 1. Open a PR with base `main` and compare `test/0.4.0`, from

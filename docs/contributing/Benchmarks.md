@@ -1,8 +1,10 @@
 # Benchmarks
 
 The benchmarks time the library's main workloads, so that one release's speed
-can be compared with another's. They live in `benchmarks/` at the repository
-root, outside the package, and Publish runs them for every release.
+can be compared with another's, and a candidate's with the release before it
+while there is still time to act on it. They live in `benchmarks/` at the
+repository root, outside the package, and run for every release and every
+candidate.
 
 ## What is measured
 
@@ -88,21 +90,36 @@ written. The Publish job's own limit is 30 minutes.
 
 ## Where the results go
 
-In the Publish run for a release `vM.m.p`:
+Every candidate tag, `vM.m.p-rcN`, and every release tag, `vM.m.p`, starts the
+workflow Publish. CD pushes those tags: a candidate each time a PR merges into
+the test branch, and the release when it reaches `main` (see
+[CD and publishing](CD%20and%20Publishing.md)). For a candidate the run is
+named **Benchmark: vM.m.p-rcN**, and only builds and benchmarks; nothing is
+published.
 
-1. **benchmark** installs the wheel that the run's build job made, which is
-   the file the release ships, and runs the benchmarks of the tagged commit
-   against it. It downloads `benchmarks.json` from the GitHub Release of the
-   release before, the highest `vM.m.p` tag below this one, and compares with
-   it. The comparison is the run's summary, under **Benchmark**.
-2. **record-benchmarks** attaches `benchmarks.json` and `benchmarks.md` to the
-   release's GitHub Release, where the next release's run finds them.
+The run's **benchmark** job installs the wheel that the run's build job made,
+which for a release is the file it ships, and runs the benchmarks of the
+tagged commit against it. It compares the results with the **release before**:
+the highest `vM.m.p` tag below the tag's version, so both `v0.4.1-rc2` and
+`v0.4.1` are compared with `v0.4.0`. Each candidate of a release is therefore
+compared with the same baseline, the release its users have now.
 
-Release assets do not expire, so every release's results stay available for
-later comparison. Nothing waits for the benchmarks: the release and the PyPI
-upload finish first, and a failed benchmark fails only these two jobs. A
-failed run leaves no `benchmarks.json` on its release, and the next release is
-then compared with nothing.
+The results are in two places on the run's page in the Actions tab:
+
+- the **summary**, under **Benchmark**: the report, as a table, with the
+  comparison;
+- the **artifact** `benchmarks`: `benchmarks.json`, the data, and
+  `benchmarks.md`, the report.
+
+GitHub keeps an artifact for 90 days, its maximum, so results are not kept
+for good. The release before's results are its own Publish run's artifact, so
+a release more than 90 days after the one before it is compared with nothing,
+and its report says so; so is one whose release before predates the
+benchmarks, or whose benchmarks failed. To keep a release's results longer,
+download its artifact.
+
+Nothing waits for the benchmarks: the release and the PyPI upload finish
+first, and a failed benchmark fails only its own job.
 
 ## Reading a comparison
 
@@ -129,8 +146,8 @@ python -m benchmarks compare old.json new.json        # Markdown, to stdout
 ```
 
 To compare two versions on your own machine, run the benchmarks with each
-version installed, then `compare` the two files. A release's own results are
-on its GitHub Release, under Assets.
+version installed, then `compare` the two files. A release's or candidate's
+own results are its Publish run's `benchmarks` artifact, for 90 days.
 
 ## Adding or changing a benchmark
 
