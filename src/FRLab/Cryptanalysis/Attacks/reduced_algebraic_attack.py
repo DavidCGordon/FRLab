@@ -47,6 +47,10 @@ class RAAOfflineData:
     :ivar num_vars: The number of monomials indexed.
     :ivar keystream_needed: How many keystream bits the online phase needs.
     :ivar margin: The extra equations generated beyond the linear complexity.
+    :ivar init_rounds: The clock time of the first equation: row i of the
+        equations is the one at clock ``init_rounds + i``. The online phase
+        takes the keystream from clock 0, as NAA's does, and reads it from
+        this clock on.
     """
     idx_to_comb: dict[int, tuple[int, ...]]
     comb_to_idx: dict[tuple[int, ...], int]
@@ -55,6 +59,7 @@ class RAAOfflineData:
     num_vars: int
     keystream_needed: int
     margin: int
+    init_rounds: int = 0
 
 
 @log.stage("Offline phase (Reduced Algebraic Attack)")
@@ -184,6 +189,7 @@ def RAA_offline(
         num_vars = multiple_eqs.num_vars,
         keystream_needed = keystream_needed,
         margin = margin,
+        init_rounds = init_rounds,
     )
 
 
@@ -203,10 +209,13 @@ def RAA_online(
 
     # unpack attack_data
     num_vars = attack_data.num_vars
-    num_eqs = attack_data.keystream_needed
-
     annihilator_eqs = attack_data.annihilator_equations
     multiple_eqs = attack_data.multiple_equations
+    # Row i is the equation at clock init_rounds + i, and the keystream runs
+    # from clock 0: pair each row with its own clock's bit. The solver checks
+    # candidates against the whole keystream, from clock 0.
+    num_eqs = len(multiple_eqs)
+    aligned = np.asarray(keystream)[attack_data.init_rounds:]
 
     comb_to_idx = attack_data.comb_to_idx
     idx_to_comb = attack_data.idx_to_comb
@@ -228,7 +237,7 @@ def RAA_online(
     for eq_idx in range(num_eqs):
         coef_vector = np.zeros([num_vars], dtype="uint8")
         coef_vector ^= multiple_eqs[eq_idx]
-        coef_vector ^= keystream[eq_idx] * annihilator_eqs[eq_idx]
+        coef_vector ^= aligned[eq_idx] * annihilator_eqs[eq_idx]
 
         if insert_eq(coef_vector, eq_idx):
             break

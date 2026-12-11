@@ -1,0 +1,119 @@
+name: Benchmark
+run-name: "Benchmark: ${{ github.ref_name }}"
+
+# Times every release and every candidate on the library's main workloads
+# (benchmarks/), and compares each with the release before. See
+# docs/contributing/Benchmarks.md.
+#
+# It starts for a release tag, vM.m.p, and a candidate tag, vM.m.p-rcN, which
+# is to say for whatever CD tags, or an admin tags by hand: a candidate on a
+# hotfix branch is benchmarked when an admin chooses to tag one. It runs on
+# its own, alongside Publish and after CD's run has finished, so nothing waits
+# for it, and a benchmark that fails or hangs holds up no tag, PR or release.
+# Each tag gets its own run, on its own runner: there is no concurrency group,
+# so no run waits for or cancels another.
+#
+# The copy of this file that runs is the tagged commit's. Release tags are
+# CD's, on commits of main; candidate tags are CD's, on a test branch's
+# commits, which came in through PRs, or an admin's, on a hotfix commit the
+# admin chose. It holds no secret, its token can only read, and it publishes
+# nothing: the results are the run's summary and its artifact.
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+']
+
+permissions: {}
+
+jobs:
+  benchmark:
+    name: Benchmark
+    runs-on: ubuntu-latest
+    # The run takes about 80 minutes and stops itself at 110
+    # (benchmarks/__main__.py), reporting what it measured; this limit is for
+    # a hang. Public repositories' runners are free, and a job may run for six
+    # hours.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # To find the release before's run and download its results.
+      actions: read
+    steps:
+      # The tagged commit, with every tag: setuptools-scm reads the version
+      # from them, and the next step finds the release before among them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # A wheel built from the tagged commit, as Publish builds the release's,
+      # and installed: src/ is not on the path, so `import FRLab` finds only
+      # the installed copy.
+      - name: Build and install the wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir "$RUNNER_TEMP/dist"
+          pip install "$RUNNER_TEMP"/dist/*.whl
+          pip list
+
+      # The release before is the highest vM.m.p tag below this tag's
+      # version: for v0.4.1 and for v0.4.1-rc2 alike, the release v0.4.0. Its
+      # results are the `benchmarks` artifact of its own run of this
+      # workflow, found as a push run of benchmark.yml on that tag at that
+      # tag's commit, so no other run's artifact can stand in (a PR's CI run
+      # could upload one by that name). They are missing if the release
+      # predates the benchmarks, if they failed, or once the artifact has
+      # expired, after 90 days.
+      - name: Fetch the release before's results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG%%-rc*}"
+          previous="$({ git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$'; echo "$version"; } \
+            | sort -u -V | awk -v version="$version" '$0 == version { print last; exit } { last = $0 }')"
+          if [ -z "$previous" ]; then
+            echo "No release before $TAG to compare with."
+            exit 0
+          fi
+          commit="$(git rev-list -n 1 "$previous")"
+          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow benchmark.yml --event push \
+            --branch "$previous" --limit 20 --json databaseId,headSha \
+            --jq "[.[] | select(.headSha == \"$commit\")][0].databaseId // empty")"
+          if [ -n "$run" ] && gh run download "$run" --repo "$GITHUB_REPOSITORY" \
+              --name benchmarks --dir "$RUNNER_TEMP/baseline"; then
+            echo "Comparing with $previous (run $run)."
+          else
+            echo "No results from $previous to compare with: it predates the benchmarks," \
+              "they failed, or its artifact has expired."
+          fi
+
+      - name: Run the benchmarks
+        run: |
+          baseline=()
+          if [ -f "$RUNNER_TEMP/baseline/benchmarks.json" ]; then
+            baseline=(--baseline "$RUNNER_TEMP/baseline/benchmarks.json")
+          fi
+          status=0
+          python -m benchmarks run --out benchmarks.json --markdown benchmarks.md "${baseline[@]}" || status=$?
+          if [ -f benchmarks.md ]; then
+            cat benchmarks.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
+      # A later run reads benchmarks.json from here, as its baseline. 90 days
+      # is the longest GitHub keeps an artifact.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmarks
+          path: |
+            benchmarks.json
+            benchmarks.md
+          if-no-files-found: error
+          retention-days: 90

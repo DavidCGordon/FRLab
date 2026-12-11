@@ -157,7 +157,7 @@ def test_generated_c_compiles_and_agrees_with_eval(tmp_path):
         "}\n"
     )
     source, binary = tmp_path / "generated.c", tmp_path / "generated"
-    source.write_text(program)
+    source.write_text(program, encoding="utf-8")
     subprocess.run(["cc", "-std=c99", "-o", str(binary), str(source)], check=True)
     rows = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout.split()
 
@@ -254,7 +254,7 @@ def test_write_vhdl_declares_every_signal_it_assigns(tmp_path):
     F = FeedbackFunction([XOR(shared, x[2], shared), AND(shared, x[3]), x[1], x[0]])
     path = tmp_path / "fpr.vhd"
     F.write_VHDL(str(path))
-    vhdl = path.read_text()
+    vhdl = path.read_text(encoding="utf-8")
 
     declared = set()
     for line in vhdl.splitlines():

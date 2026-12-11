@@ -24,6 +24,7 @@ beneath it:
 Linear complexity estimate
 |   Root expressions
 |   Root expressions finished: 0.00 s
+|
 |   Evaluating bounds
 |   |   Bit 0: linear complexity between 16.374 and 18
 |   Evaluating bounds finished: 0.00 s

@@ -22,7 +22,7 @@ def test_files_written_before_the_mixin_still_load():
     entry re-saves identically -- except that the CMPR entry no longer carries
     `blocks`, which has since become a cached property (derived from fn_list,
     so it is not written). The recomputed value matches the one stored."""
-    stored = json.loads(Path(__file__).with_name("pre_mixin_cmpr.json").read_text())
+    stored = json.loads(Path(__file__).with_name("pre_mixin_cmpr.json").read_text(encoding="utf-8"))
     (C,) = parse_JSON(stored)
     assert isinstance(C, CMPR)
     assert C.size == 12

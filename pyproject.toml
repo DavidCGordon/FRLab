@@ -34,18 +34,26 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Scientific/Engineering :: Mathematics",
     "Topic :: Security :: Cryptography",
 ]
+# Each floor is the release CI last tested against, not the oldest that might
+# work: older releases are untested here, and numba 0.68 (with llvmlite 0.50)
+# is the first with wheels for every supported Python. Raise a floor when the
+# code comes to need a newer release, or when a new Python needs one.
 dependencies = [
-    "numba",
-    "numpy",
-    "galois",
-    "python-sat",
+    "numba>=0.68",
+    "numpy>=2.5",
+    "galois>=0.4.13",
+    # python-sat publishes every release as a .dev version; naming one in the
+    # floor is also what lets pip pick them.
+    "python-sat>=1.9.dev27",
     # integer factorization in Tools/AlgClosure/NumberTheory.py
-    "sympy",
+    "sympy>=1.14",
     # live progress bars and nested output (FRLab.Reporting)
-    "rich"
+    "rich>=15.0",
 ]
 
 [project.urls]
@@ -54,10 +62,13 @@ Issues = "https://github.com/DavidCGordon/FRLab/issues"
 Changelog = "https://github.com/DavidCGordon/FRLab/releases"
 
 [project.optional-dependencies]
-dev = ["pytest"]
+# pytest-xdist runs the suite in parallel: `pytest -n auto`, as CI does.
+dev = ["pytest>=9.2", "pytest-xdist>=3.8"]
 # The documentation site: `sphinx-build -b html docs docs/_build/html`.
 # myst-parser reads the Markdown in docs/; furo is the theme.
-docs = ["sphinx>=8.2", "myst-parser", "furo"]
+# Every floor here must install on the oldest supported Python (requires-python):
+# Sphinx 9.2 needs Python 3.13, so the floor is 9.1, the newest for 3.12.
+docs = ["sphinx>=9.1", "myst-parser>=5.2", "furo>=2025.12.19"]
 # Advisory only -- the CI job that uses these never blocks a merge.
 #
 # Both are pinned exactly. The job reports counts rather than findings, on the
@@ -66,7 +77,7 @@ docs = ["sphinx>=8.2", "myst-parser", "furo"]
 # Ruff in particular resolves `lint.select` to a default set that has grown
 # across versions, so the pin fixes which rules run as well as how they behave.
 # Bumping either is a deliberate commit whose diff is the count that moved.
-lint = ["pyright==1.1.414", "ruff==0.16.7"]
+lint = ["pyright==1.1.414", "ruff==0.17.6"]
 
 [tool.setuptools_scm]
 # A tagged commit gets exactly its tag's version: v0.4.0 is 0.4.0, v0.4.0-rc2 is
@@ -91,6 +102,9 @@ where = ["src"]
 # .github/scripts/tests covers the release tooling, which changes through PRs
 # like the library does, so plain `pytest` and the CI gate check it too.
 testpaths = ["test", ".github/scripts/tests"]
+# The repository root, so that tests can import the benchmarks (benchmarks/),
+# which are not part of the installed package.
+pythonpath = ["."]
 python_files = ["test_*.py", "*_test.py"]
 python_functions = ["test_*"]
 # Fail on an unregistered marker instead of silently ignoring it, so a typo in
@@ -109,6 +123,12 @@ markers = [
 [tool.ruff]
 # Marks FRLab as first-party so isort separates it from site-packages.
 src = ["src", "test"]
+
+[tool.pyright]
+# Type-check against the oldest supported Python, as ruff does (it reads
+# requires-python). Pyright otherwise targets the interpreter that runs it,
+# which in CI is the newest, and would accept APIs 3.12 does not have.
+pythonVersion = "3.12"
 
 [tool.ruff.lint]
 # Families ruff's default set only samples, completed deliberately. Each was
@@ -162,6 +182,9 @@ section-order = [
     "first-party",
     "local-folder",
 ]
+# The benchmarks (benchmarks/) live at the repository root, outside the
+# package; they sort with first-party code, after the library's own groups.
+known-first-party = ["benchmarks"]
 
 [tool.ruff.lint.isort.sections]
 # The package root and cross-cutting infrastructure.

@@ -68,8 +68,10 @@ GitHub runs a different copy of a workflow file depending on what starts it:
 | CI | a PR (`pull_request_target`) | `main`'s, whatever the PR's base |
 | CD | a push to `dev`, a test branch or `main` | the pushed commit's |
 | Publish | a release tag | the tagged commit's, which is on `main` |
+| Benchmark | a release or candidate tag | the tagged commit's: on `main`, on a test branch, or, for a candidate an admin tagged by hand, on a hotfix branch |
 
-So every copy that runs arrived through a merged PR. CD runs only on branches
+So every copy that runs arrived through a merged PR, except a hand-tagged
+hotfix candidate's Benchmark, which an admin chose to start. CD runs only on branches
 that take changes through PRs, and holds the App's key only there; it does
 not run on hotfix branches, because people push to those directly, and a copy
 of `cd.yml` edited on one would otherwise run with the key. Publish runs only
@@ -104,6 +106,21 @@ never starts for a candidate tag, and every job in it checks that again.
 Publish holds no secret. Candidates, whether CD tagged them on a test branch or
 an admin tagged them by hand on a hotfix branch, are never published: install
 one by its tag.
+
+## Benchmarking
+
+The workflow **Benchmark** (`benchmark.yml`) starts for every release tag and
+every candidate tag: whatever CD tags, and any hotfix candidate an admin tags
+by hand. It builds a wheel from the tagged commit, times it on the library's
+main workloads, and compares the results with the release before. The report
+is the run's summary, and the results are its artifact `benchmarks`, kept for
+90 days. It takes about 80 minutes, holds no secret, can only read, and
+publishes nothing.
+
+Nothing waits for it: CD's run has finished by the time a candidate's
+benchmark starts, and Publish runs beside a release's. A benchmark that fails
+or hangs fails only its own run, and each tag gets a run of its own. See
+[Benchmarks](Benchmarks.md).
 
 ## Documentation site
 

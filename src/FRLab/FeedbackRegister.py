@@ -228,8 +228,7 @@ class FeedbackRegister(Serializable):
         else:
             generator = self._run_uncompiled(limit)
 
-        for state in generator:
-            yield state
+        yield from generator
 
     def _run_compiled(self, limit: int | None = None) -> Iterator["FeedbackRegister"]:
         """The compiled branch of the `run` method.

@@ -319,7 +319,7 @@ begin
 end run;
 
 """
-        with open(filename, "w") as f:
+        with open(filename, "w", encoding="utf-8") as f:
             f.write(vhdl_str)
 
     def generate_latex(self,
