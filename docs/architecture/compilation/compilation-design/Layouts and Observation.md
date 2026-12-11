@@ -99,6 +99,25 @@ GFNI's affine instruction, which applies an $`8 \times 8`$ bit matrix to bytes
 can be used to transpose $`8 \times 8`$ blocks of bits; that use is unverified
 here.
 
+**As implemented** (`src/FRLab/Compilation/Sliced.py`), the states are taken in
+groups of $`L = 64 W`$, $`W`$ the 64-bit words of the widest vector, as an array
+of shape `(groups, n, W)`: block $`k`$ of group $`g`$ holds cell $`k`$ of states
+$`L g`$ to $`L g + L - 1`$, state $`L g + r`$ at bit $`r \bmod 64`$ of word
+$`\lfloor r / 64 \rfloor`$, and the unused lanes of the last group hold the
+all-zero state. Each bit is moved by its own shift and mask, which numba's
+LLVM vectorizes. Measured on 65,536 states on an AMD Zen 5, this took 0.22 ns
+per bit into the layout and 0.15 ns per bit out. Two alternatives were
+measured and were slower: numpy's `packbits` and `unpackbits` with a
+transpose, at 0.62 and 0.28, and $`8 \times 8`$ tiles transposed by halving
+in a 64-bit word, at 0.19 and 0.37. Each figure moves a byte in memory per
+bit, so the conversion is bound by memory traffic rather than instructions.
+A clock of a batch already in the layout costs 0.04 to 0.15 ns per state for
+the registers measured, so a conversion costs several clocks. That is why
+a batch register (`src/FRLab/BatchRegister.py`) keeps its states in the
+layout between clocks. Unpacking fewer than 8 cells per state, such as a
+function's one output bit, goes a word at a time instead of a state at a time,
+at 0.047 ns per bit against 1.0.
+
 ## Strategies that keep the cells exact
 
 A strategy is **cell-exact** when, after every clock, its internal state

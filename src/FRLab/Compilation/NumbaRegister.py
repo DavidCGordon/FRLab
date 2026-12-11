@@ -177,6 +177,8 @@ def register_numba_type(register_class: type) -> None:
 
 def _parts(register: Any) -> tuple[np.ndarray, np.ndarray, int, int]:
     """Check that a register can be clocked in numba, and give what numba holds of it."""
+    if np.ndim(register._state) != 1:
+        raise ValueError("A batch register cannot be passed into numba; pass a single register")
     compiled = getattr(register.fn, "_compiled", None)
     if compiled is None:
         raise ValueError("Register Feedback Function is not compiled! "

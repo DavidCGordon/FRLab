@@ -30,10 +30,23 @@ from llvmlite import ir
 from numba import njit, types
 from numba.extending import intrinsic
 
+from FRLab.Compilation.Sliced import pack_group, unpack_group
+
 u8 = types.uint8
 u64 = types.uint64
 intp = types.intp
 _period_result = types.Optional(types.Tuple([u64, u64]))
+
+# A batch of states a driver only reads may be read-only, as the states a
+# BatchRegister gives out are; both forms are declared, so that either
+# matches a signature exactly and the call takes numba's fast path.
+_batch = u8[:, ::1]
+_read_only_batch = types.Array(u8, 2, "C", readonly=True)
+
+
+def _for_any_batch(*before, after=()):
+    """The two signatures of a driver reading a batch: writable, and read-only."""
+    return [types.void(*before, batch, *after) for batch in (_batch, _read_only_batch)]
 
 
 def emit_kernel_call(builder: ir.IRBuilder, address: ir.Value, data: list[ir.Value],
@@ -125,7 +138,7 @@ def evaluate(address, width, state):
     return _call_value(address, state)
 
 
-@njit(types.void(intp, intp, u8[:, ::1], u8[:, ::1]), cache=True)
+@njit(_for_any_batch(intp, intp, after=(u8[:, ::1],)), cache=True)
 def step_rows(address, size, states, out):
     """Write the successor of each row of `states` into the same row of `out`."""
     if states.shape[1] != size or out.shape[0] != states.shape[0] or out.shape[1] != size:
@@ -134,7 +147,7 @@ def step_rows(address, size, states, out):
         _call_into(address, states[row], out[row])
 
 
-@njit(types.void(intp, intp, u8[:, ::1], u8[::1]), cache=True)
+@njit(_for_any_batch(intp, intp, after=(u8[::1],)), cache=True)
 def evaluate_rows(address, width, states, out):
     """Write a function's value on each row of `states` into `out`."""
     if states.shape[1] < width or out.shape[0] != states.shape[0]:
@@ -143,7 +156,7 @@ def evaluate_rows(address, width, states, out):
         out[row] = _call_value(address, states[row])
 
 
-@njit(types.void(intp, intp, intp, intp, u8[:, ::1], u8[:, ::1]), cache=True)
+@njit(_for_any_batch(intp, intp, intp, intp, after=(u8[:, ::1],)), cache=True)
 def step_sliced(address, words, width, outputs, states, out):
     """Apply a bit-sliced kernel to every row of `states`, writing row by row into `out`.
 
@@ -157,24 +170,30 @@ def step_sliced(address, words, width, outputs, states, out):
     rows = states.shape[0]
     if states.shape[1] < width or out.shape[0] != rows or out.shape[1] != outputs:
         raise ValueError("the states or out do not have the shape the kernel was compiled for")
+    # one group at a time, so that its bits stay in cache from packing to unpacking
     lanes = 64 * words
     blocks_in = np.zeros((width, words), np.uint64)
     blocks_out = np.zeros((outputs, words), np.uint64)
-    for base in range(0, rows, lanes):
-        count = min(lanes, rows - base)
-        blocks_in[:, :] = 0
-        for r in range(count):
-            word = r >> 6
-            shift = np.uint64(r & 63)
-            row = states[base + r]
-            for k in range(width):
-                blocks_in[k, word] |= np.uint64(row[k] & 1) << shift
+    for first in range(0, rows, lanes):
+        count = min(lanes, rows - first)
+        pack_group(states, first, count, blocks_in)
         _call_into(address, blocks_in, blocks_out)
-        for r in range(count):
-            word = r >> 6
-            shift = np.uint64(r & 63)
-            for j in range(outputs):
-                out[base + r, j] = np.uint8((blocks_out[j, word] >> shift) & np.uint64(1))
+        unpack_group(blocks_out, first, count, out)
+
+
+@njit(types.void(intp, intp, intp, intp, u64[:, :, ::1], u64[:, :, ::1]), cache=True)
+def step_blocks(address, words, width, outputs, blocks, out):
+    """Apply a bit-sliced kernel to every group of a batch that is already bit-sliced.
+
+    `blocks` and `out` are in the layout of `Sliced`, `(groups, bits, words)`:
+    the kernel reads the first `width` blocks of each group of `blocks`, and
+    writes `outputs` blocks into the same group of `out`.
+    """
+    if (blocks.shape[1] < width or blocks.shape[2] != words or out.shape[0] != blocks.shape[0]
+            or out.shape[1] != outputs or out.shape[2] != words):
+        raise ValueError("the blocks do not have the shape the kernel was compiled for")
+    for g in range(blocks.shape[0]):
+        _call_into(address, blocks[g], out[g])
 
 
 @njit(types.void(u8[::1], u8[::1], intp, intp, types.Optional(u64)), cache=True)

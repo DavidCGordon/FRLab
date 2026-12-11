@@ -76,6 +76,8 @@ Compilation/Backends/LLVM.py    → architecture/compilation/compilation-design/
 Compilation/Drivers.py          → architecture/registers/Compiled Evaluation.md §2–3 (the length checks before a kernel runs, the compiled loops and why the update is not inlined into them)
 Compilation/NumbaTypes.py       → architecture/compilation/compilation-design/User Code in Numba.md (the handles inside numba, what a call costs, and why the call on one state is emitted into the caller)
 Compilation/NumbaRegister.py    → architecture/compilation/compilation-design/User Code in Numba.md "Registers inside numba" (the flag, the swap on return, why run yields a view)
+Compilation/Sliced.py           → architecture/compilation/compilation-design/Layouts and Observation.md "Conversions" (the bit-sliced layout's groups and padding, what conversion costs)
+BatchRegister.py                → architecture/compilation/compilation-design/Interface Changes.md "A register holding a batch" (why the states stay sliced between clocks, what each method means for a batch)
 ```
 
 ## BooleanLogic

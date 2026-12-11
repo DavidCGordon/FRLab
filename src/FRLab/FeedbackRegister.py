@@ -21,6 +21,13 @@ class FeedbackRegister(Serializable):
     size: int
 
     #INITIALIATION/DATA:
+    def __new__(cls, seed: Any = None, fn: Any = None, compile: bool = False) -> Self:
+        # a seed with one state per row makes a register holding a batch
+        # (BatchRegister.py); the defaults let pickle and copy call this bare
+        if cls is FeedbackRegister and np.ndim(seed) == 2:
+            return object.__new__(BatchRegister)
+        return object.__new__(cls)
+
     def __init__(self,
         seed: int | list[int] | np.ndarray[tuple[int],np.dtype[np.uint8]],
         fn: FeedbackFunction,
@@ -620,3 +627,6 @@ class FeedbackRegister(Serializable):
 
 # a numba.njit function can take a register, and clock and run it (Compilation/NumbaRegister.py)
 register_numba_type(FeedbackRegister)
+
+# imported last: it subclasses FeedbackRegister, which __new__ returns for a batch
+from FRLab.BatchRegister import BatchRegister

@@ -10,6 +10,7 @@ from FRLab.Reporting import format_duration, get_logger
 from FRLab.BooleanLogic import BooleanFunction
 
 from FRLab.FeedbackFunctions import FeedbackFunction
+from FRLab.FeedbackRegister import FeedbackRegister
 
 from FRLab.Cryptanalysis.Components.EquationGenerators._utils import normalize_output_fn
 
@@ -146,21 +147,20 @@ def CubeEqGenerator(
 
     # variable inits
     num_bits = len(feedback_fn)
-    feedback_fn = feedback_fn.compile()
+    feedback_fn.compile()
     output_fn_list = [fn.compile() for fn in output_fn_list]
 
-    # create arrays for the state values
-    prev_states = np.zeros([len(var_map),num_bits], dtype='uint8')
-    curr_states = np.zeros([len(var_map),num_bits], dtype='uint8')
+    # one state per monomial: its variables set, every other bit zero
+    start_states = np.zeros([len(var_map),num_bits], dtype='uint8')
     for comb,idx in var_map.items():
         for v in comb:
-            curr_states[idx,v] = 1
+            start_states[idx,v] = 1
 
-    # create array to hold evaluations for reuse; each compiled function takes
-    # the whole batch of states at once, one state per row:
+    # the states are clocked together in a batch register, which holds them
+    # bit-sliced, and the output functions are evaluated on them bit-sliced
+    # too, so that a clock never converts the batch out of that layout
+    register = FeedbackRegister(start_states, feedback_fn)
     evaluations = np.zeros([len(var_map),len(output_fn_list)], dtype='uint8')
-    for fn_idx, compiled_output in enumerate(output_fn_list):
-        evaluations[:, fn_idx] = compiled_output(curr_states)
 
     # a generator runs inside its caller's loop, so it logs lines rather than
     # opening a stage of its own
@@ -170,7 +170,9 @@ def CubeEqGenerator(
               len(var_map), format_duration(time.perf_counter() - precomp_time))
 
     eq_vec =  np.zeros([len(output_fn_list),len(var_map)], dtype='uint8')
-    for t in range(limit):
+    for _ in register.run(limit):
+        for fn_idx, compiled_output in enumerate(output_fn_list):
+            evaluations[:, fn_idx] = register._evaluate(compiled_output)
 
         # compiled loop with some DP to reduce number of things to be summed:
         eq_vec = combine_vecs(
@@ -183,13 +185,6 @@ def CubeEqGenerator(
             yield [eq_vec[i] for i in range(len(output_fn_list))]
         else:
             yield eq_vec[0]
-
-
-        # update the current states and evaluations, the whole batch per call:
-        prev_states, curr_states = curr_states, prev_states
-        feedback_fn(prev_states, out=curr_states)
-        for fn_idx, compiled_output in enumerate(output_fn_list):
-            evaluations[:, fn_idx] = compiled_output(curr_states)
 
 # use the subcomb data to combine evaluations:
 @numba.njit(u8[:,:](u8[:,:],u8[:,:],u64[:],u64[:],u64[:,:]))

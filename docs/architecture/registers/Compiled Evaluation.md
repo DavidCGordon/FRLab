@@ -254,18 +254,25 @@ The possible improvements are these:
   exceeds the number of bits it reads and writes, since the transposition into
   and out of the sliced layout costs about one operation per bit moved. It
   helps workloads that clock many states (cube sums, guess verification) and
-  not `period`, which follows one.
+  not `period`, which follows one. A register built on a two-dimensional seed,
+  a `BatchRegister` (`src/FRLab/BatchRegister.py`), keeps its states in the
+  sliced layout between clocks and converts them only when they are read, so
+  the transposition is not paid at every clock: on 65,536 states, a clock costs
+  0.04 to 0.15 ns per state against 1.8 to 14 ns for a call on rows of bytes,
+  and 500 cube sums of a two-term output take 4.5 to 8.3 ms against 111 to
+  531 ms (`registers.batch_cube_sum` and `registers.rows_cube_sum`).
 - **Packed state.** One word per register removes the per-bit loads and
   stores. The measurement above used a shift-based parity and came out level
   with the inlined byte version; a population-count instruction would do
   better, but that was not measured.
 - **Inlining the update into the loops.** Measured and rejected; see section 3.
 - **The cube equation generator's loops.** Done:
-  `Cryptanalysis/Components/EquationGenerators/CubeEqGenerator.py` clocks its
-  whole batch of states with one call, `feedback_fn(prev_states, out=curr_states)`,
-  and evaluates each output function on the batch the same way. The
+  `Cryptanalysis/Components/EquationGenerators/CubeEqGenerator.py` holds its
+  states in a batch register, clocks them all with one call per clock, and
+  evaluates each output function on the register's bit-sliced blocks. The
   `equations.generate_cube_equations` benchmark went from 199.9 ms to 49.7 ms
-  with the rest of this change.
+  when it first clocked the batch with one call, and to 22.8 ms with the
+  batch register.
 
 Cache layout is not a factor at these sizes: a register's state is tens of
 bytes and stays in the first-level cache.

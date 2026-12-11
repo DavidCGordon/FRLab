@@ -5,6 +5,8 @@ from collections import Counter
 import numba
 import numpy as np
 
+from FRLab.BooleanLogic import BooleanFunction
+
 from FRLab.FeedbackRegister import FeedbackRegister
 
 from FRLab.Tools.ClockControlled import (
@@ -218,6 +220,58 @@ def clock_calls(kind):
             reg.clock()
         assert int(reg) == int(expected)
     return run
+
+
+# Cube sums: 2^16 states of a register, clocked 500 times, with the sum over
+# GF(2) of an output x0 + x1 x2 on all of them at every clock, as a cube attack
+# sums its output over a cube of 16 variables
+_CUBE_REGISTERS = {
+    "cube_target_17": targets.cube_target,
+    "fibonacci_32": lambda: targets.fibonacci(32),
+    "cmpr_61": lambda: targets.cmpr("cmpr61"),
+    "tfunction_32": lambda: targets.tfunction(32),
+}
+
+
+def _cube_states(fn):
+    return np.random.default_rng(1).integers(0, 2, (1 << 16, fn.size), dtype=np.uint8)
+
+
+def _cube_sums_by_rows(F, f, states):
+    current, successor = states.copy(), np.empty_like(states)
+    sums = []
+    for _ in range(500):
+        sums.append(np.count_nonzero(f(current)) & 1)
+        F(current, out=successor)
+        current, successor = successor, current
+    return sums
+
+
+@benchmark("500 cube sums over 65,536 states of the {kind} register held by a batch register, bit-sliced "
+           "throughout: the output is evaluated on the blocks; compare rows_cube_sum.",
+           cases={name: {"kind": name} for name in _CUBE_REGISTERS})
+def batch_cube_sum(kind):
+    fn = _CUBE_REGISTERS[kind]()
+    F = fn.compile()
+    f = BooleanFunction.from_ANF([[0], [1, 2]]).compile()
+    states = _cube_states(fn)
+    expected = _cube_sums_by_rows(F, f, states)
+
+    def run():
+        sums = [np.count_nonzero(reg._evaluate(f)) & 1 for reg in FeedbackRegister(states, fn).run(500)]
+        assert sums == expected
+    return run
+
+
+@benchmark("500 cube sums over 65,536 states of the {kind} register, one compiled call per clock on "
+           "the states as rows of bytes, each converted to the bit-sliced layout and back.",
+           cases={name: {"kind": name} for name in _CUBE_REGISTERS})
+def rows_cube_sum(kind):
+    fn = _CUBE_REGISTERS[kind]()
+    F = fn.compile()
+    f = BooleanFunction.from_ANF([[0], [1, 2]]).compile()
+    states = _cube_states(fn)
+    return same_every_time(lambda: _cube_sums_by_rows(F, f, states))
 
 
 @benchmark("2,000 uncompiled clocks of the {kind} register, checked against the compiled path.",
