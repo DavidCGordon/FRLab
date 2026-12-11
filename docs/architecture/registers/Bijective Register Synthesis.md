@@ -153,6 +153,58 @@ The symptom is therefore a returned length that tracks $`N`$. Fitting two prefix
 of different lengths distinguishes the cases: a genuine fit is stable, a
 degenerate one grows with slope $`1`$.
 
+## Several sequences at once
+
+`berlekamp_massey(sequences)`, given a two-dimensional array with one sequence
+per row, returns their joint relation: the shortest relation that every row
+satisfies (`joint_relation` in `src/FRLab/Tools/RegisterSynthesis/lfsrSynthesis.py`).
+It fits each row with the plain algorithm, then combines the fits.
+
+**The fits, bit-sliced.** The rows are put in the bit-sliced layout of
+`Compilation.Sliced`: in groups of $`64 W`$ rows, $`W`$ the 64-bit words of the
+processor's widest vector, term $`s_n`$ of every row of a group is one block of
+$`W`$ words, row $`j`$ at bit $`j \bmod 64`$ of word $`\lfloor j / 64 \rfloor`$.
+The connection polynomial $`C`$ of every row is held the same way, coefficient
+$`i`$ of all of them in one block. Each step of the plain algorithm on one row
+computes the discrepancy $`d = \sum_{i \le L} c_i s_{n-i}`$ and, if it is 1, adds
+$`x^{n-m} B`$ to $`C`$, where $`B`$ is the polynomial before the last change of
+length, at step $`m`$; if also $`2L \le n`$, the length becomes $`n + 1 - L`$ and
+$`B`$ the old $`C`$. On blocks, the discrepancy of every row is one AND and one
+XOR per coefficient, and the addition is `C ^= d & B'` with
+$`B' = x^{n-m} B`$, a word operation for 64 rows. The rows differ only in
+whether their length changes, which is a mask of the lanes, `grows`; where it
+is set, $`B'`$ takes the old $`C`$ instead of keeping its own value. Both choices
+are then multiplied by $`x`$ for the next step, in every lane, so $`B'`$ is kept
+at an offset that moves by one per step and is never copied. The lengths are
+kept per lane, outside the blocks, to form the mask. The loop over coefficients
+stops at the largest degree any lane can have: $`\deg C \le L`$ and
+$`\deg B' \le n + 1 - L`$ in each lane, both invariants of the plain algorithm.
+So each lane computes exactly what the plain algorithm computes on its row, and
+`test_rows_fitted_together_match_each_fitted_alone` checks it on 702 rows of
+random, LFSR, pre-periodic and zero sequences.
+
+**What it costs.** One step costs the plain algorithm's step for one row, on
+words instead of bytes, so 512 rows cost about as much as a few fitted one at a
+time. Measured on an AMD Zen 5 with $`W = 8`$: 512 random sequences of 8,000
+bits in 74 ms, against 12 ms for one of them alone and 6.1 s for all 512 one
+at a time; on bit 0 of the 23-bit CMPR from 512 random states, 4,000 bits each,
+11.7 ms against 963 ms (`synthesis.berlekamp_massey_joint` and
+`synthesis.berlekamp_massey_rows_alone`).
+
+**The joint relation.** A relation of length $`L`$ with connection polynomial
+$`C`$ says $`P(E)\,s = 0`$ for the shift $`E`$, with
+$`P(x) = x^L C(1/x) = x^{L - \deg C} C^*(x)`$ and $`C^*`$ the reverse of $`C`$.
+The relations every row satisfies are the multiples of the least common
+multiple of the rows' $`P`$, which is
+$`x^{\max_k (L_k - \deg C_k)} \operatorname{lcm}_k(C_k)^*`$: the connection
+polynomial $`\operatorname{lcm}_k C_k`$ with $`\max_k (L_k - \deg C_k)`$ more
+steps of length, the extra steps covering the longest pre-period. The
+polynomials are multiplied and divided as Python integers, coefficient $`i`$ in
+bit $`i`$, and a row's polynomial that already divides the multiple so far
+costs one remainder. The fast algebraic attack uses this to fit its linear
+relation to 512 states at once ([Algebraic Attacks](../../theory/attacks/Algebraic%20Attacks.md),
+"Checking the relation").
+
 ## API
 
 `bijective` is accepted uniformly across the batch fits, their iterators, and

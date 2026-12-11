@@ -23,8 +23,10 @@ from FRLab.FeedbackFunctions import MPR, Fibonacci, Galois
 from FRLab.FeedbackRegister import FeedbackRegister
 
 from FRLab.Tools.RegisterSynthesis.lfsrSynthesis import (
+    _berlekamp_massey_rows,
     berlekamp_massey,
     berlekamp_massey_iterator,
+    joint_relation,
 )
 from FRLab.Tools.RegisterSynthesis.nlfsrSynthesis import BM_NL, BM_NL_iterator
 
@@ -514,3 +516,87 @@ def test_bm_nl_iterator_bijective_final_matches_batch():
         assert last_f.eval(state) == f_batch.eval(state), (
             f"iterator and batch feedback disagree on state {state}"
         )
+
+
+# ── Several sequences at once ───────────────────────────────────────────────
+
+
+def _satisfies(relation, sequence):
+    """Whether sum(r[i] s[n - i]) = 0 for every n >= L, with L = len(r) - 1."""
+    L = len(relation) - 1
+    return all(
+        not np.bitwise_xor.reduce([relation[i] & sequence[n - i] for i in range(L + 1)])
+        for n in range(L, len(sequence))
+    )
+
+
+def _lfsr_sequence(connection, start, length):
+    """s_n = sum(c[i] s[n - i], i >= 1), from the first len(c) - 1 bits `start`."""
+    bits = list(start)
+    while len(bits) < length:
+        n = len(bits)
+        bits.append(int(np.bitwise_xor.reduce([connection[i] & bits[n - i] for i in range(1, len(connection))])))
+    return bits
+
+
+def test_rows_fitted_together_match_each_fitted_alone():
+    # Random sequences, LFSR sequences of random relations (some with c_L = 0,
+    # so with a pre-period), the zero sequence and an impulse: 702 rows, more
+    # than one group of 64 W lanes on any processor. Each lane runs the same
+    # updates as the one-sequence algorithm, so the results are identical.
+    rng = np.random.default_rng(0)
+    rows = [rng.integers(0, 2, 200, dtype=np.uint8) for _ in range(300)]
+    for _ in range(400):
+        L = int(rng.integers(1, 40))
+        connection = rng.integers(0, 2, L + 1, dtype=np.uint8)
+        connection[0] = 1
+        rows.append(np.array(_lfsr_sequence(connection, rng.integers(0, 2, L), 200), dtype=np.uint8))
+    rows.append(np.zeros(200, dtype=np.uint8))
+    rows.append(np.array([1] + [0] * 199, dtype=np.uint8))
+    sequences = np.array(rows)
+
+    together = _berlekamp_massey_rows(sequences)
+
+    for row, (L, relation) in zip(sequences, together, strict=True):
+        alone_L, alone_relation = berlekamp_massey(row)
+        assert L == alone_L
+        assert list(relation) == list(alone_relation)
+
+
+def test_the_joint_relation_is_satisfied_by_every_row_and_is_the_lcm():
+    # Three relations, 1 + x + x^3, 1 + x^2 + x^3 and 1 + x + x^2, sharing no
+    # factor: every row satisfies their product, of degree 3 + 3 + 2 = 8, and
+    # with enough rows from each, nothing shorter.
+    rng = np.random.default_rng(1)
+    connections = [[1, 1, 0, 1], [1, 0, 1, 1], [1, 1, 1]]
+    rows = [_lfsr_sequence(c, [1] + list(rng.integers(0, 2, len(c) - 2)), 120)
+            for _ in range(20) for c in connections]
+
+    L, relation = berlekamp_massey(np.array(rows, dtype=np.uint8))
+
+    assert L == 8
+    assert all(_satisfies(relation, row) for row in rows)
+
+
+def test_a_joint_relation_keeps_the_longest_pre_period():
+    # Berlekamp-Massey's relations for the impulse 1, 0, 0, ... (length 1,
+    # connection polynomial 1: s_n = 0 from n = 1) and the all-ones sequence
+    # (length 1, 1 + x). Their lcm, 1 + x, needs one more step of length for
+    # the impulse's pre-period: s_n = s_(n-1) holds for both only from n = 2.
+    impulse, ones = [1] + [0] * 99, [1] * 100
+
+    L, relation = joint_relation([(1, np.array([1, 0], dtype=np.uint8)), (1, np.array([1, 1], dtype=np.uint8))])
+
+    assert L == 2
+    assert list(relation) == [1, 1, 0]
+    assert _satisfies(relation, impulse)
+    assert _satisfies(relation, ones)
+    # and fitting the two sequences together gives the same
+    fitted_L, fitted = berlekamp_massey(np.array([impulse, ones], dtype=np.uint8))
+    assert fitted_L == 2
+    assert list(fitted) == [1, 1, 0]
+
+
+def test_bijective_fits_one_sequence_only():
+    with pytest.raises(ValueError, match="one sequence"):
+        berlekamp_massey(np.zeros((3, 10), dtype=np.uint8), bijective=True)

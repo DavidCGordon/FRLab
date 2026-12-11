@@ -18,7 +18,7 @@ In the online phase, the default `online_store` is `LUEqStore` and the default `
 
 ## FAA (Fast Algebraic Attack)
 
-In the offline phase, annihilator equations go into an `EqStore`. The "reduction" step is Berlekamp-Massey applied to the multiple's output sequence h(s_t), generated on a randomly seeded register, producing a `linear_relation`, which is then checked against the sequences from further random states (`_linear_relation`; see "Checking the relation" in [Algebraic Attacks](../../theory/attacks/Algebraic%20Attacks.md)); no keystream is involved, and there is no second equation store corresponding to RAA's `multiple_eqs`.
+In the offline phase, annihilator equations go into an `EqStore`. The "reduction" step is Berlekamp-Massey applied to the multiple's output sequence h(s_t), generated on a randomly seeded register, producing a `linear_relation`; unless that relation reaches the monomial profile's bound, it is replaced by the joint relation of 512 random states' sequences, fitted together (`_linear_relation`; see "Checking the relation" in [Algebraic Attacks](../../theory/attacks/Algebraic%20Attacks.md)); no keystream is involved, and there is no second equation store corresponding to RAA's `multiple_eqs`.
 
 In the online phase, the defaults are the same as RAA's: `LUEqStore(consistent=True)` and `LUSolver`, both overridable. The same `GroebnerEqStore` with `GrobnerSolver` or `SplitGrobnerSolver` pairings work here as for RAA, and are covered by the same tests.
 

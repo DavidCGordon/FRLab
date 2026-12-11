@@ -2,6 +2,8 @@
 (Berlekamp-Massey), nonlinear and 2-adic (FCSR)."""
 import random
 
+import numpy as np
+
 from FRLab.FeedbackFunctions import FCSR, Fibonacci, Galois
 from FRLab.FeedbackRegister import FeedbackRegister
 
@@ -55,6 +57,37 @@ def berlekamp_massey_on(name, source, length):
             assert berlekamp_massey(sequence)[0] == 23
         return run
     return same_every_time(lambda: berlekamp_massey(sequence)[0])
+
+
+# Several sequences fitted together: bit 0 of a register from 512 random
+# states. The joint relation is the minimal polynomial of the span of the
+# register's bit-0 sequences, whatever the states, when one of them is full.
+_JOINT_SOURCES = {
+    "cmpr_12": (lambda: targets.cmpr("cmpr12"), 4_000),
+    "cmpr_23": (lambda: targets.cmpr("cmpr23"), 4_000),
+}
+
+
+@benchmark("Berlekamp-Massey fitting 512 sequences of {length:,} bits of the {name} register's bit 0, "
+           "from random states, together; compare berlekamp_massey_rows_alone.",
+           cases={name: {"name": name, "length": length} for name, (_, length) in _JOINT_SOURCES.items()})
+def berlekamp_massey_joint(name, length):
+    fn = _JOINT_SOURCES[name][0]()
+    fn.compile()
+    states = np.random.default_rng(11).integers(0, 2, (512, fn.size), dtype=np.uint8)
+    sequences = np.array([r._state[:, 0] for r in FeedbackRegister(states, fn).run(length)]).T.copy()
+    return same_every_time(lambda: berlekamp_massey(sequences)[0])
+
+
+@benchmark("Berlekamp-Massey on each of the 512 sequences of berlekamp_massey_joint[{name}] in turn, "
+           "one call each: the work the joint fit does together.",
+           cases={name: {"name": name, "length": length} for name, (_, length) in _JOINT_SOURCES.items()})
+def berlekamp_massey_rows_alone(name, length):
+    fn = _JOINT_SOURCES[name][0]()
+    fn.compile()
+    states = np.random.default_rng(11).integers(0, 2, (512, fn.size), dtype=np.uint8)
+    sequences = np.array([r._state[:, 0] for r in FeedbackRegister(states, fn).run(length)]).T.copy()
+    return same_every_time(lambda: [berlekamp_massey(row)[0] for row in sequences])
 
 
 @benchmark("Berlekamp-Massey restricted to bijective registers, on 10,000 bits of the 12-bit CMPR.")

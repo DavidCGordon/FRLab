@@ -1,6 +1,9 @@
 import numpy as np
 from numba import njit
 
+from FRLab.Compilation.Backends.LLVM import slice_words
+from FRLab.Compilation.Sliced import to_blocks
+
 
 def _berlekamp_massey_bijective(seq):
     """Shortest LFSR generating `seq` whose update map is a bijection.
@@ -101,14 +104,27 @@ def berlekamp_massey(seq, bijective = False):
     :func:`_berlekamp_massey_bijective` first, because on a sequence with a
     transient that search degenerates rather than failing outright.
 
-    :param seq: A prefix of a binary sequence.
-    :type seq: list[int] | numpy.ndarray
+    Given several sequences, one per row of a two-dimensional array, it returns
+    their **joint** relation: the shortest that every row satisfies
+    (`joint_relation`). The rows are fitted together, bit-sliced, so that each
+    operation of the fit acts on 64 to 512 of them at once
+    (docs/architecture/registers/Bijective Register Synthesis.md, "Several
+    sequences at once").
+
+    :param seq: A prefix of a binary sequence, or an array with one prefix
+        per row, all of the same length.
+    :type seq: list[int] | list[list[int]] | numpy.ndarray
     :param bijective: If True, return the shortest LFSR whose update map is a
-        bijection. Defaults to False, the original behaviour.
+        bijection. Defaults to False, the original behaviour. One sequence only.
     :type bijective: bool
     :return: The linear complexity and the connection polynomial.
     :rtype: tuple[int, numpy.ndarray]
+    :raises ValueError: If `bijective` is set for several sequences.
     """
+    if np.ndim(seq) == 2:
+        if bijective:
+            raise ValueError("bijective=True takes one sequence, not a batch of them")
+        return joint_relation(_berlekamp_massey_rows(np.asarray(seq, dtype=np.uint8)))
     if bijective:
         return _berlekamp_massey_bijective(seq)
 
@@ -277,3 +293,197 @@ def berlekamp_massey_iterator(seq, yield_rate = 1000, bijective = False):
         # update the index and yield
         start_idx += yield_rate
         yield(linear_complexity, curr_guess[:linear_complexity + 1])
+
+
+# ── Several sequences at once ───────────────────────────────────────────────
+#
+# Berlekamp-Massey run on many sequences in the bit-sliced layout: the bits
+# s_n of 64 W sequences are one block of W words, as are the coefficients of
+# their connection polynomials, so the discrepancy and the update of every
+# sequence's polynomial are computed together, a word operation for 64 of
+# them. What differs between sequences is when the length changes; that is
+# a mask over the lanes, and the polynomials are chosen between under it.
+#
+# Each lane follows `_berlekamp_massey` exactly. Its polynomial C and the
+# shifted previous polynomial B' = x^(n - m) B, which the update adds to C,
+# are kept as arrays of blocks. B' is multiplied by x at every step, in every
+# lane, so it is stored at an offset that moves down by one per step instead
+# of being copied: B'[i] is `shifted[offset + i]`.
+
+
+@njit(cache=True)
+def _sliced_bm(sequences, rows):
+    """Berlekamp-Massey on every lane of bit-sliced sequences, `(groups, N, words)`.
+
+    :return: The length of each of the first `rows` lanes' relation, and the
+        relations' coefficients, row by row, lane `j`'s in row `j`.
+    """
+    groups, N, words = sequences.shape
+    lanes = 64 * words
+    lengths = np.zeros(groups * lanes, np.int64)
+    polynomials = np.zeros((groups, N + 1, words), np.uint64)
+    discrepancy = np.empty(words, np.uint64)
+    grows = np.empty(words, np.uint64)
+    for g in range(groups):
+        count = min(lanes, rows - g * lanes)
+        L = lengths[g * lanes:(g + 1) * lanes]
+        C = polynomials[g]
+        shifted = np.zeros((N + 3, words), np.uint64)
+        offset = N + 1
+        # C = 1 and B' = x (B = 1, m = -1) in every lane
+        C[0, :] = np.uint64(0xFFFFFFFFFFFFFFFF)
+        shifted[offset + 1, :] = np.uint64(0xFFFFFFFFFFFFFFFF)
+        longest = 0
+        shortest = 0
+        s = sequences[g]
+        for n in range(N):
+            # the discrepancy of every lane: C's coefficients past a lane's
+            # length are zero, so summing to the longest is exact
+            nonzero = False
+            for w in range(words):
+                discrepancy[w] = 0
+            for i in range(min(n, longest) + 1):
+                for w in range(words):
+                    discrepancy[w] ^= C[i, w] & s[n - i, w]
+            for w in range(words):
+                if discrepancy[w]:
+                    nonzero = True
+            if nonzero:
+                # the lanes whose length changes: a discrepancy, and 2L <= n
+                changes = False
+                for w in range(words):
+                    mask = np.uint64(0)
+                    bits = discrepancy[w]
+                    for b in range(64):
+                        if (bits >> np.uint64(b)) & np.uint64(1) and 2 * L[64 * w + b] <= n:
+                            mask |= np.uint64(1) << np.uint64(b)
+                    grows[w] = mask
+                    if mask:
+                        changes = True
+                # deg C <= L and deg B' <= n + 1 - L in each lane
+                top = min(n + 1, max(longest, n + 1 - shortest))
+                for i in range(top + 1):
+                    for w in range(words):
+                        c = C[i, w]
+                        b = shifted[offset + i, w]
+                        C[i, w] = c ^ (discrepancy[w] & b)
+                        # where the length changes, B becomes the old C
+                        shifted[offset + i, w] = (c & grows[w]) | (b & ~grows[w])
+                if changes:
+                    for w in range(words):
+                        mask = grows[w]
+                        for b in range(64):
+                            if (mask >> np.uint64(b)) & np.uint64(1):
+                                L[64 * w + b] = n + 1 - L[64 * w + b]
+                    longest = 0
+                    shortest = N + 1
+                    for j in range(count):
+                        longest = max(longest, L[j])
+                        shortest = min(shortest, L[j])
+            offset -= 1
+    # each lane's coefficients, out of the blocks
+    relations = np.zeros((rows, N + 1), np.uint8)
+    for r in range(rows):
+        g, lane = r // lanes, r % lanes
+        w, b = lane // 64, np.uint64(lane % 64)
+        for i in range(lengths[r] + 1):
+            relations[r, i] = np.uint8((polynomials[g, i, w] >> b) & np.uint64(1))
+    return lengths[:rows], relations
+
+
+def _berlekamp_massey_rows(sequences: np.ndarray) -> list[tuple[int, np.ndarray]]:
+    """Each row's `berlekamp_massey` result, the rows fitted together bit-sliced.
+
+    :param sequences: One sequence per row, all of the same length.
+    :type sequences: np.ndarray
+    :return: `(L, connection polynomial)` for each row, as `berlekamp_massey` gives it.
+    :rtype: list[tuple[int, np.ndarray]]
+    """
+    rows = sequences.shape[0]
+    if rows == 0:
+        return []
+    lengths, relations = _sliced_bm(to_blocks(sequences, slice_words()), rows)
+    return [(int(L), relations[r, :L + 1].copy()) for r, L in enumerate(lengths)]
+
+
+def joint_relation(relations: list[tuple[int, np.ndarray]]) -> tuple[int, np.ndarray]:
+    """The shortest linear relation that sequences with each of these relations all satisfy.
+
+    In Berlekamp-Massey's convention a relation of length $`L`$ with
+    connection polynomial $`C(x) = \\sum_i r_i x^i`$, $`r_0 = 1`$, says
+    $`P(E)\\,s = 0`$ for the shift $`E`$, where
+    $`P(x) = x^L C(1/x) = x^{L - \\deg C} C^*(x)`$ and $`C^*`$ is $`C`$
+    reversed: the factor $`x^{L - \\deg C}`$ covers a sequence's pre-period.
+    A sequence satisfying $`P`$ satisfies every multiple of it, so all of them
+    satisfy the least common multiple of their $`P`$, the least such. Since no
+    $`C^*`$ is divisible by $`x`$, and reversal carries the least common
+    multiple of the $`C^*`$ to that of the $`C`$ at the same degree, it is
+    $`x^{\\max_k (L_k - \\deg C_k)} \\operatorname{lcm}_k(C_k)^*`$: in this
+    convention, the connection polynomial $`\\operatorname{lcm}_k C_k`$ with
+    $`\\max_k (L_k - \\deg C_k)`$ more steps of length.
+
+    When each relation is the minimal one of its sequence, as Berlekamp-Massey
+    gives it on at least twice the sequence's linear complexity in terms, this
+    is the minimal relation of the space the sequences span.
+
+    :param relations: `(L, connection polynomial)` pairs, as `berlekamp_massey` returns them.
+    :type relations: list[tuple[int, np.ndarray]]
+    :return: The joint length and connection polynomial, in the same convention.
+    :rtype: tuple[int, np.ndarray]
+    """
+    distinct = set()
+    pre_period = 0
+    for L, relation in relations:
+        polynomial = _as_bits(np.asarray(relation, dtype=np.uint8)[:L + 1])
+        pre_period = max(pre_period, L - (polynomial.bit_length() - 1))
+        distinct.add(polynomial)
+    lcm = 1
+    for polynomial in distinct:
+        # most sequences of a register share a polynomial, or divide the lcm so far
+        if _gf2_mod(lcm, polynomial):
+            lcm = _gf2_multiply(lcm, _gf2_divide(polynomial, _gf2_gcd(lcm, polynomial)))
+    coefficients = [(lcm >> i) & 1 for i in range(lcm.bit_length())]
+    joint = np.array(coefficients + [0] * pre_period, dtype=np.uint8)
+    return len(joint) - 1, joint
+
+
+# Polynomials over GF(2) as Python integers, coefficient i in bit i: addition
+# is XOR and multiplication by x^k a shift by k, so the arithmetic joint_relation
+# needs is a few lines, and costs no field object (galois.GF(2) took 0.66 s to
+# build the first time).
+
+def _as_bits(coefficients: np.ndarray) -> int:
+    return int.from_bytes(np.packbits(coefficients, bitorder="little").tobytes(), "little")
+
+
+def _gf2_mod(a: int, b: int) -> int:
+    degree = b.bit_length()
+    while a.bit_length() >= degree:
+        a ^= b << (a.bit_length() - degree)
+    return a
+
+
+def _gf2_divide(a: int, b: int) -> int:
+    """The quotient of a by b, for b dividing a."""
+    quotient = 0
+    degree = b.bit_length()
+    while a.bit_length() >= degree:
+        shift = a.bit_length() - degree
+        quotient |= 1 << shift
+        a ^= b << shift
+    return quotient
+
+
+def _gf2_gcd(a: int, b: int) -> int:
+    while b:
+        a, b = b, _gf2_mod(a, b)
+    return a
+
+
+def _gf2_multiply(a: int, b: int) -> int:
+    product = 0
+    while b:
+        low = b & -b
+        product ^= a << (low.bit_length() - 1)
+        b ^= low
+    return product

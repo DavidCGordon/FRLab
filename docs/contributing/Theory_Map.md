@@ -45,7 +45,7 @@ Tools/RootCounting/MeshOptimization.py → architecture/root-counting/Mesh Optim
 Tools/RootCounting/MonomialProfile.py → theory/linear-complexity/Monomial Profile Theory.md, theory/attacks/Algebraic Attacks.md (Cube Attack section, for get_cube_candidates)
 Tools/ResolventSolving.py       → theory/linear-complexity/Resolvent Analysis.md
 Tools/RegisterSynthesis/*       → theory/conventions/Polynomial Conventions.md (Berlekamp-Massey section)
-Tools/RegisterSynthesis/lfsrSynthesis.py  → architecture/registers/Bijective Register Synthesis.md
+Tools/RegisterSynthesis/lfsrSynthesis.py  → architecture/registers/Bijective Register Synthesis.md (and its "Several sequences at once": the bit-sliced fit and the joint relation)
 Tools/RegisterSynthesis/nlfsrSynthesis.py → architecture/registers/Bijective Register Synthesis.md
 Tools/RegisterSynthesis/fcsrSynthesis.py  → theory/2-adic-sequences/, architecture/registers/FCSR Implementation.md
 Tools/AlgClosure/*              → theory/foundations/Roots and the Algebraic Closure.md, theory/2-adic-sequences/, theory/sequence-operations/Decimation Expansion and Linear Complexity.md

@@ -2,7 +2,6 @@ import random
 import time
 from dataclasses import dataclass
 
-import galois
 import numba
 import numpy as np
 from numba.core import types as nb_types
@@ -14,9 +13,7 @@ from FRLab.BooleanLogic import BooleanFunction
 
 from FRLab.FeedbackFunctions import FeedbackFunction
 
-from FRLab.Tools.RegisterSynthesis.lfsrSynthesis import (
-    berlekamp_massey_iterator,
-)
+from FRLab.Tools.RegisterSynthesis.lfsrSynthesis import berlekamp_massey
 from FRLab.Tools.RootCounting.MonomialProfile import MonomialProfile
 
 from FRLab.Cryptanalysis.Components.EquationGenerators.CubeEqGenerator import (
@@ -42,111 +39,96 @@ u64 = nb_types.uint64
 # and must hold for the sequence from the target's state too. A state on a
 # short cycle can give a sequence of lower linear complexity, whose relation
 # misses roots the target's sequence has (on a 10-bit CMPR(M7, M3), 135 of the
-# 1,024 states do). So the relation is checked against the sequences from
-# further random states before it is trusted: RELATION_CHECKS of them in a
-# row must satisfy it, and at most MAX_RELATION_STATES states are drawn in all.
-RELATION_CHECKS = 3
-MAX_RELATION_STATES = 8
-_GF2 = galois.GF(2)
+# 1,024 states do). So unless the first state's relation reaches the profile's
+# bound, the relation is the joint one of RELATION_STATES random states' sequences,
+# fitted together bit-sliced: it misses a root only if none of them is "full"
+# ("Checking the relation" in docs/theory/attacks/Algebraic Attacks.md).
+RELATION_STATES = 512
+
+# Without a profile nothing bounds the linear complexity, so the sequences are
+# lengthened, from FIRST_RELATION_LENGTH bits and doubling, until the joint
+# relation of one length is that of the next.
+FIRST_RELATION_LENGTH = 1024
 
 
-def _satisfies(relation: np.ndarray, sequence: list[int]) -> bool:
-    """Whether a sequence satisfies a linear relation on every window.
+def _linear_relation(size, sequences, bound=None):
+    """A linear relation every state's sequence of the multiple satisfies, with high probability.
 
-    The relation is in Berlekamp-Massey's convention, ``r[0] = 1`` first:
-    ``sum(r[i] * s[n - i]) = 0`` for every ``n >= L``, with ``L = len(r) - 1``.
+    ``sequences(states, count)`` returns the first ``count`` bits of the
+    multiple's sequence from each state, one row per state. States are drawn
+    uniformly at random.
+
+    With a profile, ``bound`` is its upper bound on the linear complexity,
+    which no sequence's exceeds, and each sequence is fitted on
+    ``2 * bound + 256`` bits. The relation fitted to one state is kept at once
+    if its length reaches ``bound``: it is then the minimal polynomial every
+    state's sequence satisfies. Otherwise the relation is the joint one of
+    `RELATION_STATES` states, the shortest all their sequences satisfy; if a
+    fraction p of the states are not full, it fails to hold for every state
+    with probability at most p ** RELATION_STATES. Without a profile, the
+    joint relation is fitted to longer and longer sequences until it stops
+    changing.
+
+    :return: The relation's length and its connection polynomial, in
+        Berlekamp-Massey's convention.
     """
-    length = len(relation) - 1
-    bits = np.asarray(sequence, dtype=np.uint8)
-    windows = np.zeros(len(bits) - length, dtype=np.uint8)
-    for i in np.flatnonzero(relation):
-        windows ^= bits[length - i: len(bits) - i]
-    return not windows.any()
-
-
-def _combine(first: np.ndarray, second: np.ndarray) -> np.ndarray:
-    """The shortest relation two sequences both satisfy, in Berlekamp-Massey's
-    convention.
-
-    A relation of length L with connection polynomial C(x) = sum(r[i] x^i),
-    r[0] = 1, says P(E) s = 0 for the shift E, where
-    P(x) = x^L C(1/x) = x^(L - deg C) C*(x) and C* is C reversed: the factor
-    x^(L - deg C) covers a sequence's pre-period. A sequence satisfying P
-    satisfies every multiple of it, so both satisfy lcm(P, P'), the least
-    such. Since C* and C'* are not divisible by x, and reversal carries their
-    least common multiple to lcm(C, C') at the same degree,
-    lcm(P, P') = x^max(L - deg C, L' - deg C') lcm(C, C')*: in this
-    convention, the connection polynomial lcm(C, C') with that many more
-    steps of length.
-    """
-    def degree(relation):
-        return int(np.flatnonzero(relation)[-1])
-
-    lcm = galois.lcm(galois.Poly(first, field=_GF2, order="asc"),
-                     galois.Poly(second, field=_GF2, order="asc"))
-    coefficients = np.array(lcm.coefficients(order="asc"), dtype=np.uint8)
-    pre_period = max(len(first) - 1 - degree(first), len(second) - 1 - degree(second))
-    return np.concatenate([coefficients, np.zeros(pre_period, dtype=np.uint8)])
-
-
-def _linear_relation(size, fit, sample, bound=None):
-    """A linear relation for the multiple's sequence, checked against states
-    other than the one it was fitted to.
-
-    ``fit(state)`` returns the linear complexity and relation of the
-    multiple's sequence from ``state``; ``sample(state, count)`` returns its
-    first ``count`` bits. Each state is drawn uniformly at random.
-
-    The relation fitted to the first state is trusted at once if its linear
-    complexity equals ``bound``, the monomial profile's upper bound, which no
-    sequence's can exceed. Otherwise it is checked against the sequences from
-    further states until `RELATION_CHECKS` in a row satisfy it; a state whose
-    sequence does not is fitted, and its relation combined with the current
-    one by `_combine`. If a fraction p of the states give a relation too
-    short for the rest, all of the first RELATION_CHECKS + 1 draws are such
-    states with probability p ** (RELATION_CHECKS + 1).
-
-    :raises RuntimeError: if `MAX_RELATION_STATES` states are drawn before
-        the checks pass.
-    """
-    # One step of the log per candidate relation: its fit, then its checks.
     log.step("Linear relation")
-    linear_complexity, relation = fit(random.getrandbits(size))
-    if bound is not None and linear_complexity == bound:
-        log.info("Checks skipped: linear complexity at the profile's bound")
-        return linear_complexity, relation
+    first = random.getrandbits(size)
+    if bound is not None:
+        count = 2 * bound + 256
+        linear_complexity, relation = berlekamp_massey(sequences([first], count)[0])
+        if linear_complexity == bound:
+            log.info("One state suffices: linear complexity at the profile's bound")
+            return linear_complexity, relation
+        log.info("Linear complexity %d of one state is below the profile's bound %d: "
+                 "fitting %d states together", linear_complexity, bound, RELATION_STATES)
 
-    drawn, passed, attempt = 1, 0, 1
-    while passed < RELATION_CHECKS:
-        if drawn == MAX_RELATION_STATES:
-            raise RuntimeError(
-                f"The linear relation of the multiple still changed after {MAX_RELATION_STATES} random "
-                f"states, so no relation can be trusted to hold for the target's state."
-            )
-        state = random.getrandbits(size)
-        drawn += 1
-        # The check is exact when the sample holds at least LC(sequence) windows
-        # past the relation's length: the sequence the relation leaves then
-        # satisfies a recurrence of that order and starts with that many zeros,
-        # so it is zero. With a profile, LC(sequence) <= bound.
-        count = linear_complexity + (bound if bound is not None else linear_complexity) + 256
-        check = log.progress(f"Check {passed + 1}", total=count, unit="b")
-        satisfied = _satisfies(relation, sample(state, count))
-        check.set_result("satisfied" if satisfied else "broken")
-        check.update(count)
-        if satisfied:
-            passed += 1
-            continue
-        # A new candidate: the relation the breaking state's sequence needs,
-        # combined with the current one.
-        attempt += 1
-        log.step(f"Linear relation (attempt {attempt})")
-        _, state_relation = fit(state)
-        relation = _combine(relation, state_relation)
-        linear_complexity = len(relation) - 1
-        log.info("Combined with the previous relation: linear complexity %d", linear_complexity)
-        passed = 0
+    states = [first] + [random.getrandbits(size) for _ in range(RELATION_STATES - 1)]
+    if bound is not None:
+        return berlekamp_massey(sequences(states, count))
+
+    # each length's bits are drawn once, and its prefix gives the shorter fit
+    count = FIRST_RELATION_LENGTH
+    bits = sequences(states, 2 * count)
+    linear_complexity, relation = berlekamp_massey(bits[:, :count])
+    while count < 2**size:
+        longer = berlekamp_massey(bits)
+        log.info("Joint linear complexity on %d bits: %d", 2 * count, longer[0])
+        if longer[0] == linear_complexity and np.array_equal(longer[1], relation):
+            break
+        linear_complexity, relation = longer
+        count *= 2
+        bits = sequences(states, 2 * count)
     return linear_complexity, relation
+
+
+def _compiled(feedback_fn, multiple):
+    """Compile the update and the multiple, unless they are compiled already;
+    return the multiple's handle. A handle that is kept is current: changing
+    a function discards its compiled code."""
+    if getattr(feedback_fn, "_compiled", None) is None:
+        feedback_fn.compile()
+    if getattr(multiple, "_compiled", None) is None:
+        multiple.compile()
+    return multiple._compiled
+
+
+def _sequences_of(feedback_fn, multiple_compiled):
+    """``sequences(states, count)`` for `_linear_relation`: the multiple's
+    sequence from each state, the states clocked together as a batch."""
+    def sequences(states, count):
+        if len(states) == 1:
+            # one state: a single register, which costs less per clock than a batch of one
+            register = FeedbackRegister(states[0], feedback_fn)
+            return np.array([[multiple_compiled(r._state) for r in register.run(count)]], dtype=np.uint8)
+        size = feedback_fn.size
+        matrix = np.array([[(state >> i) & 1 for i in range(size)] for state in states], dtype=np.uint8)
+        register = FeedbackRegister(matrix, feedback_fn)
+        values = np.empty((count, len(states)), dtype=np.uint8)
+        for t, r in enumerate(register.run(count)):
+            multiple_compiled(r, out=values[t])
+        return values.T
+    return sequences
 
 
 @dataclass
@@ -225,34 +207,10 @@ def FAA_offline(
         )
 
         # use berlekamp_massey to get the exact relation
-        feedback_fn.compile()
-        multiple_compiled = multiple.compile()
+        multiple_compiled = _compiled(feedback_fn, multiple)
 
-        def sample(state, count):
-            return [int(multiple_compiled(r._state)) for r in FeedbackRegister(state, feedback_fn).run(count)]
-
-        def fit(state):
-            # 2 * max_LC bits determine a relation of length at most max_LC
-            test_register = FeedbackRegister(state, feedback_fn)
-            count = 2*max_LC+256
-            bits = log.progress("Berlekamp-Massey", total=count, unit="b")
-            # berlekamp_massey_iterator always yields at least once, even for an
-            # empty sequence, so the loop replaces these before anything reads them
-            curr_LC = 0
-            curr_relation = np.array([], dtype='uint8')
-            for curr_LC, curr_relation in berlekamp_massey_iterator(
-                seq = (multiple_compiled(r._state) for r in test_register.run(count)),
-                yield_rate=1000
-            ):
-                # Set before the count reaches the total, which closes the meter.
-                bits.set_result(f"linear complexity {curr_LC}")
-                bits.update_to(min(bits.count + 1000, count))
-                if bits.shown:
-                    bits.set_status(f"Linear complexity: {curr_LC}/{max_LC}")
-            bits.close()
-            return curr_LC, np.array(curr_relation, dtype=np.uint8)
-
-        linear_complexity, linear_relation = _linear_relation(feedback_fn.size, fit, sample, bound=max_LC)
+        linear_complexity, linear_relation = _linear_relation(
+            feedback_fn.size, _sequences_of(feedback_fn, multiple_compiled), bound=max_LC)
 
         # flip linear relation, due to dot product vs convolution
         linear_relation = linear_relation[::-1]
@@ -295,43 +253,10 @@ def FAA_offline(
         count_into_margin = 0
         total = None
 
-        # Precompute LC for low degree multiple:
-        # because max_LC isnt known, test until there are no changes:
-        feedback_fn.compile()
-
-        def sample(state, count):
-            return [int(multiple.eval(r)) for r in FeedbackRegister(state, feedback_fn).run(count)]
-
-        def fit(state):
-            test_register = FeedbackRegister(state, feedback_fn)
-            bits = log.progress("Berlekamp-Massey", unit="b")
-            curr_LC = 0
-            curr_relation = []
-            # berlekamp_massey_iterator always yields at least once, even for an
-            # empty sequence, so the loop replaces these before anything reads them
-            linear_complexity = 0
-            linear_relation = np.array([], dtype='uint8')
-            for linear_complexity, linear_relation in berlekamp_massey_iterator(
-                seq = (multiple.eval(r) for r in test_register.run(2**(feedback_fn.size))),
-                yield_rate=1000
-            ):
-                bits.update(1000)
-                if bits.shown:
-                    bits.set_status(f"Linear complexity: {linear_complexity}")
-
-                # check lengths first for more efficient short circuit:
-                if (linear_complexity == curr_LC) and (len(linear_relation) == len(curr_relation)) and np.all(linear_relation == curr_relation):
-                    break
-
-                curr_LC = linear_complexity
-                # A copy: the iterator yields a view of a buffer it keeps
-                # updating, so the comparison above would see the new values.
-                curr_relation = linear_relation.copy()
-            bits.set_result(f"linear complexity {linear_complexity}")
-            bits.close()
-            return linear_complexity, np.array(linear_relation, dtype=np.uint8)
-
-        linear_complexity, linear_relation = _linear_relation(feedback_fn.size, fit, sample)
+        # The multiple's linear relation: max_LC isn't known, so the
+        # sequences are lengthened until it stops changing
+        linear_complexity, linear_relation = _linear_relation(
+            feedback_fn.size, _sequences_of(feedback_fn, _compiled(feedback_fn, multiple)))
         curr_LC = linear_complexity
 
         # flip linear relation, due to dot product vs convolution
