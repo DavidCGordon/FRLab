@@ -184,11 +184,12 @@ it: an llvmlite-compiled kernel called through a one-line `@njit` wrapper cost
 and through ctypes 1,414.5 ns.
 
 In that probe the wrapper held the kernel as a global constant, so each kernel
-needs a wrapper compiled for it. With the handle's numba type, one compiled
-function taking the handle as an argument would serve every kernel of the same
-signature; that is the planned call path, and it was not tried
-([User Code in Numba](User%20Code%20in%20Numba.md#handles-inside-numba)). The
-measured per-kernel wrapper is the fallback.
+needs a wrapper compiled for it. The implemented path takes the kernel's
+address as an integer argument instead: the drivers in `Compilation/Drivers.py`
+are numba functions compiled once, with declared signatures, and one of them
+serves every kernel of the same signature. The handles' numba types
+([User Code in Numba](User%20Code%20in%20Numba.md#handles-inside-numba)) are
+for calls from a user's numba code; calls from Python do not go through them.
 
 ## Copying and serialization
 

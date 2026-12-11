@@ -150,10 +150,10 @@ These are decided.
    $`K`$ states ahead and the generator hands them out one at a time. Without
    `buffer`, `run` behaves as today
    ([Interface Changes](compilation-design/Interface%20Changes.md#buffered-run)).
-9. **User code in numba calls FRLab's kernels.** The handles get a numba type,
+9. **User code in numba calls FRLab's kernels.** The handles have numba types,
    so that a user's own `@numba.njit` function can take a compiled update or
    Boolean function as an argument and call it with no return to Python. The
-   direction is decided; the details are proposed
+   interface is plain `numba.njit`, with no decorator of FRLab's own
    ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md)).
 
 ## Approved
@@ -193,10 +193,9 @@ These are decided.
   They and buffered `run()` are the
   [run-into-buffer driver](compilation-design/Layouts%20and%20Observation.md#a-run-into-buffer-driver)
   called from Python.
-- **The details of user code in numba**: the handles' numba type through
-  `numba.extending`, a decorator `@frlab.jit` (`numba.njit` with
-  `cache=True` and `nogil=True`), and helpers callable from numba
-  ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md)).
+- **Helpers callable from numba**: field multiplication, parity, the
+  bit-slicing transposes, cube sums and keystream drivers
+  ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#helpers-callable-from-numba)).
 - **Two safeguards added in writing the design up**, not yet discussed with the
   author: each fact a register family reports is checked against `fn_list`
   before a strategy uses it
@@ -216,8 +215,8 @@ These are decided.
    the transition; benchmarked against the numba path and against hand-written
    reference kernels.
 2. **Leaving Python less**: the register holding a batch (decision 7), the
-   opt-in buffered `run()` (decision 8), the array APIs, `@frlab.jit` and the
-   helpers callable from numba.
+   opt-in buffered `run()` (decision 8), the array APIs, the handles' numba
+   types and the helpers callable from numba.
 3. **The family strategies, one at a time**, each with its identity written
    down in these pages, a spec test comparing it with the uncompiled evaluation
    on random states, and the author's review of the mathematics: packed Galois
@@ -229,9 +228,8 @@ These are decided.
    compile-time measurements call for
    ([Measurements](compilation-design/Measurements.md#compile-time-against-kernel-size)).
 
-**Status.** Step 1 is implemented, except for two parts moved to step 2: the
-handles' numba type, so the risk below about passing a handle into numba code
-is still open, and the C reference kernels. Calls from Python go through
+**Status.** Step 1 is implemented, except for the C reference kernels. The
+handles' numba types, moved to step 2, are implemented too. Calls from Python go through
 drivers compiled once with declared signatures, which take the kernel's
 address as an integer (`Compilation/Drivers.py`). Against the numba path, on
 the targeted benchmarks of 2026-12-11: `period()` 30 to 70% faster,
@@ -262,22 +260,21 @@ uncompiled evaluation; and changing what one does means renaming it
   ([Measurements](compilation-design/Measurements.md#compile-time-against-kernel-size)).
   Tiered compilation, chunking and caching are the mitigations; only the first
   has a measurement behind it.
-- **Passing a handle into numba code is untried.** The call path itself is
-  measured: an llvmlite-compiled kernel called through a one-line `@njit`
-  wrapper cost 165.6 ns per call from Python, level with today's compiled
-  update at 161.1 ns, against 1,414.5 ns through ctypes, and 13.5 ns per clock
-  inside a numba loop
-  ([Measurements](compilation-design/Measurements.md#calling-an-llvmlite-kernel-from-numba)).
-  There the kernel was a constant of each njit function. Passing a handle as an
-  argument needs a numba type for it, built with `numba.extending`; that was
-  not tried, and step 1 has to establish it. If it fails, a wrapper compiled
-  per kernel, as in the probe, still serves calls from Python.
-- **galois arrays inside numba may be silently wrong.** A galois `FieldArray` is
-  a numpy array subclass, and it is believed, not verified, that numba types it
-  as a plain integer array, so that field arithmetic written on it in a user's
-  njit function would be integer arithmetic
+- **Passing a handle into numba code**, the untried part of the call path, now
+  works: the handles' numba types let a user's njit function take a handle as
+  an argument, and a clock through one costs 13.7 ns inside a numba loop,
+  against 13.4 ns calling the kernel by hand
+  ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#handles-inside-numba)).
+  What remains a risk is that the parity rests on extension points of numba
+  below its documented `numba.extending` API (a typing template and code
+  emitted for the call), which can change between numba releases like
+  llvmlite's API; the spec tests in `test/spec_tests/Compilation/` exercise
+  every call form.
+- **galois arrays inside numba are silently wrong.** numba types a galois
+  `FieldArray` as a plain integer array, so field arithmetic written on it in
+  a user's njit function is integer arithmetic; this was tested and confirmed
   ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#limits)).
-  To be tested early.
+  FRLab's numba-callable field multiplication is the planned safe route.
 - **Code outside the compiler reads the state as bytes.** The cube attacks
   pass `state._state`, a `uint8` array with one byte per bit, straight to
   compiled functions, and users' code can do the same, so that form is part of
@@ -322,10 +319,12 @@ ahead to it, and the mention can be read without the link.
   register holding a batch, buffered `run()` and the array APIs, the call path
   from Python, and every current reader of the attributes that change.
 - [User Code in Numba](compilation-design/User%20Code%20in%20Numba.md): the
-  handles' numba type, `@frlab.jit`, helpers callable from numba, deferred
-  inlining into user code, and the limits of what numba compiles.
+  handles' numba types and what a call through them costs, plain `numba.njit`
+  as the interface, helpers callable from numba, deferred inlining into user
+  code, and the limits of what numba compiles.
 - [Alternatives and Deferred Work](compilation-design/Alternatives%20and%20Deferred%20Work.md):
   other languages for generated code and for a native core, a machine-code
   generator of our own, the algebraic period, a named method for batches,
-  buffered `run()` by default, ctypes, inlining into user code, how the three
+  buffered `run()` by default, ctypes, a decorator of FRLab's own, inlining
+  into user code, how the three
   ways of returning to Python less compare, and the GPU.

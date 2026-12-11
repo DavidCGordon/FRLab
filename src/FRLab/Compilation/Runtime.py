@@ -13,6 +13,8 @@ estimated to be cheaper than one kernel call per row, and the caller sees only
 the byte layout.
 
 The handle keeps the machine code it calls alive for as long as it exists.
+A handle can also be passed into a `numba.njit` function and called there the
+same way, with no return to Python (`NumbaTypes`).
 """
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -114,7 +116,8 @@ class CompiledUpdate(_Compiled):
     `F(state)` returns the next state, and `F(states)`, for an $`m \\times n`$
     array with one state per row, returns the $`m`$ next states. Both accept
     `out=`, an array of the result's shape to write instead of allocating; it
-    must not overlap the input.
+    must not overlap the input. The same calls work inside a `numba.njit`
+    function that is passed the handle (`NumbaTypes`).
 
     :ivar size: The number of bits in a state.
     :vartype size: int
@@ -172,6 +175,8 @@ class CompiledFunction(_Compiled):
 
     `f(state)` returns one bit, and `f(states)`, for an array with one state per
     row, returns one bit per row as a `uint8` array. A batch call accepts `out=`.
+    The same calls work inside a `numba.njit` function that is passed the
+    handle (`NumbaTypes`).
 
     :ivar width: The length a state must have at least: one more than the
         highest bit the function reads.

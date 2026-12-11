@@ -132,11 +132,20 @@ standard library. Rejected for calls from Python once per clock: in Table 3 of
 [Measurements](Measurements.md#calling-an-llvmlite-kernel-from-numba) a call
 through ctypes cost 1,414.5 ns, against 165.6 ns through a numba wrapper.
 
+## A decorator of FRLab's own
+
+`@frlab.jit`, `numba.njit` with `cache=True` and `nogil=True` chosen by
+default, was proposed for user code that calls the handles. The author chose
+plain `numba.njit` instead: the handles' types are registered with numba when
+FRLab is imported, so the decorator would only have chosen two of numba's
+options, which a user can pass to `numba.njit` directly
+([User Code in Numba](User%20Code%20in%20Numba.md#no-decorator-of-frlabs-own)).
+
 ## Inlining kernels into user numba code
 
 Handing numba a kernel's LLVM IR to link into a user's njit function, where LLVM
 could inline it, depends on numba's internals and is deferred; the plain call
-measured 13.5 ns per clock
+through a handle measured 13.7 ns per clock
 ([User Code in Numba](User%20Code%20in%20Numba.md#inlining-kernels-into-user-code)).
 
 ## Three ways to return to Python less

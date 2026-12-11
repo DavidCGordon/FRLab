@@ -225,15 +225,18 @@ the njit loop, each equal to the uncompiled clock. Each figure is the minimum of
   Python is the cost of entering compiled code from Python. That is an inference
   from the two rows, which come from different loops; nothing isolated it.
 - **Analysis inside numba.** Code in numba that clocks and looks at every state
-  ran at 13.5 ns per clock. A Python loop over `run()` costs about 2 µs per
-  clock ([Compiled Evaluation](../../registers/Compiled%20Evaluation.md) §2),
-  about 150 times as much. It is also below today's numba period loop for the
+  ran at 13.5 ns per clock. A Python loop over `run()` with an empty body costs
+  50 to 66 ns per state in the `registers.run_compiled` benchmarks
+  ([Compiled Evaluation](../../registers/Compiled%20Evaluation.md) §2), and any
+  analysis written in its body adds Python's cost per operation. The 13.5 ns is
+  also below today's numba period loop for the
   same register, 31.0 ns in [Table 1](#the-period-loop); Table 1 was a different
   run on the same day, so that comparison is to be taken with care.
-- **What was not tried.** In this probe the kernel was a global constant of
-  each njit function, fixed when that function compiled, so each kernel needs
-  njit functions of its own. Passing a handle into a user's njit function as an
-  argument, so that one compiled function serves every kernel, needs a numba
-  type for the handle
-  ([User Code in Numba](User%20Code%20in%20Numba.md#handles-inside-numba)); that
-  was not tried. No compile time is recorded for the wrapper.
+- **What was not tried here.** In this probe the kernel was a global constant
+  of each njit function, fixed when that function compiled, so each kernel
+  needs njit functions of its own. Passing a handle into a user's njit function
+  as an argument, so that one compiled function serves every kernel, needs a
+  numba type for the handle; that was built afterwards, and the same loop
+  through it measured 13.7 ns per clock
+  ([User Code in Numba](User%20Code%20in%20Numba.md#handles-inside-numba)).
+  No compile time is recorded for the wrapper.

@@ -29,19 +29,31 @@ intp = types.intp
 _period_result = types.Optional(types.Tuple([u64, u64]))
 
 
+def emit_kernel_call(builder: ir.IRBuilder, address: ir.Value, data: list[ir.Value],
+                     returns_bit: bool) -> ir.Value:
+    """Emit a call to the kernel at `address`, an integer, on the given data pointers.
+
+    This is the kernel's C signature, in one place: `void k(const u8 *in, u8 *out)`
+    for an update, and `u8 k(const u8 *in)` for a function. The pointers are
+    passed as byte pointers whatever the element type of the arrays they point
+    into, since a bit-sliced kernel reads the same signature over words.
+    """
+    byte_pointer = ir.IntType(8).as_pointer()
+    result = ir.IntType(8) if returns_bit else ir.VoidType()
+    kernel_type = ir.FunctionType(result, [byte_pointer] * len(data))
+    kernel = builder.inttoptr(address, kernel_type.as_pointer())
+    return builder.call(kernel, [builder.bitcast(pointer, byte_pointer) for pointer in data])
+
+
 @intrinsic
 def _call_into(typingctx, address, source, target):
-    """Call `void k(const void *source, void *target)` at `address` on two arrays' data."""
+    """Call an update's kernel at `address`, reading `source` and writing `target`."""
     signature = types.void(address, source, target)
 
     def codegen(context, builder, sig, args):
-        byte_pointer = ir.IntType(8).as_pointer()
         source_data = context.make_array(sig.args[1])(context, builder, value=args[1]).data
         target_data = context.make_array(sig.args[2])(context, builder, value=args[2]).data
-        kernel_type = ir.FunctionType(ir.VoidType(), [byte_pointer, byte_pointer])
-        kernel = builder.inttoptr(args[0], kernel_type.as_pointer())
-        builder.call(kernel, [builder.bitcast(source_data, byte_pointer),
-                              builder.bitcast(target_data, byte_pointer)])
+        emit_kernel_call(builder, args[0], [source_data, target_data], returns_bit=False)
         return context.get_dummy_value()
 
     return signature, codegen
@@ -49,15 +61,12 @@ def _call_into(typingctx, address, source, target):
 
 @intrinsic
 def _call_value(typingctx, address, source):
-    """Call `u8 k(const void *source)` at `address` on an array's data, and return its result."""
+    """Call a function's kernel at `address` on `source`, and return the bit it computes."""
     signature = types.uint8(address, source)
 
     def codegen(context, builder, sig, args):
-        byte_pointer = ir.IntType(8).as_pointer()
         source_data = context.make_array(sig.args[1])(context, builder, value=args[1]).data
-        kernel_type = ir.FunctionType(ir.IntType(8), [byte_pointer])
-        kernel = builder.inttoptr(args[0], kernel_type.as_pointer())
-        return builder.call(kernel, [builder.bitcast(source_data, byte_pointer)])
+        return emit_kernel_call(builder, args[0], [source_data], returns_bit=True)
 
     return signature, codegen
 

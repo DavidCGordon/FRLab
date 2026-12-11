@@ -509,8 +509,9 @@ end run;
         `FeedbackRegister` clocks, runs and finds periods with. Called on a
         state, a one-dimensional `uint8` array, it returns the next state;
         called on an array with one state per row, it returns the next state
-        of each row; `out=` writes the result into a given array instead.
-        Changes to `fn_list` take effect at the next `compile()`.
+        of each row; `out=` writes the result into a given array instead. It
+        can also be passed into a `numba.njit` function and called there the
+        same way. Changes to `fn_list` take effect at the next `compile()`.
 
         The update is lowered gate by gate to LLVM IR and compiled for this
         processor (docs/architecture/compilation/Compilation Design.md).

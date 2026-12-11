@@ -2,6 +2,9 @@
 across every kind of register the library has."""
 from collections import Counter
 
+import numba
+import numpy as np
+
 from FRLab.FeedbackRegister import FeedbackRegister
 
 from FRLab.Tools.ClockControlled import (
@@ -119,6 +122,35 @@ def run_compiled(kind):
         for _ in FeedbackRegister(start, fn).run(1_000_000):
             count += 1
         assert count == 1_000_000
+    return run
+
+
+@numba.njit
+def _ones_in_cell_0(F, start, clocks):
+    # a user's own numba loop: clock through the compiled update into a second
+    # buffer, swap, and look at every state without returning to Python
+    a = start.copy()
+    b = np.empty_like(a)
+    total = 0
+    for _ in range(clocks):
+        F(a, out=b)
+        a, b = b, a
+        total += a[0]
+    return total
+
+
+@benchmark("A user's @numba.njit loop over 10,000,000 states of the {kind} register: it calls the "
+           "compiled update on each state and adds up its cell 0, checked against run().",
+           cases={name: {"kind": name} for name in _CLOCKED})
+def user_njit_loop(kind):
+    fn = _CLOCKED[kind]()
+    F = fn.compile()
+    start = FeedbackRegister((1 << fn.size) - 1, fn)._state
+    # run(n + 1) yields the start and the n states after it; the loop counts those n
+    expected = sum(int(reg._state[0]) for reg in FeedbackRegister(start, fn).run(10_000_001)) - int(start[0])
+
+    def run():
+        assert _ones_in_cell_0(F, start, 10_000_000) == expected
     return run
 
 

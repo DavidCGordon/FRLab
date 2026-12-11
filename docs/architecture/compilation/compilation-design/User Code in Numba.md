@@ -3,8 +3,9 @@
 This part of [Compilation Design](../Compilation%20Design.md) describes how a
 user's own numba code calls FRLab's compiled kernels, so that an experiment's
 analysis of each clock runs as compiled code rather than in Python. The
-direction is **decided**; the details below are **proposed**, pending the
-author's sign-off. It uses the handles of
+handles' numba types are **implemented**, in `Compilation/NumbaTypes.py`, and
+a user's code needs nothing but plain `numba.njit`; the helpers below are
+**proposed**, pending the author's sign-off. It uses the handles of
 [Interface Changes](Interface%20Changes.md) and Table 3 of
 [Measurements](Measurements.md#calling-an-llvmlite-kernel-from-numba).
 
@@ -15,11 +16,12 @@ written with a combination of Python, FRLab, galois and numpy competitive with
 decently written C, and better than naive C.
 
 The slow part of many experiments is not the clocking but Python looking at
-each clock. A Python loop over `run()` costs about 2 µs per clock
-([Compiled Evaluation](../../registers/Compiled%20Evaluation.md) §2). In the
-probe of Table 3, a numba loop that clocked `cmpr_61`, swapped the two buffers
-and added one cell of each state to a counter ran at 13.5 ns per clock, about
-150 times less. Buffered `run()` and the array APIs
+each clock. A Python loop over `run()` costs 50 to 66 ns per state with an
+empty body ([Compiled Evaluation](../../registers/Compiled%20Evaluation.md)
+§2), and every operation of analysis in its body adds Python's cost. A numba
+loop that clocks `cmpr_61`, swaps the two buffers and adds one cell of each
+state to a counter runs at 13.7 ns per clock (below), with the analysis
+included. Buffered `run()` and the array APIs
 ([Interface Changes](Interface%20Changes.md#returning-to-python-less-often))
 make each return to Python cheaper or rarer; this part removes the return.
 
@@ -38,17 +40,23 @@ a new kind of object can be added through numba's public extension API,
 
 ## Handles inside numba
 
-**Proposed.** The handles `CompiledUpdate` and `CompiledFunction` get a numba
-type through `numba.extending`: a numba type class for each, registered with
-`typeof_impl` so that numba recognizes a handle passed as an argument, a data
-model carrying the kernel's address, and lowering for calling the handle,
-with and without `out=`, under the shape rule of
-[Interface Changes](Interface%20Changes.md#calls-by-array-shape). A user then
-passes `fn._compiled`, or a `BooleanFunction`'s `_compiled`, into their own
+**Implemented.** The handles `CompiledUpdate` and `CompiledFunction` each have
+a numba type, built with numba's public extension API: registered with
+`typeof_impl`, so that numba recognizes a handle passed as an argument; a data
+model holding the kernel's address and the length of the states it reads,
+copied from the Python object at the call; and typing and lowering for
+calling the handle, with and without `out=`, under the shape rule of
+[Interface Changes](Interface%20Changes.md#calls-by-array-shape). A user passes
+`fn._compiled`, or a `BooleanFunction`'s `_compiled`, into their own
 `@numba.njit` function and calls it there. Inside numba the call goes straight
 to the kernel's machine code through its address, with no Python in between.
+The calls make the checks Python's calls make: a state of the wrong length, an
+`out` of the wrong shape or overlapping the input raises `ValueError`, and an
+array of another dtype is rejected when the user's function compiles. A batch
+is evaluated row by row with the byte kernel: the bit-sliced kernel is
+compiled lazily from Python and is not reached from numba.
 
-A sketch of the intended use; it does not run against today's code:
+For example, counting the ones in cell 0 of every state:
 
 ```python
 import numba
@@ -68,38 +76,48 @@ def ones_in_cell_0(F, start, clocks):
 ones_in_cell_0(fn._compiled, reg._state, 10**8)
 ```
 
-**What this rests on.** Table 3 showed that numba can call an llvmlite kernel
-in nopython mode, through a ctypes function object, and that a loop of this
-shape cost 13.5 ns per clock. There the kernel was a global constant, fixed
-when the njit function compiled. Passing the handle in as an argument, which
-needs the numba type above, was not tried. The same numba type is what Python's
-calls go through
-([Interface Changes](Interface%20Changes.md#the-call-path-from-python)), so
-building it is step 1 of the overview's
-[order of work](../Compilation%20Design.md#order-of-work).
+**What it costs.** This loop on `cmpr_61` ran at 13.7 ns per clock, against
+13.4 ns for the same loop calling the kernel by hand through `Drivers`'
+intrinsic, and 13.5 ns for the probe of
+[Table 3](Measurements.md#calling-an-llvmlite-kernel-from-numba), where the
+kernel was a constant of the function. That parity depends on how the call on
+one state is compiled. Written as a numba function and called from the user's,
+it cost 26.6 to 30 ns per clock, even marked for inlining: numba increments
+and decrements the reference counts of the arrays passed to a function it
+compiles separately, two atomic operations each per call. So that call is
+emitted straight into the user's function as a few comparisons and the call
+through the address, and only the calls that allocate a result or loop over a
+batch, where that cost is outweighed, are numba functions. The benchmark
+`registers.user_njit_loop` measures this loop on five registers, at 2.9 ns
+(`fibonacci_32`) to 13.7 ns (`cmpr_61`) per state on the machine of
+[Measurements](Measurements.md), measured 2026-12-11.
 
-## A decorator, `@frlab.jit`
+One compiled user function serves every handle, since the address is data and
+not part of the compiled code; a function compiled with `cache=True` was
+loaded from numba's cache, and gave the right result, in a later process with
+a different register.
 
-**Proposed, name included.** `@frlab.jit` is `numba.njit` with FRLab's numba
-types registered and two defaults chosen:
+## No decorator of FRLab's own
 
-- `cache=True`, which stores the compiled machine code on disk so that a later
-  process reuses it instead of compiling again;
-- `nogil=True`, which releases Python's global interpreter lock while the
-  function runs, so that several threads can run compiled code at once.
+**Decided by the author.** The interface is plain `numba.njit`: importing FRLab
+registers the handles' types, and that applies to every njit function. numba's
+own options are the user's to choose, such as `cache=True`, which stores the
+compiled machine code on disk so that a later process reuses it, and
+`nogil=True`, which releases Python's global interpreter lock while the
+function runs. A decorator `@frlab.jit` choosing those two by default was
+proposed and dropped
+([Alternatives](Alternatives%20and%20Deferred%20Work.md#a-decorator-of-frlabs-own)).
 
-Registration through `typeof_impl` applies to every njit function once
-`FRLab.Compilation` is imported, so a plain `numba.njit` accepts handles as
-well; the decorator's own contribution, at first, is the defaults. numba is understood not
-to cache a function that holds a ctypes function as a global, since its address
-differs between processes; that was not verified here. A handle passed as an
-argument carries its address as data, at run time, so caching does not depend
-on it.
+numba caches a user's function by its own source file, so a cached function
+that calls a handle keeps the code of the call compiled when it was cached;
+after FRLab is upgraded, the cache is refreshed by numba only when the user's
+file changes. This is how numba treats every library it compiles into a
+user's function.
 
-Later, the decorator could accept `FeedbackRegister` objects directly, by
-unpacking each into its state array and its handle before the call. numba's
+Passing a `FeedbackRegister` itself into numba code, rather than its state
+array and handle, would need a numba type for the register. numba's
 `structref`, which would let a register's fields be passed as one typed object,
-is in `numba.experimental` and is experimental API.
+is in `numba.experimental` and is experimental API, so this is deferred.
 
 ## Helpers callable from numba
 
@@ -138,12 +156,14 @@ included.
   compiled handles and arrays can. The symbolic parts need native versions of
   their own, as Gaussian elimination already has in `GaussElim`, which is
   written in numba.
-- **galois arrays.** A galois `FieldArray` is a subclass of numpy's `ndarray`.
-  It is believed, not verified, that numba types it as a plain integer array.
-  If so, field arithmetic written on it inside an njit function would silently
-  be integer arithmetic: `a * b` would multiply the integers that represent the
-  field elements, not the elements. This is to be tested early. FRLab's
-  numba-callable field multiplication (above) is the safe route.
+- **galois arrays.** A galois `FieldArray` is a subclass of numpy's `ndarray`,
+  and numba types it as a plain integer array: `numba.typeof` gives
+  `array(uint8, 1d, C)` for an array over $`\mathbb{F}_{2^8}`$. Field
+  arithmetic written on it inside an njit function is therefore silently
+  integer arithmetic: for elements of $`\mathbb{F}_{2^8}`$ represented by 200
+  and 100, `a * b` inside njit gave 32, the integer product modulo $`2^8`$,
+  where galois gives 79 (galois 0.4.13, numba 0.68.1). FRLab's numba-callable
+  field multiplication (above) is the safe route.
 - **First-call compilation.** A user's own njit function still compiles on its
   first call. `cache=True` pays that in the first process that calls it, not
   in every process, for as long as the function's source is unchanged.
@@ -152,6 +172,5 @@ included.
 
 Two kinds of benchmark measure it: the hand-written C reference kernels the
 overview plans ([Order of work](../Compilation%20Design.md#order-of-work)), and
-a benchmark of a user-style numba loop over a compiled handle, such as the
-sketch above, so that the figure of Table 3 becomes one each release holds or
-loses.
+`registers.user_njit_loop`, the example above on five registers, so that the
+figure of Table 3 is one each release holds or loses.

@@ -93,6 +93,43 @@ state, so it gains much less.
 [Compiled Evaluation](../../architecture/registers/Compiled%20Evaluation.md)
 measures where the time goes on each path.
 
+## In your own Numba code
+
+When the work done at each state is your own, the loop can be compiled too,
+with [Numba](https://numba.pydata.org/), a compiler for numerical Python that
+FRLab already uses. `compile()` returns the compiled update, and a function
+decorated with `numba.njit` can take it as an argument and call it. Called on
+a state with `out=`, it writes the next state into `out`. This function counts
+how often bit 0 is 1 over a whole period of `big`:
+
+```python
+import numba
+import numpy as np
+
+@numba.njit
+def ones_in_bit_0(F, start, clocks):
+    a = start.copy()
+    b = np.empty_like(a)
+    total = 0
+    for _ in range(clocks):
+        F(a, out=b)
+        a, b = b, a
+        total += a[0]
+    return total
+
+F = big.compile()
+print(ones_in_bit_0(F, reg._state, 65535))
+# 32768
+```
+
+Over its period the register passes through every nonzero 16-bit state once,
+and $`2^{15} = 32768`$ of those have bit 0 set. Numba compiles
+`ones_in_bit_0` the first time it is called; after that, each clock costs a
+few nanoseconds, where a Python loop over `reg.run(n)` spends tens of
+nanoseconds per state before doing any work of its own.
+[User Code in Numba](../../architecture/compilation/compilation-design/User%20Code%20in%20Numba.md)
+describes every way to call a compiled update or function from Numba.
+
 ## Optimization
 
 `compile` also simplifies the update before compiling it. Here two `AND` nodes

@@ -16,3 +16,6 @@ from FRLab.Compilation.Runtime import (
     compile_function,
     compile_update,
 )
+
+# registers the handles' numba types, so that numba.njit functions accept them
+from FRLab.Compilation import NumbaTypes

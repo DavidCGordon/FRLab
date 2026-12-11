@@ -74,6 +74,7 @@ Compilation/*                   → architecture/compilation/Compilation Design.
 Compilation/Lowering.py         → architecture/boolean-logic/Logic Optimization.md §1 and §6 (which node classes have a known meaning on bits; when the optimized form is used)
 Compilation/Backends/LLVM.py    → architecture/compilation/compilation-design/Layouts and Observation.md (byte and bit-sliced layouts; NOT as XOR with all ones)
 Compilation/Drivers.py          → architecture/registers/Compiled Evaluation.md §3 (the compiled loops and why the update is not inlined into them)
+Compilation/NumbaTypes.py       → architecture/compilation/compilation-design/User Code in Numba.md (the handles inside numba, what a call costs, and why the call on one state is emitted into the caller)
 ```
 
 ## BooleanLogic

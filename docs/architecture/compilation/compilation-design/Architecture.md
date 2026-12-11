@@ -191,7 +191,8 @@ src/FRLab/Compilation/
 │   ├── LLVM.py          # IR -> LLVM IR, CPU feature detection, O0/O3 tiers
 │   ├── C.py             # C source export
 │   └── Numba.py         # today's path, kept for the transition, then deleted
-├── Runtime.py           # handles and their numba type, kernel lifetime, the call path from Python
+├── Runtime.py           # handles, kernel lifetime, the call path from Python
+├── NumbaTypes.py        # the handles' numba types, for calls from a user's numba code
 └── Cache.py             # on-disk cache keyed by a hash of the IR and the target
 ```
 
