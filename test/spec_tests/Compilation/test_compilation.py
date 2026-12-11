@@ -129,9 +129,9 @@ def test_update_rejects_bad_arguments():
     fn = make_family("mpr")
     compiled = fn.compile()
     state = np.zeros(fn.size, dtype=np.uint8)
-    with pytest.raises(ValueError, match="register"):
+    with pytest.raises(ValueError, match="compiled for"):
         compiled(np.zeros(fn.size + 1, dtype=np.uint8))
-    with pytest.raises(ValueError, match="register"):
+    with pytest.raises(ValueError, match="compiled for"):
         compiled(np.zeros((4, fn.size - 1), dtype=np.uint8))
     with pytest.raises(ValueError, match="dimensions"):
         compiled(np.zeros((2, 2, fn.size), dtype=np.uint8))

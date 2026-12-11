@@ -146,31 +146,26 @@ class FeedbackRegister(Serializable):
         :param compiled: Whether or not to use the compiled variant.
         :type compiled: bool
         :raises ValueError: If you try to call the compiled implementation while the 
-            function has not been compiled
+            function has not been compiled, or if it was compiled for a state of
+            another length than the register's (the state is then left as it was)
         """
-        if compiled and getattr(self.fn, "_compiled", None) is None:
+        if not compiled:
+            self._clock_uncompiled()
+            return
+
+        # The compiled branch is written out here, not in a method of its own:
+        # clock() is called from Python once per clock, and a second method
+        # call and a second lookup of the update cost a fifth of it.
+        compiled_update = getattr(self.fn, "_compiled", None)
+        if compiled_update is None:
             raise ValueError(
                 "Register Feedback Function is not compiled! " +
                 "Either set compiled = False, or compile the function"
             )
-
-        if compiled:
-            self._clock_compiled()
-        else:
-            self._clock_uncompiled()
-
-    def _clock_compiled(self):
-        """The compiled branch of the `clock` method.
-
-        As this is the much faster variant, it is the default. When called
-        directly it has no input validation, and the responsibility to validate
-        that the function is compiled is on the programmer. When routed through
-        the generic compile method this is not the case, but when calling this
-        branch directly for performance reasons we trust the programmer to know
-        what they are doing.
-        """
+        # write the successor into the spare buffer, then swap: if the call
+        # raises, the register still holds its state
+        Drivers.step(compiled_update._address, compiled_update.size, self._state, self._prev_state)
         self._state, self._prev_state = self._prev_state, self._state
-        Drivers.step(self.fn._compiled._address, self._prev_state, self._state)
 
     def _clock_uncompiled(self):
         """The uncompiled branch of the `clock` method.
@@ -209,6 +204,9 @@ class FeedbackRegister(Serializable):
         the `nth` state, which was not returned in the loop; if another call to `run` is made, this
         current state will be the first one yielded, making multiple sequential calls to `run`
         work together as expected - no states are missed or yielded twice.
+
+        A compiled run steps with the update that was compiled when it started: changing or
+        recompiling the feedback function during the run takes effect at the next call to `run`.
 
         :param limit: the limit on the number of states to iterate through
         :type limit: int | None
@@ -261,8 +259,13 @@ class FeedbackRegister(Serializable):
         :rtype: FeedbackRegister
         """
         # The clocks happen inside a compiled generator, which updates the
-        # register's two arrays in place (`Compilation.Drivers.run`).
-        for _ in Drivers.run(self._state, self._prev_state, self.fn._compiled._address, limit):
+        # register's two arrays in place (`Compilation.Drivers.run`). It calls
+        # the kernel by address, so the handle holding the kernel's machine
+        # code is kept here for as long as the run lasts: a run continues with
+        # the update compiled when it started, even if the feedback function
+        # is changed or recompiled during it.
+        compiled_update = self.fn._compiled
+        for _ in Drivers.run(self._state, self._prev_state, compiled_update._address, compiled_update.size, limit):
             yield self
 
     def _run_uncompiled(self, limit: int | None = None) -> Iterator["FeedbackRegister"]:
@@ -386,7 +389,9 @@ class FeedbackRegister(Serializable):
             or `None` if the method fails.
         :rtype: tuple[int,int] | None
         """
-        return Drivers.period_unsafe(np.ascontiguousarray(self._state), self.fn._compiled._address, limit)
+        compiled_update = self.fn._compiled
+        return Drivers.period_unsafe(np.ascontiguousarray(self._state), compiled_update._address,
+                                     compiled_update.size, limit)
 
     def _period_compiled_safe(self,limit: int) -> tuple[int,int] | None:
         """The compiled, safe branch of the period function
@@ -402,7 +407,9 @@ class FeedbackRegister(Serializable):
         :return: Either a tuple containing the period and preperiod, or `None` if the method fails.
         :rtype: tuple[int,int] | None
         """
-        return Drivers.period_safe(np.ascontiguousarray(self._state), self.fn._compiled._address, limit)
+        compiled_update = self.fn._compiled
+        return Drivers.period_safe(np.ascontiguousarray(self._state), compiled_update._address,
+                                   compiled_update.size, limit)
 
     def _period_uncompiled_unsafe(self,limit: int) -> tuple[int,int] | None:
         """The uncompiled, unsafe branch of the period function

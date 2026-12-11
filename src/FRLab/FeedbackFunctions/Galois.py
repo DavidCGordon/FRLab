@@ -151,16 +151,14 @@ class Galois(FeedbackFunction):
         Calling this twice returns the register to its original configuration,
         since `is_inverted` selects which construction to rebuild from.
         """
-        #remake current anf based on the is_inverted attribute
+        # remake current anf based on the is_inverted attribute; rebuilding
+        # fn_list discards update_matrix and the compiled update
         if not self.is_inverted:
             self._inverted_from_poly(self.primitive_polynomial)
             self.is_inverted = True
         else:
             self._fn_from_poly(self.primitive_polynomial)
             self.is_inverted = False
-
-        # update_matrix is derived from fn_list, which was just rebuilt
-        if 'update_matrix' in self.__dict__: del self.update_matrix
 
     @classmethod
     def from_seq(cls,

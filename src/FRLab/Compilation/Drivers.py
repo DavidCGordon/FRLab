@@ -13,6 +13,13 @@ docs/architecture/compilation/compilation-design/Measurements.md (Table 3) a
 call through numba cost about 166 ns from Python against about 1.4 µs through
 ctypes.
 
+A kernel reads and writes exactly the number of bits it was compiled for, and
+checks nothing itself, so every driver takes that number and checks the arrays
+it is given against it before the first call: a mismatch raises `ValueError`
+instead of reading or writing past the end of an array. That costs one
+comparison per call, or one per loop, and makes the drivers safe whatever
+calls them.
+
 The period searches are the loops `FeedbackRegister` used before this package,
 with the update called by address: an unsafe search for the first repeat of
 the starting state, and Brent's cycle detection (`Brent1980`), which also
@@ -71,9 +78,11 @@ def _call_value(typingctx, address, source):
     return signature, codegen
 
 
-@njit(types.void(intp, u8[::1], u8[::1]), cache=True)
-def step(address, state, out):
+@njit(types.void(intp, intp, u8[::1], u8[::1]), cache=True)
+def step(address, size, state, out):
     """Write the successor of `state` into `out`, which must be a different array."""
+    if state.shape[0] != size or out.shape[0] != size:
+        raise ValueError("the state's length is not the size the update was compiled for")
     _call_into(address, state, out)
 
 
@@ -81,7 +90,7 @@ def step(address, state, out):
 def step_new(address, size, state):
     """The successor of `state` as a new array, after checking its length."""
     if state.shape[0] != size:
-        raise ValueError("the state's length is not the register's size")
+        raise ValueError("the state's length is not the size the update was compiled for")
     out = np.empty(size, np.uint8)
     _call_into(address, state, out)
     return out
@@ -95,24 +104,29 @@ def evaluate(address, width, state):
     return _call_value(address, state)
 
 
-@njit(types.void(intp, u8[:, ::1], u8[:, ::1]), cache=True)
-def step_rows(address, states, out):
+@njit(types.void(intp, intp, u8[:, ::1], u8[:, ::1]), cache=True)
+def step_rows(address, size, states, out):
     """Write the successor of each row of `states` into the same row of `out`."""
+    if states.shape[1] != size or out.shape[0] != states.shape[0] or out.shape[1] != size:
+        raise ValueError("the states' length is not the size the update was compiled for")
     for row in range(states.shape[0]):
         _call_into(address, states[row], out[row])
 
 
-@njit(types.void(intp, u8[:, ::1], u8[::1]), cache=True)
-def evaluate_rows(address, states, out):
+@njit(types.void(intp, intp, u8[:, ::1], u8[::1]), cache=True)
+def evaluate_rows(address, width, states, out):
     """Write a function's value on each row of `states` into `out`."""
+    if states.shape[1] < width or out.shape[0] != states.shape[0]:
+        raise ValueError("the states are shorter than the highest bit the function reads")
     for row in range(states.shape[0]):
         out[row] = _call_value(address, states[row])
 
 
-@njit(types.void(intp, intp, intp, u8[:, ::1], u8[:, ::1]), cache=True)
-def step_sliced(address, words, width, states, out):
+@njit(types.void(intp, intp, intp, intp, u8[:, ::1], u8[:, ::1]), cache=True)
+def step_sliced(address, words, width, outputs, states, out):
     """Apply a bit-sliced kernel to every row of `states`, writing row by row into `out`.
 
+    The kernel reads `width` input blocks and writes `outputs` output blocks.
     Rows are taken `64 * words` at a time. Bit `k` of row `r` of a group is
     placed in bit `r mod 64` of word `r // 64` of input block `k`; the kernel
     computes every output block at once, and output bit `j` of row `r` is read
@@ -120,7 +134,8 @@ def step_sliced(address, words, width, states, out):
     on are not read by the kernel and are not transposed.
     """
     rows = states.shape[0]
-    outputs = out.shape[1]
+    if states.shape[1] < width or out.shape[0] != rows or out.shape[1] != outputs:
+        raise ValueError("the states or out do not have the shape the kernel was compiled for")
     lanes = 64 * words
     blocks_in = np.zeros((width, words), np.uint64)
     blocks_out = np.zeros((outputs, words), np.uint64)
@@ -141,8 +156,8 @@ def step_sliced(address, words, width, states, out):
                 out[base + r, j] = np.uint8((blocks_out[j, word] >> shift) & np.uint64(1))
 
 
-@njit(types.void(u8[::1], u8[::1], intp, types.Optional(u64)), cache=True)
-def run(state, prev_state, address, limit):
+@njit(types.void(u8[::1], u8[::1], intp, intp, types.Optional(u64)), cache=True)
+def run(state, prev_state, address, size, limit):
     """A compiled generator: yield, then clock `state` in place, `limit` times or forever.
 
     The register's arrays are updated in place, so the arrays its caller holds
@@ -152,6 +167,8 @@ def run(state, prev_state, address, limit):
     than a call from Python into a compiled function, which is why `run` is
     this rather than a Python loop over `step`.
     """
+    if state.shape[0] != size or prev_state.shape[0] != size:
+        raise ValueError("the state's length is not the size the update was compiled for")
     count = 0
     while limit is None or count < limit:
         yield
@@ -174,14 +191,16 @@ def _same_state(a, b):
     return True
 
 
-@njit(_period_result(u8[::1], intp, u64), cache=True)
-def period_unsafe(state, address, limit):
+@njit(_period_result(u8[::1], intp, intp, u64), cache=True)
+def period_unsafe(state, address, size, limit):
     """The first count of clocks after which the state repeats, searching up to `limit`.
 
     The result is `(period, 0)`, or None if the starting state does not recur
     within `limit` clocks, which happens for a register that is not a bijection
     even when its period is shorter.
     """
+    if state.shape[0] != size:
+        raise ValueError("the state's length is not the size the update was compiled for")
     prev_state = np.zeros_like(state)
     init_state = state.copy()
     state = state.copy()
@@ -197,13 +216,15 @@ def period_unsafe(state, address, limit):
     return None
 
 
-@njit(_period_result(u8[::1], intp, u64), cache=True)
-def period_safe(state, address, limit):
+@njit(_period_result(u8[::1], intp, intp, u64), cache=True)
+def period_safe(state, address, size, limit):
     """The period and preperiod of the sequence of states, by Brent's cycle detection.
 
     The result is `(period, preperiod)`, or None if no repeat is found within
     `limit` clocks of the search's first phase.
     """
+    if state.shape[0] != size:
+        raise ValueError("the state's length is not the size the update was compiled for")
     slow_state = state.copy()
     fast_state = state.copy()
     slow_prev_state = np.zeros_like(state)

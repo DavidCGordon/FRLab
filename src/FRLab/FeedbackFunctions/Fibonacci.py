@@ -256,11 +256,9 @@ class Fibonacci(FeedbackFunction):
             not for bijectivity, and the resulting feedback carries the
             discarded bit inside larger products.
         """
+        # replacing fn_list discards update_matrix and the compiled update
         self.fn_list = self._inverse_feedback()
         self.is_inverted = not self.is_inverted
-
-        # update_matrix is derived from fn_list, which was just rebuilt
-        if 'update_matrix' in self.__dict__: del self.update_matrix
 
     @classmethod
     def from_seq(cls,

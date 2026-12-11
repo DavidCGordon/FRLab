@@ -11,6 +11,7 @@ from typing import Any, Protocol, Self
 
 from FRLab.JSON_Serialization import Serializable
 
+from FRLab.BooleanLogic.Dependents import invalidate_compiled, track_compiled
 from FRLab.BooleanLogic.Latex import LatexStyle, LatexTerm, fill_template
 
 # stack markers for the DAG walks: `postorder` uses _FINISHED to mean "the node
@@ -243,6 +244,7 @@ class BooleanFunction(Serializable):
         :raises ValueError: if the number of arguments would make len(self.args)
             greater than the allowed number of arguments (self.arg_limit).
         """
+        invalidate_compiled((self,))
         if (not self.arg_limit) or (len(self.args) + len(new_args) <= self.arg_limit):
             self.args = tuple(list(self.args) + list(new_args))
         else:
@@ -260,6 +262,7 @@ class BooleanFunction(Serializable):
 
         :param tuple[BooleanFunction] remove_args: A variable length list of arguments to remove  
         """
+        invalidate_compiled((self,))
         if not remove_args:
             self.args = ()
         else:
@@ -845,8 +848,11 @@ class BooleanFunction(Serializable):
         :return: A BooleanFunction with the indices remapped.
         :rtype: BooleanFunction
         """
-        if in_place: fn = self
-        else: fn = self.copy()
+        if in_place:
+            invalidate_compiled(self.postorder())
+            fn = self
+        else:
+            fn = self.copy()
 
         for leaf in fn.inputs():
             leaf._remap_indices(index_map)
@@ -886,8 +892,11 @@ class BooleanFunction(Serializable):
         :return: A BooleanFunction with the constants remapped.
         :rtype: BooleanFunction
         """
-        if in_place: fn = self
-        else: fn = self.copy()
+        if in_place:
+            invalidate_compiled(self.postorder())
+            fn = self
+        else:
+            fn = self.copy()
 
         for leaf in fn.inputs():
             leaf._remap_constants(constant_map)
@@ -922,8 +931,11 @@ class BooleanFunction(Serializable):
         :return: A BooleanFunction with the indices shifted.
         :rtype: BooleanFunction
         """
-        if in_place: fn = self
-        else: fn = self.copy()
+        if in_place:
+            invalidate_compiled(self.postorder())
+            fn = self
+        else:
+            fn = self.copy()
 
         for leaf in fn.inputs():
             leaf._shift_indices(shift_amount)
@@ -990,6 +1002,9 @@ class BooleanFunction(Serializable):
         :return: A BooleanFunction with the indices remapped.
         :rtype: BooleanFunction
         """
+        if in_place:
+            invalidate_compiled(self.postorder())
+
         new_nodes = {}
         for node in self.postorder():
             if node.is_leaf():
@@ -1073,6 +1088,8 @@ class BooleanFunction(Serializable):
         # a set, not a list: the hooks only test membership, once per argument,
         # and a list made that quadratic in the number of subfunctions
         subfunctions = set(self.subfunctions())
+        if in_place:
+            invalidate_compiled(self.postorder())
 
         new_nodes = _MergeResults()
         new_nodes.pending = {}
@@ -1176,8 +1193,12 @@ class BooleanFunction(Serializable):
         for immediate use. Called on a state, a one-dimensional `uint8` array of
         bits, it returns the function's value as an int; called on an array with
         one state per row, it returns a `uint8` array of one value per row.
-        Changes to the function take effect at the next `compile()`. Unlike
-        `eval` and `eval_ANF`, it evaluates only over bits.
+        Unlike `eval` and `eval_ANF`, it evaluates only over bits.
+
+        Changing a node of the function through its methods (`add_arguments`,
+        `remove_arguments`, or any method called with `in_place=True`) discards
+        the compiled function, and `_compiled` is gone until the next
+        `compile()`. Assigning a node's `args` directly is not seen.
 
         The function is lowered gate by gate to LLVM IR and compiled for this
         processor (docs/architecture/compilation/Compilation Design.md); a
@@ -1208,7 +1229,21 @@ class BooleanFunction(Serializable):
             backend=backend,
             opt_level=opt_level,
         )
+        # changing a node of this function now discards the compiled function
+        track_compiled(self, self._compiled, [self])
         return self._compiled
+
+    def _invalidate(self) -> None:
+        """Discard the compiled function: a node it was compiled from has changed."""
+        self.__dict__.pop("_compiled", None)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # unpickling: a compiled function arrives compiled again (CompiledFunction
+        # pickles what it was compiled from), and is tracked like a new one. The
+        # arguments are complete by now: pickle builds a node after its children.
+        self.__dict__.update(state)
+        if "_compiled" in state:
+            track_compiled(self, self._compiled, [self])
 
     @classmethod
     def from_ANF(cls,

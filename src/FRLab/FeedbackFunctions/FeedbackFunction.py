@@ -1,17 +1,59 @@
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from copy import deepcopy
-from functools import cached_property
+from functools import cached_property, wraps
 from typing import Any, Self
 
 from FRLab.JSON_Serialization import Serializable
 
 from FRLab.BooleanLogic import VAR, BooleanANF, BooleanFunction
+from FRLab.BooleanLogic.Dependents import invalidate_compiled, track_compiled
 from FRLab.BooleanLogic.Latex import LatexStyle, fill_template, partial_name
 from FRLab.BooleanLogic.Optimization import operation_count
 from FRLab.BooleanLogic.Optimization import optimize as optimize_functions
 
 from FRLab.Compilation import CompiledUpdate, compile_update
+
+
+class _ListToken:
+    """Stands for one `_UpdateList` in the record of `Dependents`.
+
+    The record is keyed weakly by identity, and a list can be neither: it
+    compares by value and is unhashable. Each list holds a token instead,
+    and a copy of the list (deep, or by pickling) is made with a new one, so
+    a copy is a different key.
+    """
+
+
+class _UpdateList(list):
+    """The `fn_list` of a compiled update: changing the list discards the update.
+
+    `compile()` puts `fn_list` in one of these, so that `fn.fn_list[i] = g`, an
+    `append` or any other change to the list reaches `invalidate_compiled` the
+    way a change to one of its nodes does. Reading it is reading a list.
+    """
+
+    def __init__(self, items: Iterable[BooleanFunction] = ()):
+        super().__init__(items)
+        self.token = _ListToken()
+
+    # copies and pickles are rebuilt through __init__, so each gets its own token
+    # before any item is added (pickle would otherwise append before the token)
+    def __reduce__(self) -> tuple[type, tuple[list[BooleanFunction]]]:
+        return (_UpdateList, (list(self),))
+
+
+def _discarding_compiled(method: Callable) -> Callable:
+    @wraps(method)
+    def mutate(self, *args, **kwargs):
+        invalidate_compiled((self.token,))
+        return method(self, *args, **kwargs)
+    return mutate
+
+
+for _name in ("__setitem__", "__delitem__", "__iadd__", "__imul__", "append", "extend",
+              "insert", "pop", "remove", "clear", "reverse", "sort"):
+    setattr(_UpdateList, _name, _discarding_compiled(getattr(list, _name)))
 
 
 class FeedbackFunction(Serializable):
@@ -25,6 +67,25 @@ class FeedbackFunction(Serializable):
         self.size = len(fn_list)
         self._compiled = None
 
+    def __setattr__(self, name: str, value: Any) -> None:
+        # a new fn_list makes everything derived from the old one stale
+        super().__setattr__(name, value)
+        if name == "fn_list":
+            self._invalidate()
+
+    def _invalidate(self) -> None:
+        """Discard everything derived from `fn_list`: the compiled update and the cached properties.
+
+        Called when `fn_list` is replaced or changed, by this class and by
+        `invalidate_compiled` when a node of a compiled update changes. A
+        register clocking this function afterwards asks for `compile()`
+        rather than running the update as it was.
+        """
+        self.__dict__["_compiled"] = None
+        for name in list(self.__dict__):
+            if isinstance(getattr(type(self), name, None), cached_property):
+                del self.__dict__[name]
+
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
         """Create a copy which shares no mutable state with the original.
 
@@ -33,7 +94,8 @@ class FeedbackFunction(Serializable):
         pointing into `fn_list` -- is copied once and stays shared in the copy.
         The compiled update is the exception: it is immutable machine code
         generated from `fn_list`, which the copy reproduces exactly, so the
-        copy shares it and runs compiled without recompiling.
+        copy shares it and runs compiled without recompiling. Changing the
+        copy's nodes discards it from the copy alone.
 
         :param memo: The `copy.deepcopy` memo, mapping `id` of an original to its copy.
         :type memo: dict[int, Any]
@@ -47,7 +109,17 @@ class FeedbackFunction(Serializable):
                 new_obj.__dict__[name] = value
             else:
                 new_obj.__dict__[name] = deepcopy(value, memo)
+
+        if new_obj.__dict__.get('_compiled') is not None:
+            track_compiled(new_obj, new_obj._compiled, [new_obj.fn_list.token, *new_obj.fn_list])
         return new_obj
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # unpickling: a compiled update arrives compiled again (CompiledUpdate
+        # pickles what it was compiled from), and is tracked like a new one
+        self.__dict__.update(state)
+        if state.get('_compiled') is not None:
+            track_compiled(self, self._compiled, [self.fn_list.token, *self.fn_list])
 
     # copies are always deep: a shallow copy would share fn_list with the original
     def __copy__(self) -> Self:
@@ -58,7 +130,9 @@ class FeedbackFunction(Serializable):
 
     def __getitem__(self, idx): return self.fn_list[idx]
 
-    def __setitem__(self, idx, val): self.fn_list[idx] = val
+    def __setitem__(self, idx, val):
+        self.fn_list[idx] = val
+        self._invalidate()
 
     def __len__(self): return self.size
 
@@ -104,12 +178,8 @@ class FeedbackFunction(Serializable):
         as describing the pre-flip layout.
         """
         new_indices = {i: self.size-1-i for i in range(self.size)}
+        # replacing fn_list discards what was derived from it (`_invalidate`)
         self.fn_list = [f.remap_indices(new_indices) for f in self.fn_list][::-1]
-
-        # derived caches are computed from fn_list, which was just replaced
-        for name in list(self.__dict__):
-            if isinstance(getattr(type(self), name, None), cached_property):
-                del self.__dict__[name]
 
 
     # Storage
@@ -511,7 +581,14 @@ end run;
         called on an array with one state per row, it returns the next state
         of each row; `out=` writes the result into a given array instead. It
         can also be passed into a `numba.njit` function and called there the
-        same way. Changes to `fn_list` take effect at the next `compile()`.
+        same way.
+
+        Changing the update discards the compiled update: replacing or
+        changing `fn_list`, assigning `fn[i]`, or changing one of its nodes
+        through the node's methods (`add_arguments`, `remove_arguments`, any
+        method called with `in_place=True`) sets `_compiled` back to None, and
+        a register then asks for `compile()` instead of clocking the update as
+        it was. Assigning a node's `args` directly is not seen.
 
         The update is lowered gate by gate to LLVM IR and compiled for this
         processor (docs/architecture/compilation/Compilation Design.md).
@@ -536,14 +613,21 @@ end run;
         :return: The compiled update.
         :rtype: CompiledUpdate
         """
-        self._compiled = compile_update(
+        compiled = compile_update(
             self.fn_list,
             lambda: self.generate_python("next_state", "curr_state", optimize=optimize),
             optimize=optimize,
             backend=backend,
             opt_level=opt_level,
         )
-        return self._compiled
+
+        # changing the list or any node in it now discards the compiled update;
+        # set through __dict__, as assigning fn_list discards it straight away
+        if not isinstance(self.fn_list, _UpdateList):
+            self.__dict__["fn_list"] = _UpdateList(self.fn_list)
+        self._compiled = compiled
+        track_compiled(self, compiled, [self.fn_list.token, *self.fn_list])
+        return compiled
 
     # Function unrolling (possibly remove)
     def iterator(self, n):

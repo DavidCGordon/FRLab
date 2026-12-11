@@ -302,7 +302,7 @@ def _next_states_into(handle, state, out=None):
         raise ValueError("out does not have the shape of the batch of states")
     if _overlap(state, out):
         raise ValueError("out must not overlap the input")
-    Drivers.step_rows(handle.address, state, out)
+    Drivers.step_rows(handle.address, handle.size, state, out)
     return out
 
 
@@ -313,7 +313,7 @@ def _values_into(handle, state, out=None):
         raise ValueError("out does not have one entry per state")
     if _overlap(state, out):
         raise ValueError("out must not overlap the input")
-    Drivers.evaluate_rows(handle.address, state, out)
+    Drivers.evaluate_rows(handle.address, handle.width, state, out)
     return out
 
 

@@ -73,7 +73,7 @@ FeedbackFunctions/FeedbackFunction.py (generate_python, compile) → architectur
 Compilation/*                   → architecture/compilation/Compilation Design.md and its parts (layouts, the observation rule, handles and their calls by array shape), architecture/registers/Compiled Evaluation.md
 Compilation/Lowering.py         → architecture/boolean-logic/Logic Optimization.md §1 and §6 (which node classes have a known meaning on bits; when the optimized form is used)
 Compilation/Backends/LLVM.py    → architecture/compilation/compilation-design/Layouts and Observation.md (byte and bit-sliced layouts; NOT as XOR with all ones)
-Compilation/Drivers.py          → architecture/registers/Compiled Evaluation.md §3 (the compiled loops and why the update is not inlined into them)
+Compilation/Drivers.py          → architecture/registers/Compiled Evaluation.md §2–3 (the length checks before a kernel runs, the compiled loops and why the update is not inlined into them)
 Compilation/NumbaTypes.py       → architecture/compilation/compilation-design/User Code in Numba.md (the handles inside numba, what a call costs, and why the call on one state is emitted into the caller)
 ```
 
@@ -84,6 +84,7 @@ BooleanLogic/*                  → (no required theory docs — self-contained)
 BooleanLogic/SAT.py             → architecture/boolean-logic/SAT Encoding.md (per-node encoding invariant, threading, fusion nodes)
 BooleanLogic/BooleanFunction.py → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md (postorder contract, per-node hooks, code generation driver, copying)
 BooleanLogic/Latex.py           → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md §4
+BooleanLogic/Dependents.py      → architecture/registers/Compiled Evaluation.md §1 "Changing a compiled update discards it" (what is recorded, which changes are seen)
 BooleanLogic/Optimization.py    → architecture/boolean-logic/Logic Optimization.md (network, passes and their sources, guarantees)
 BooleanLogic/Gates.py, BooleanLogic/FunctionInputs.py → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md §2 (hooks a node class provides)
 ```

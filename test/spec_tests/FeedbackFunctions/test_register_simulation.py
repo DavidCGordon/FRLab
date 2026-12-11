@@ -219,7 +219,7 @@ def every_feedback_family():
 def test_compiled_and_uncompiled_runs_agree(name, fn, seed):
     """The compiled path and the ANF-evaluation path produce identical state sequences.
 
-    `_clock_compiled` swaps state pointers and writes through the compiled kernel,
+    The compiled `clock()` writes through the compiled kernel and swaps state pointers,
     while `_clock_uncompiled` evaluates each bit's BooleanFunction DAG.  A
     divergence means the compiled kernel and the DAG disagree about the
     feedback function -- e.g. a stale compile, or an aliasing error in the

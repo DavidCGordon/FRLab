@@ -181,10 +181,8 @@ class CMPR(FeedbackFunction):
         # update stored polynomials
         self.update_polynomials[mpr_index] = new_update_poly
 
-        # refresh cached properties
-        if 'update_matrices' in self.__dict__: del self.update_matrices
-        if 'resolvent_matrices' in self.__dict__: del self.resolvent_matrices
-        if 'propagation_matrices' in self.__dict__: del self.propagation_matrices
+        # the cached matrices and the compiled update describe the old update
+        self._invalidate()
 
     @property
     def has_chaining(self) -> list[int]:

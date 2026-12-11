@@ -164,6 +164,13 @@ included.
   and 100, `a * b` inside njit gave 32, the integer product modulo $`2^8`$,
   where galois gives 79 (galois 0.4.13, numba 0.68.1). FRLab's numba-callable
   field multiplication (above) is the safe route.
+- **A handle is the update as compiled.** Changing a compiled function
+  discards `fn._compiled`
+  ([Compiled Evaluation](../../registers/Compiled%20Evaluation.md#changing-a-compiled-update-discards-it)),
+  and passing `None` into the user's function then fails as it compiles. A
+  handle the user kept, `h = fn._compiled`, is not changed with it: it still
+  computes the update as it was when compiled, and stays valid, since it keeps
+  its machine code alive.
 - **First-call compilation.** A user's own njit function still compiles on its
   first call. `cache=True` pays that in the first process that calls it, not
   in every process, for as long as the function's source is unchanged.

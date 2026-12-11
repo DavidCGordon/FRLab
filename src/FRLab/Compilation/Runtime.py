@@ -14,7 +14,9 @@ the byte layout.
 
 The handle keeps the machine code it calls alive for as long as it exists.
 A handle can also be passed into a `numba.njit` function and called there the
-same way, with no return to Python (`NumbaTypes`).
+same way, with no return to Python (`NumbaTypes`). Machine code belongs to
+the process that compiled it, so a pickled handle carries what it was compiled
+from instead, and unpickling it compiles that again.
 """
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -82,12 +84,13 @@ class _Compiled:
     """What both handles hold: the program, the kernel and how a batch is run."""
 
     def __init__(self, program: IR.Program | None, backend: str, opt_level: int,
-                 keep_alive: Any, address: int):
+                 keep_alive: Any, address: int, python_lines: list[str] | None = None):
         self.program = program
         self.backend = backend
         self.opt_level = opt_level
         self._keep_alive = keep_alive
         self._address = address
+        self._python_lines = python_lines
         self._sliced: _Sliced | None = None
 
     def _use_sliced(self, rows: int) -> bool:
@@ -129,12 +132,17 @@ class CompiledUpdate(_Compiled):
     """
 
     def __init__(self, size: int, program: IR.Program | None, backend: str, opt_level: int,
-                 keep_alive: Any, address: int):
-        super().__init__(program, backend, opt_level, keep_alive, address)
+                 keep_alive: Any, address: int, python_lines: list[str] | None = None):
+        super().__init__(program, backend, opt_level, keep_alive, address, python_lines)
         self.size = size
 
     def __repr__(self) -> str:
         return f"<CompiledUpdate of {self.size} bits, {self.backend} backend>"
+
+    def __reduce__(self) -> tuple[Callable, tuple]:
+        if self.program is not None:
+            return (_llvm_update, (self.size, self.program, self.opt_level))
+        return (_numba_update, (self.size, self._python_lines))
 
     def __call__(self, state: Any, out: np.ndarray | None = None) -> np.ndarray:
         """The successor of a state, or of every row of a batch.
@@ -155,18 +163,18 @@ class CompiledUpdate(_Compiled):
                 pass
         state = _as_byte_array(state, "state")
         if state.shape[-1] != self.size:
-            raise ValueError(f"a state has {state.shape[-1]} bits, and the register has {self.size}")
+            raise ValueError(f"a state has {state.shape[-1]} bits, and the update was compiled for {self.size}")
         if out is None:
             out = np.empty_like(state)
         else:
             out = _check_out(out, state.shape, state)
         if state.ndim == 1:
-            Drivers.step(self._address, state, out)
+            Drivers.step(self._address, self.size, state, out)
         elif self._use_sliced(state.shape[0]):
             address, words = self._sliced_address()
-            Drivers.step_sliced(address, words, self.size, state, out)
+            Drivers.step_sliced(address, words, self.size, self.size, state, out)
         else:
-            Drivers.step_rows(self._address, state, out)
+            Drivers.step_rows(self._address, self.size, state, out)
         return out
 
 
@@ -184,12 +192,17 @@ class CompiledFunction(_Compiled):
     """
 
     def __init__(self, width: int, program: IR.Program | None, backend: str, opt_level: int,
-                 keep_alive: Any, address: int):
-        super().__init__(program, backend, opt_level, keep_alive, address)
+                 keep_alive: Any, address: int, python_lines: list[str] | None = None):
+        super().__init__(program, backend, opt_level, keep_alive, address, python_lines)
         self.width = width
 
     def __repr__(self) -> str:
         return f"<CompiledFunction of {self.width} bits, {self.backend} backend>"
+
+    def __reduce__(self) -> tuple[Callable, tuple]:
+        if self.program is not None:
+            return (_llvm_function, (self.program, self.opt_level))
+        return (_numba_function, (self.width, self._python_lines))
 
     def __call__(self, state: Any, out: np.ndarray | None = None) -> Any:
         """The function's value on a state, or on every row of a batch.
@@ -220,9 +233,9 @@ class CompiledFunction(_Compiled):
             out = _check_out(out, (state.shape[0],), state)
         if self._use_sliced(state.shape[0]):
             address, words = self._sliced_address()
-            Drivers.step_sliced(address, words, self.width, state, out.reshape(-1, 1))
+            Drivers.step_sliced(address, words, self.width, 1, state, out.reshape(-1, 1))
         else:
-            Drivers.evaluate_rows(self._address, state, out)
+            Drivers.evaluate_rows(self._address, self.width, state, out)
         return out
 
 
@@ -267,11 +280,8 @@ def compile_update(
         else:
             if program.width != size:
                 raise ValueError(f"the update reads bit {program.width - 1} of a {size}-bit state")
-            level = _opt_level(program, opt_level)
-            engine, addresses = LLVM.compile_ir([LLVM.update_ir(program, "update")], ["update"], level)
-            return CompiledUpdate(size, program, "llvm", level, engine, addresses["update"])
-    callback, address = NumbaBackend.compile_update(python_lines(), size)
-    return CompiledUpdate(size, None, "numba", 0, callback, address)
+            return _llvm_update(size, program, _opt_level(program, opt_level))
+    return _numba_update(size, python_lines())
 
 
 def compile_function(
@@ -307,9 +317,28 @@ def compile_function(
         except Lowering.Unsupported as reason:
             log.debug("Compiling the function with numba: %s", reason)
         else:
-            level = _opt_level(program, opt_level)
-            engine, addresses = LLVM.compile_ir([LLVM.function_ir(program, "function")], ["function"], level)
-            return CompiledFunction(program.width, program, "llvm", level, engine, addresses["function"])
+            return _llvm_function(program, _opt_level(program, opt_level))
     width = 1 + max((node.index for node in function.postorder() if type(node) is VAR), default=-1)
-    callback, address = NumbaBackend.compile_function(python_lines(), width)
-    return CompiledFunction(width, None, "numba", 0, callback, address)
+    return _numba_function(width, python_lines())
+
+
+# The last step of each compile, which unpickling a handle repeats.
+
+def _llvm_update(size: int, program: IR.Program, opt_level: int) -> CompiledUpdate:
+    engine, addresses = LLVM.compile_ir([LLVM.update_ir(program, "update")], ["update"], opt_level)
+    return CompiledUpdate(size, program, "llvm", opt_level, engine, addresses["update"])
+
+
+def _numba_update(size: int, lines: list[str]) -> CompiledUpdate:
+    callback, address = NumbaBackend.compile_update(lines, size)
+    return CompiledUpdate(size, None, "numba", 0, callback, address, lines)
+
+
+def _llvm_function(program: IR.Program, opt_level: int) -> CompiledFunction:
+    engine, addresses = LLVM.compile_ir([LLVM.function_ir(program, "function")], ["function"], opt_level)
+    return CompiledFunction(program.width, program, "llvm", opt_level, engine, addresses["function"])
+
+
+def _numba_function(width: int, lines: list[str]) -> CompiledFunction:
+    callback, address = NumbaBackend.compile_function(lines, width)
+    return CompiledFunction(width, None, "numba", 0, callback, address, lines)

@@ -44,19 +44,68 @@ same handle; `compile(backend="numba")` chooses that path for any update.
 `CompiledFunction`: `_compiled(array)` returns one bit as an `int`, and on a
 two-dimensional array one bit per row.
 
+### Changing a compiled update discards it
+
+Machine code cannot follow a change to the nodes it was compiled from, so a
+change discards it, and `_compiled` goes back to `None` (a `BooleanFunction`
+loses the attribute). A register clocking the function then raises the error
+asking for `compile()`, rather than running the update as it was. The changes
+seen are those made through the public API:
+
+- assigning `fn_list` or `fn[i]`, and `flip`, `invert`, `CMPR.update_MPR`,
+  which do one of those;
+- changing `fn_list` itself: `compile()` replaces it with a `list` subclass
+  (`_UpdateList`) whose mutating methods report the change;
+- changing a node under `fn_list` through the node's methods: `add_arguments`,
+  `remove_arguments`, and `remap_indices`, `remap_constants`, `shift_indices`,
+  `condense_idxs`, `compose` and `merge_redundant` with `in_place=True`.
+
+Assigning a node's `args` (or a leaf's `index` or `value`) directly is not
+seen. The cached properties derived from `fn_list` (`update_matrix`, CMPR's
+matrices) are discarded with the compiled update, by the same method,
+`FeedbackFunction._invalidate`.
+
+Nodes are shared, between the bits of one update and between updates, and so
+the record of who compiled what is kept outside them, in
+`BooleanLogic/Dependents.py`: `compile()` records each node under `fn_list`
+against the function and its handle, and a changing method passes the nodes it
+is about to change to `invalidate_compiled`. Every entry is a weak reference,
+so the record keeps nothing alive, and an entry for a handle the function no
+longer holds is ignored: a function recompiled from new nodes keeps its update
+when one of its old nodes changes. The method that changes a node walks the
+nodes below it only when something is compiled, so the record costs nothing
+until the first `compile()`.
+
+A copy shares the handle
+([Interface Changes](../compilation/compilation-design/Interface%20Changes.md#copying-and-serialization))
+and is recorded against its own nodes, so changing the copy discards only the
+copy's update. Machine code does not pickle: a pickled handle holds what it was
+compiled from (the lowered program, or the numba source) and compiles it again
+when unpickled, and the unpickled function is recorded like a new one.
+
 ## 2. How a register clocks
 
 `FeedbackRegister` keeps two buffers, `_state` and `_prev_state`, and the
 update always reads one and writes the other. The kernel writes bits before it
-has finished reading, so the two must be distinct arrays. `clock()` swaps the
-two references and calls the kernel; `run` keeps the arrays in place, copying
-the current state into `_prev_state` and writing its successor back into
-`_state`, so the arrays a caller holds stay the register's current and
-previous states at every yield.
+has finished reading, so the two must be distinct arrays. `clock()` calls the
+kernel to write the successor into `_prev_state` and then swaps the two
+references, so a call that raises leaves the state as it was; `run` keeps the
+arrays in place, copying the current state into `_prev_state` and writing its
+successor back into `_state`, so the arrays a caller holds stay the register's
+current and previous states at every yield.
+
+The kernel reads and writes raw memory, with no bounds of its own. Every driver
+in `Compilation/Drivers.py` is therefore passed the length the kernel was
+compiled for (a `CompiledUpdate`'s `size`, a `CompiledFunction`'s `width`), and
+checks the arrays against it before the first call: an update recompiled for
+another length raises a `ValueError` instead of running past the state. `run`
+holds the handle it started with until it ends, so a change or recompile during
+a run takes effect at the next call to `run`, and the machine code the run is
+calling stays alive.
 
 | Method | What runs | Cost per clock |
 |--------|-----------|----------------|
-| `clock()` | A Python call into `Drivers.step`, which calls the kernel by address | Dominated by the Python call: 40 to 48 ns in the `registers.clock_calls` benchmarks |
+| `clock()` | A Python call into `Drivers.step`, which checks the lengths and calls the kernel by address | Dominated by the Python call: 220 to 235 ns, in the `registers.clock_calls` benchmarks (200,000 clocks in 43.6 to 46.9 ms) |
 | `run(n)` | A compiled generator (`Drivers.run`) that clocks and yields to Python each cycle | 50 to 66 ns per state for an empty loop body, in the `registers.run_compiled` benchmarks |
 | `period()` | A loop compiled as a whole (section 3) | Tens of nanoseconds |
 

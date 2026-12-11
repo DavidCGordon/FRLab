@@ -199,6 +199,13 @@ reproduces exactly; it shares the handle the same way. Serialization drops the
 compiled functions and drops the handle. The handle keeps the compiled code it
 calls alive for as long as the handle exists (`Runtime.py`).
 
+**Implemented.** The copy shares the handle until either side changes: changing
+a compiled update discards it from the function that changed only
+([Compiled Evaluation](../../registers/Compiled%20Evaluation.md#changing-a-compiled-update-discards-it)).
+A numba dispatcher pickles, and so a compiled function pickled before; a handle
+pickles what it was compiled from, the `Program` or the numba backend's source,
+and unpickling compiles it again.
+
 ## Every current reader
 
 Found by searching `src/` and `test/` for `_compiled` and for calls of
@@ -212,7 +219,7 @@ Found by searching `src/` and `test/` for `_compiled` and for calls of
 | `FeedbackFunction.compile` (513–551) | builds both with `numba.njit`, returns `_compiled` | builds the handle and returns it |
 | `FeedbackRegister.__init__` with `compile=True` (`FeedbackRegister.py` 40–46) | calls `fn.compile()`, then `period(limit=1)`, `clock()` and `run(1)` to pay numba's compile costs at construction | unchanged |
 | `FeedbackRegister.clock`, `run`, `period` (151, 220, 355) | raise if `_compiled` is `None` | unchanged |
-| `FeedbackRegister._clock_compiled` (173) | `fn._compiled_inplace(prev, state)` | `F(prev, out=state)` |
+| `FeedbackRegister._clock_compiled` (173) | `fn._compiled_inplace(prev, state)` | `F(prev, out=state)`; as implemented, `clock()` calls the step driver itself and `_clock_compiled` is gone, which saved a method call per clock |
 | `FeedbackRegister._run_compiled` (265–269) | passes `_compiled_inplace` to `_run_compiled_` | passes the handle to the run driver in `Compilation` |
 | `FeedbackRegister._period_compiled_unsafe`, `_period_compiled_safe` (396–400, 417–421) | pass `_compiled_inplace` to the numba loops | pass the handle to the period drivers in `Compilation` |
 | `BooleanFunction.compile` (`BooleanFunction.py` 1170–1198) | builds `_compiled` with `njit(parallel=True)` and returns it | builds a `CompiledFunction` handle and returns it |
