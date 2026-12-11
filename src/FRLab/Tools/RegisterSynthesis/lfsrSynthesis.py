@@ -121,7 +121,13 @@ def berlekamp_massey(seq, bijective = False):
     :rtype: tuple[int, numpy.ndarray]
     :raises ValueError: If `bijective` is set for several sequences.
     """
-    if np.ndim(seq) == 2:
+    if isinstance(seq, np.ndarray):
+        several = seq.ndim == 2
+    else:
+        # a list of lists; np.ndim of the whole list would convert all of it,
+        # which costs as much as a short fit
+        several = len(seq) > 0 and np.ndim(seq[0]) == 1
+    if several:
         if bijective:
             raise ValueError("bijective=True takes one sequence, not a batch of them")
         return joint_relation(_berlekamp_massey_rows(np.asarray(seq, dtype=np.uint8)))
