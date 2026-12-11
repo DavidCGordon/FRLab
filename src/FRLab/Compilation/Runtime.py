@@ -10,7 +10,9 @@ A handle is called the way numpy passes data, by the shape of the array
 one-dimensional `uint8` array is one state, and a two-dimensional one is a
 batch, one state per row. A batch is evaluated bit-sliced when that is
 estimated to be cheaper than one kernel call per row, and the caller sees only
-the byte layout.
+the byte layout. A batch already held bit-sliced, a `SlicedStates` such as a
+batch register's `_state`, is computed on its blocks with no conversion, and
+a register stands for its state: `f(reg)` is `f(reg._state)`.
 
 The handle keeps the machine code it calls alive for as long as it exists.
 A handle can also be passed into a `numba.njit` function and called there the
@@ -27,9 +29,10 @@ from FRLab.Reporting import get_logger
 
 from FRLab.BooleanLogic import VAR, BooleanFunction
 
-from FRLab.Compilation import IR, Drivers, Lowering
+from FRLab.Compilation import IR, Drivers, Lowering, Sliced
 from FRLab.Compilation.Backends import LLVM
 from FRLab.Compilation.Backends import Numba as NumbaBackend
+from FRLab.Compilation.Sliced import SlicedStates
 
 log = get_logger(__name__)
 
@@ -68,6 +71,13 @@ def _check_out(out: Any, shape: tuple[int, ...], source: np.ndarray) -> np.ndarr
     if np.shares_memory(out, source):
         raise ValueError("out must not overlap the input: the kernel writes before it has read every bit")
     return out
+
+
+def _register_state(value: Any) -> Any:
+    """The state of a `FeedbackRegister`, or None when `value` is not one."""
+    # imported here: FeedbackRegister imports this package
+    from FRLab.FeedbackRegister import FeedbackRegister
+    return value._state if isinstance(value, FeedbackRegister) else None
 
 
 class _Sliced:
@@ -112,6 +122,13 @@ class _Compiled:
             self._sliced = _Sliced(self.program, self.opt_level)
         return self._sliced.address, self._sliced.words
 
+    def _sliced_kernel_for(self, states: SlicedStates) -> int:
+        """The bit-sliced kernel's address for blocks of the states' width; 0 when there is none."""
+        if self.program is None or self.backend != "llvm":
+            return 0
+        address, words = self._sliced_address()
+        return address if words == states.words else 0
+
 
 class CompiledUpdate(_Compiled):
     """A compiled `FeedbackFunction` update: call it on a state or on a batch of states.
@@ -147,22 +164,31 @@ class CompiledUpdate(_Compiled):
     def __call__(self, state: Any, out: np.ndarray | None = None) -> np.ndarray:
         """The successor of a state, or of every row of a batch.
 
-        :param state: A state of `size` bits, or an array with one state per row.
-        :type state: np.ndarray
+        :param state: A state of `size` bits, an array with one state per row,
+            a `SlicedStates`, or a register, which stands for its state.
+        :type state: np.ndarray | SlicedStates | FeedbackRegister
         :param out: Where to write the result, instead of a new array.
-        :type out: np.ndarray | None
-        :return: The next state, or the next state of each row.
-        :rtype: np.ndarray
+        :type out: np.ndarray | SlicedStates | None
+        :return: The next state, or the next state of each row; a
+            `SlicedStates` for a `SlicedStates`, unless `out` is an array.
+        :rtype: np.ndarray | SlicedStates
         :raises ValueError: If a state's length is not `size`, or `out` does not fit.
         """
-        try:
-            if out is None:
-                return Drivers.step_new(self._address, self.size, state)
-            Drivers.step_into(self._address, self.size, state, out)
-            return out
-        except TypeError:
-            # not contiguous uint8 vectors: convert, or take the batch path
-            pass
+        # checked by exact type first: numba takes about 50 µs to reject an
+        # argument none of the driver's signatures fits
+        if type(state) is np.ndarray:
+            try:
+                if out is None:
+                    return Drivers.step_new(self._address, self.size, state)
+                Drivers.step_into(self._address, self.size, state, out)
+                return out
+            except TypeError:
+                # not contiguous uint8 vectors: convert, or take the batch path
+                pass
+        elif isinstance(state, SlicedStates):
+            return self._step_sliced_states(state, out)
+        elif (register_state := _register_state(state)) is not None:
+            return self(register_state, out)
         state = _as_byte_array(state, "state")
         if state.shape[-1] != self.size:
             raise ValueError(f"a state has {state.shape[-1]} bits, and the update was compiled for {self.size}")
@@ -178,6 +204,34 @@ class CompiledUpdate(_Compiled):
         else:
             Drivers.step_rows(self._address, self.size, state, out)
         return out
+
+    def _step_sliced_states(self, states: SlicedStates, out: Any) -> np.ndarray | SlicedStates:
+        """The next states of a batch held bit-sliced, computed on its blocks."""
+        if states.shape[1] != self.size:
+            raise ValueError(f"a state has {states.shape[1]} bits, and the update was compiled for {self.size}")
+        if isinstance(out, SlicedStates):
+            if out.blocks.shape != states.blocks.shape or out.rows != states.rows:
+                raise ValueError(f"out holds {out.rows} states of {out.shape[1]} bits, "
+                                 f"and the result {states.rows} of {self.size}")
+            if np.shares_memory(out.blocks, states.blocks):
+                raise ValueError("out must not overlap the input: the kernel writes before it has read every bit")
+            result = out
+        elif out is None:
+            result = SlicedStates(np.empty_like(states.blocks), states.rows)
+        else:
+            # into an array of bytes: computed on the blocks, then converted once
+            _check_out(out, states.shape, states.blocks)
+            result = SlicedStates(np.empty_like(states.blocks), states.rows)
+        address = self._sliced_kernel_for(states)
+        if address:
+            Drivers.step_blocks(address, states.words, self.size, self.size, states.blocks, result.blocks)
+        else:
+            # no bit-sliced kernel (the numba backend): one call per row
+            Sliced._pack(self(states.matrix()), result.blocks)
+        result.changed()
+        if out is None or out is result:
+            return result
+        return Sliced.from_blocks(result.blocks, states.rows, out=out)
 
 
 class CompiledFunction(_Compiled):
@@ -209,19 +263,26 @@ class CompiledFunction(_Compiled):
     def __call__(self, state: Any, out: np.ndarray | None = None) -> Any:
         """The function's value on a state, or on every row of a batch.
 
-        :param state: A state, or an array with one state per row.
-        :type state: np.ndarray
+        :param state: A state, an array with one state per row, a
+            `SlicedStates`, or a register, which stands for its state.
+        :type state: np.ndarray | SlicedStates | FeedbackRegister
         :param out: For a batch, where to write the values, instead of a new array.
         :type out: np.ndarray | None
         :return: One bit as an int for a state; a `uint8` array of one bit per row for a batch.
         :rtype: int | np.ndarray
         :raises ValueError: If a state is shorter than `width`, or `out` does not fit.
         """
-        if out is None:
-            try:
-                return Drivers.evaluate(self._address, self.width, state)
-            except TypeError:
-                pass
+        # checked by exact type first, as in `CompiledUpdate.__call__`
+        if type(state) is np.ndarray:
+            if out is None:
+                try:
+                    return Drivers.evaluate(self._address, self.width, state)
+                except TypeError:
+                    pass
+        elif isinstance(state, SlicedStates):
+            return self._evaluate_sliced_states(state, out)
+        elif (register_state := _register_state(state)) is not None:
+            return self(register_state, out)
         state = _as_byte_array(state, "state")
         if state.shape[-1] < self.width:
             raise ValueError(f"a state has {state.shape[-1]} bits, and the function reads bit {self.width - 1}")
@@ -238,6 +299,28 @@ class CompiledFunction(_Compiled):
             Drivers.step_sliced(address, words, self.width, 1, state, out.reshape(-1, 1))
         else:
             Drivers.evaluate_rows(self._address, self.width, state, out)
+        return out
+
+    def _evaluate_sliced_states(self, states: SlicedStates, out: np.ndarray | None) -> np.ndarray:
+        """The value on every state of a batch held bit-sliced, computed on its blocks.
+
+        Only the one bit of each value is converted out of the bit-sliced
+        layout, which costs about 0.05 ns per state against 0.15 ns per bit
+        for converting the states themselves.
+        """
+        groups, bits, words = states.blocks.shape
+        if bits < self.width:
+            raise ValueError(f"a state has {bits} bits, and the function reads bit {self.width - 1}")
+        if out is None:
+            out = np.empty(states.rows, dtype=np.uint8)
+        else:
+            out = _check_out(out, (states.rows,), states.blocks)
+        address = self._sliced_kernel_for(states)
+        if not address:
+            return self(states.matrix(), out=out)
+        values = np.empty((groups, 1, words), np.uint64)
+        Drivers.step_blocks(address, words, self.width, 1, states.blocks, values)
+        Sliced._unpack(values, out.reshape(-1, 1))
         return out
 
 

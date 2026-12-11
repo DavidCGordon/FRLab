@@ -113,8 +113,9 @@ in a 64-bit word, at 0.19 and 0.37. Each figure moves a byte in memory per
 bit, so the conversion is bound by memory traffic rather than instructions.
 A clock of a batch already in the layout costs 0.04 to 0.15 ns per state for
 the registers measured, so a conversion costs several clocks. That is why
-a batch register (`src/FRLab/BatchRegister.py`) keeps its states in the
-layout between clocks. Unpacking fewer than 8 cells per state, such as a
+a register holding a batch keeps its states in the layout between clocks, as a
+`SlicedStates` (`src/FRLab/Compilation/Sliced.py`), the blocks read as the
+byte matrix only when something reads them. Unpacking fewer than 8 cells per state, such as a
 function's one output bit, goes a word at a time instead of a state at a time,
 at 0.047 ns per bit against 1.0.
 

@@ -258,7 +258,7 @@ def batch_cube_sum(kind):
     expected = _cube_sums_by_rows(F, f, states)
 
     def run():
-        sums = [np.count_nonzero(reg._evaluate(f)) & 1 for reg in FeedbackRegister(states, fn).run(500)]
+        sums = [np.count_nonzero(f(reg)) & 1 for reg in FeedbackRegister(states, fn).run(500)]
         assert sums == expected
     return run
 

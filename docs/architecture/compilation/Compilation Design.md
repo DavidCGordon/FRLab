@@ -177,9 +177,6 @@ These are decided.
 
 ## Proposed, pending the author's sign-off
 
-- **The batch register's `period()`**, returning two arrays, periods and
-  preperiods, with $`-1`$ where no repeat was found within the limit
-  ([Interface Changes](compilation-design/Interface%20Changes.md#a-register-holding-a-batch)).
 - **The package layout** of `FRLab.Compilation` and the facts each register
   family reports to it
   ([Architecture](compilation-design/Architecture.md#package-layout)). How

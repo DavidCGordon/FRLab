@@ -1,35 +1,56 @@
 from collections.abc import Iterator
 from copy import deepcopy
+from itertools import count
 from typing import Any, Self
 
 import numpy as np
 
 from FRLab.JSON_Serialization import Serializable
 
-from FRLab.Compilation import Drivers
+from FRLab.Compilation import Drivers, Sliced
 from FRLab.Compilation.NumbaRegister import register_numba_type
+from FRLab.Compilation.Sliced import SlicedStates
 
 from FRLab.FeedbackFunctions import FeedbackFunction
 
 #import system
 
 class FeedbackRegister(Serializable):
-    _seed: np.ndarray[tuple[int],np.dtype[np.uint8]]
-    _state: np.ndarray[tuple[int],np.dtype[np.uint8]]
-    _prev_state: np.ndarray[tuple[int],np.dtype[np.uint8]]
+    """A register of `size` bits, clocked by a feedback function, holding one state or a batch.
+
+    Seeded with one state, it is the register. Seeded with an $`m \\times n`$
+    array, one state per row, it holds a **batch**: $`m`$ copies of the
+    register, one from each row, clocked together. Every method applies to all
+    of them, and what a method gives back has one more dimension: `_state` reads
+    as the $`m \\times n`$ matrix, `reg[j]` is state $`j`$ and `reg[j, i]` its bit
+    $`i`$, `len(reg)` is $`m`$ (as a single register's is its number of bits),
+    iterating gives the states, and `str(reg)` is one line per state.
+    `period()` is the batch's: the first period after which every state has
+    recurred together, with the largest preperiod. A batch is held bit-sliced,
+    as a `Compilation.Sliced.SlicedStates`, so a clock costs a fraction of a
+    nanosecond per state, and a compiled function called on `reg._state` (or on
+    `reg`) is evaluated without converting it
+    (docs/architecture/compilation/compilation-design/Interface Changes.md,
+    "A register holding a batch"). Whether a register holds one state or a
+    batch is decided by the state it is given, in `__init__`, `seed`,
+    `set_state` and `reset`.
+    """
+    # The register's own attributes are slots. An attribute kept in the
+    # instance's dictionary is read faster until something reads __dict__
+    # (copying, pickling, vars()), which makes CPython build the dictionary,
+    # and from then on every access is slower: clock() took 30% longer on a
+    # register that had been copied. A slot is read the same way always.
+    # Other attributes a user sets still go into the dictionary.
+    __slots__ = ("_prev_state", "_seed", "_state", "fn", "size")
+    _seed: np.ndarray
+    _state: np.ndarray | SlicedStates
+    _prev_state: np.ndarray | SlicedStates
     fn: FeedbackFunction
     size: int
 
     #INITIALIATION/DATA:
-    def __new__(cls, seed: Any = None, fn: Any = None, compile: bool = False) -> Self:
-        # a seed with one state per row makes a register holding a batch
-        # (BatchRegister.py); the defaults let pickle and copy call this bare
-        if cls is FeedbackRegister and np.ndim(seed) == 2:
-            return object.__new__(BatchRegister)
-        return object.__new__(cls)
-
     def __init__(self,
-        seed: int | list[int] | np.ndarray[tuple[int],np.dtype[np.uint8]],
+        seed: int | list[int] | list[list[int]] | np.ndarray,
         fn: FeedbackFunction,
         compile: bool = False
     ):
@@ -41,8 +62,7 @@ class FeedbackRegister(Serializable):
         self.seed(seed)
 
         # set states:
-        self._state = self._seed.copy()
-        self._prev_state = np.zeros_like(self._seed)
+        self._hold(self._seed)
 
         # eat the compilation costs up-front
         if compile:
@@ -53,11 +73,57 @@ class FeedbackRegister(Serializable):
                 pass
             self.reset()
 
-    def __len__(self) -> int: return self.size
+    # a state's number of bits, or a batch's number of states
+    def __len__(self) -> int: return len(self._state)
+
+    @property
+    def _is_batch(self) -> bool:
+        return type(self._state) is SlicedStates
+
+    def _hold(self, state: np.ndarray | SlicedStates) -> None:
+        """Make a copy of `state` the register's state: one state, or a batch held bit-sliced.
+
+        The spare buffer, `_prev_state`, is kept when it has the new state's
+        form, and is otherwise replaced by zeros of that form.
+        """
+        if isinstance(state, SlicedStates):
+            held = SlicedStates(state.blocks.copy(), state.rows)
+        elif state.ndim == 2:
+            held = SlicedStates.from_matrix(state)
+        else:
+            held = np.array(state, dtype=np.uint8)
+        previous = getattr(self, "_prev_state", None)
+        if isinstance(held, SlicedStates):
+            if not (isinstance(previous, SlicedStates) and previous.blocks.shape == held.blocks.shape
+                    and previous.rows == held.rows):
+                self._prev_state = SlicedStates(np.zeros_like(held.blocks), held.rows)
+        elif not (type(previous) is np.ndarray and previous.shape == held.shape):
+            self._prev_state = np.zeros_like(held)
+        self._state = held
+
+    def _as_states(self, state: Any, name: str) -> np.ndarray | SlicedStates:
+        """`state` as an array of one state or of one state per row, checked against `size`."""
+        if isinstance(state, SlicedStates):
+            if state.shape[1] != self.size:
+                raise ValueError(f"{name} holds states of {state.shape[1]} bits, not {self.size}")
+            return state
+        if type(state) == int:
+            if state < 0 or state >= 2**self.size: raise ValueError(f"{name} {state} outside register capacity")
+            return np.asarray([int(x) for x in format(state, f'0{self.size}b')[::-1]], dtype='uint8')
+        if type(state) == list or type(state) == np.ndarray:
+            array = np.array(state, dtype='uint8')
+            if array.ndim == 2:
+                if array.shape[1] != self.size:
+                    raise ValueError(f"{name} must hold one state of {self.size} bits per row, "
+                                     f"not an array of shape {array.shape}")
+                return array
+            if len(state) != self.size: raise ValueError(f"{name} {state} must have exactly {self.size} bits")
+            return array
+        raise ValueError(f'Unexpected {name.lower()} type {type(state)}')
 
     #REGISTER SEED:
     def seed(self,
-        seed: int | list[int] | np.ndarray[tuple[int],np.dtype[np.uint8]]
+        seed: int | list[int] | list[list[int]] | np.ndarray
     ) -> None:
         """Sets the seed for the register.
 
@@ -69,55 +135,61 @@ class FeedbackRegister(Serializable):
         We accept either a list or np array to write the bits directly, or an integer, which
         represents the seed in binary. This also enables the use of `random.getrandbits(n)` to
         set an (insecure) random seed of the desired size, which is useful for statistical
-        testing.
+        testing. An $`m \\times n`$ array (or list of lists, or `SlicedStates`)
+        is a batch, one state per row, and the register then resets to a batch.
         
         :param seed: The new value to store as the seed
-        :type seed: int | list[int] | np.ndarray[tuple[int],np.dtype[np.uint8]]
+        :type seed: int | list[int] | list[list[int]] | np.ndarray
         :raises ValueError: If an incompatible seed is passed
         """
-        # For a given seed
-        if type(seed) == int:
-            if seed < 0 or seed >= 2**self.size: raise ValueError(f"Seed {seed} outside register capacity")
-            self._seed = np.asarray([int(x) for x in format(seed, f'0{self.size}b')[::-1]], dtype='uint8')
-        elif type(seed) == list or type(seed) == np.ndarray:
-            if len(seed) != self.size: raise ValueError(f"Seed {seed} must have exactly {self.size} bits")
-            self._seed = np.array(seed, dtype='uint8')
-        else:
-            raise ValueError(f'Unexpected seed type {type(seed)}')
+        seed = self._as_states(seed, "Seed")
+        self._seed = seed.copy() if isinstance(seed, SlicedStates) else seed
 
     def reset(self):
         """Resets the register state (`register._state`) to whatever value is held in `register._seed`
         """
-        self._state = self._seed.copy()
+        if self._seed.ndim == 1 and not self._is_batch:
+            self._state = self._seed.copy()
+        else:
+            self._hold(self._seed)
 
     #TYPE CONVERSIONS / CASTING:
-    def __str__(self) -> str: return "".join(str(x) for x in self._state[::-1])
-    def __int__(self) -> int: return int(str(self),2)
-    def __list__(self) -> list: return [int(x) for x in self._state]
+    def __str__(self) -> str:
+        if self._is_batch:
+            return "\n".join("".join(str(x) for x in row[::-1]) for row in self._state)
+        return "".join(str(x) for x in self._state[::-1])
+
+    def __int__(self) -> int:
+        if self._is_batch:
+            raise TypeError("A register holding a batch has one state per row, and no single integer value")
+        return int(str(self),2)
+
+    def __list__(self) -> list:
+        if self._is_batch:
+            return self._state.tolist()
+        return [int(x) for x in self._state]
 
     #STATE MANIPULATION:
     def set_state(self,
-        state: int | list[int] | np.ndarray[tuple[int],np.dtype[np.uint8]]
+        state: int | list[int] | list[list[int]] | np.ndarray | SlicedStates
     ):
         """Copies the given state into the register's _state array
 
         We accept either a list or np array to write the bits directly, or an integer, which
         represents the state in binary. This also enables the use of `random.getrandbits(n)` to
         set an random state of the desired size, which is useful for statistical testing.
+        An $`m \\times n`$ array (or list of lists, or `SlicedStates`) makes the register
+        hold a batch, one state per row.
         
         :param state: The new value to store as the seed
-        :type state: int | list[int] | np.ndarray[tuple[int],np.dtype[np.uint8]]
+        :type state: int | list[int] | list[list[int]] | np.ndarray | SlicedStates
         :raises ValueError: If an incompatible state is passed
         """
-        # For a given seed
-        if type(state) == int:
-            if state < 0 or state >= 2**self.size: raise ValueError(f"State {state} outside register capacity")
-            self._state = np.asarray([int(x) for x in format(state, f'0{self.size}b')[::-1]], dtype='uint8')
-        elif type(state) == list or type(state) == np.ndarray:
-            if len(state) != self.size: raise ValueError(f"State {state} must have exactly {self.size} bits")
-            self._state = np.array(state, dtype='uint8')
+        state = self._as_states(state, "State")
+        if type(state) is np.ndarray and state.ndim == 1 and not self._is_batch:
+            self._state = state
         else:
-            raise ValueError(f'Unexpected state type {type(state)}')
+            self._hold(state)
 
     # key forwards to the state array, so a slice is valid and yields an ndarray,
     # copied so that it does not change with the register. A cell is a numpy
@@ -138,9 +210,15 @@ class FeedbackRegister(Serializable):
         # function (and anything it references) is copied exactly once
         new_register = object.__new__(type(self))
         memo[id(self)] = new_register
-        for name, value in self.__dict__.items():
-            new_register.__dict__[name] = deepcopy(value, memo)
+        for name, value in self._attributes().items():
+            setattr(new_register, name, deepcopy(value, memo))
         return new_register
+
+    def _attributes(self) -> dict[str, Any]:
+        """Every attribute the register has: its slots, then any others set on it."""
+        attributes = {name: getattr(self, name) for name in FeedbackRegister.__slots__ if hasattr(self, name)}
+        attributes.update(self.__dict__)
+        return attributes
 
     # copies are always deep: a shallow copy would share state arrays and fn
     def __copy__(self) -> Self:
@@ -178,8 +256,12 @@ class FeedbackRegister(Serializable):
             )
         # write the successor into the spare buffer, then swap: if the call
         # raises, the register still holds its state
-        Drivers.step(compiled_update._address, compiled_update.size, self._state, self._prev_state)
-        self._state, self._prev_state = self._prev_state, self._state
+        state = self._state
+        if type(state) is SlicedStates:
+            compiled_update(state, out=self._prev_state)
+        else:
+            Drivers.step(compiled_update._address, compiled_update.size, state, self._prev_state)
+        self._state, self._prev_state = self._prev_state, state
 
     def _clock_uncompiled(self):
         """The uncompiled branch of the `clock` method.
@@ -190,6 +272,15 @@ class FeedbackRegister(Serializable):
         """
         # swap pointers to move _state to _prev_state
         self._state, self._prev_state = self._prev_state, self._state
+
+        if self._is_batch:
+            # each state's successor, bit by bit, then into the blocks at once
+            functions = self.fn.fn_list
+            successors = np.array([[f.eval(row) for f in functions] for row in self._prev_state],
+                                  dtype=np.uint8).reshape(self._prev_state.shape)
+            Sliced._pack(successors, self._state.blocks)
+            self._state.changed()
+            return
 
         # overwrite with the new state
         for i in range(len(self.fn.fn_list)):
@@ -279,8 +370,36 @@ class FeedbackRegister(Serializable):
         # the update compiled when it started, even if the feedback function
         # is changed or recompiled during it.
         compiled_update = self.fn._compiled
+        if self._is_batch:
+            yield from self._run_batch(compiled_update, limit)
+            return
         for _ in Drivers.run(self._state, self._prev_state, compiled_update._address, compiled_update.size, limit):
             yield self
+
+    def _run_batch(self, compiled_update: Any, limit: int | None) -> Iterator["FeedbackRegister"]:
+        """The compiled run of a batch: one kernel call per group of states per clock.
+
+        The bit-sliced kernel is found once, for the whole run, and called on
+        the blocks directly: through the handle, each clock would pay its
+        checks again, about 0.7 µs.
+        """
+        clocks = count() if limit is None else range(limit)
+        address = compiled_update._sliced_kernel_for(self._state)
+        if not address:
+            # no bit-sliced kernel (the numba backend): the handle converts
+            for _ in clocks:
+                yield self
+                state = self._state
+                compiled_update(state, out=self._prev_state)
+                self._state, self._prev_state = self._prev_state, state
+            return
+        size = self.size
+        for _ in clocks:
+            yield self
+            state, successor = self._state, self._prev_state
+            Drivers.step_blocks(address, state.words, size, size, state.blocks, successor.blocks)
+            successor.changed()
+            self._state, self._prev_state = successor, state
 
     def _run_uncompiled(self, limit: int | None = None) -> Iterator["FeedbackRegister"]:
         """The uncompiled branch of the `run` method.
@@ -361,6 +480,9 @@ class FeedbackRegister(Serializable):
         :return: `(period, preperiod)`: the cycle length, and the number of clocks
             before the state enters the cycle (always 0 when `safe = False`, and
             for any bijective register). None if no repeat is found within `limit`.
+            For a batch, the batch's: the first count of clocks after which every
+            state has recurred together (the least common multiple of their
+            periods), and the largest of their preperiods.
         :rtype: tuple[int, int] | None
         """
         if compiled:
@@ -373,6 +495,10 @@ class FeedbackRegister(Serializable):
                 raise ValueError(
                     "For compiled mode, the largest allowed limit is 2^64-1"
                 )
+
+        if self._is_batch:
+            if limit == None: limit = 2**25 if compiled else 2**14
+            return self._period_batch(compiled, safe, limit)
 
         # cases (in order of speed):
         if compiled and not safe:
@@ -508,6 +634,77 @@ class FeedbackRegister(Serializable):
         return period, preperiod
 
 
+    def _period_batch(self, compiled: bool, safe: bool, limit: int) -> tuple[int, int] | None:
+        """The period and preperiod of a batch, on its bit-sliced blocks.
+
+        With a compiled update that has a bit-sliced kernel, the search runs
+        in a compiled loop (`Compilation.Drivers.period_blocks_safe` and
+        `period_blocks_unsafe`); otherwise the same search runs here, one
+        update of the whole batch per step.
+        """
+        states = self._state
+        if compiled:
+            compiled_update = self.fn._compiled
+            address = compiled_update._sliced_kernel_for(states)
+            if address:
+                search = Drivers.period_blocks_safe if safe else Drivers.period_blocks_unsafe
+                result = search(states.blocks, states.rows, address, states.words, self.size, limit)
+                return None if result is None else (int(result[0]), int(result[1]))
+
+            def step(source: SlicedStates, target: SlicedStates) -> None:
+                compiled_update(source, out=target)
+        else:
+            functions = self.fn.fn_list
+
+            def step(source: SlicedStates, target: SlicedStates) -> None:
+                successors = np.array([[f.eval(row) for f in functions] for row in source],
+                                      dtype=np.uint8).reshape(source.shape)
+                Sliced._pack(successors, target.blocks)
+                target.changed()
+
+        def same(a: SlicedStates, b: SlicedStates) -> bool:
+            return Drivers.same_blocks(a.blocks, b.blocks, a.rows)
+
+        def fresh() -> SlicedStates:
+            return SlicedStates(np.empty_like(states.blocks), states.rows)
+
+        def advance(current: SlicedStates, spare: SlicedStates) -> tuple[SlicedStates, SlicedStates]:
+            step(current, spare)
+            return spare, current
+
+        start = SlicedStates(states.blocks.copy(), states.rows)
+        if not safe:
+            current, spare = advance(SlicedStates(states.blocks.copy(), states.rows), fresh())
+            for clocks in range(1, limit + 1):
+                if same(current, start):
+                    return clocks, 0
+                current, spare = advance(current, spare)
+            return None
+
+        # Brent's search, as in `_period_uncompiled_safe`
+        slow = SlicedStates(states.blocks.copy(), states.rows)
+        fast, spare = advance(SlicedStates(states.blocks.copy(), states.rows), fresh())
+        period = power = 1
+        while not same(slow, fast):
+            if power == period:
+                slow = SlicedStates(fast.blocks.copy(), fast.rows)
+                period = 0
+                power *= 2
+            fast, spare = advance(fast, spare)
+            period += 1
+            if period > limit:
+                return None
+        slow, slow_spare = SlicedStates(start.blocks.copy(), start.rows), fresh()
+        fast = SlicedStates(start.blocks.copy(), start.rows)
+        for _ in range(period):
+            fast, spare = advance(fast, spare)
+        preperiod = 0
+        while not same(slow, fast):
+            slow, slow_spare = advance(slow, slow_spare)
+            fast, spare = advance(fast, spare)
+            preperiod += 1
+        return period, preperiod
+
     # # JSON / SERIALIZATION
     def generate_ids(self,
         previous_ids: dict[Any, int] | None = None,
@@ -576,7 +773,7 @@ class FeedbackRegister(Serializable):
         :rtype: dict[str, Any]
         """
         # copy class name and non-nested data
-        JSON_data = self.__dict__.copy()
+        JSON_data = self._attributes()
         JSON_data['fn'] = ids[self.fn]
         JSON_data['_seed'] = self._seed.tolist()
         JSON_data['_state'] = self._state.tolist()
@@ -616,10 +813,11 @@ class FeedbackRegister(Serializable):
                 new_obj.fn = parsed_objects[value]
             elif key == "_seed":
                 new_obj._seed = np.asarray(value,dtype='uint8')
-            elif key == "_state":
-                new_obj._state = np.asarray(value,dtype='uint8')
-            elif key == "_prev_state":
-                new_obj._prev_state = np.asarray(value,dtype='uint8')
+            elif key in ("_state", "_prev_state"):
+                # a batch's states are stored as their matrix, and sliced
+                # again for the processor they are loaded on
+                states = np.asarray(value,dtype='uint8')
+                setattr(new_obj, key, SlicedStates.from_matrix(states) if states.ndim == 2 else states)
             else:
                 setattr(new_obj,key,value)
         return new_obj
@@ -627,6 +825,3 @@ class FeedbackRegister(Serializable):
 
 # a numba.njit function can take a register, and clock and run it (Compilation/NumbaRegister.py)
 register_numba_type(FeedbackRegister)
-
-# imported last: it subclasses FeedbackRegister, which __new__ returns for a batch
-from FRLab.BatchRegister import BatchRegister

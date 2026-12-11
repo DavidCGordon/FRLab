@@ -84,62 +84,69 @@ bit per row, both with the optional `out=` above.
 
 **Decided:** `FeedbackRegister(states, fn)`, with `states` an $`m \times n`$
 array, is a register holding $`m`$ states, with the same methods as a single
-register. `clock()` clocks all $`m`$; `run(...)` yields the register at every
-clock, as it does now, with all $`m`$ states advanced; `period()` returns one
-result per row. Before this, `seed()` accepted an array of any shape whose
-length is $`n`$, so an $`n \times n`$ array passed its check; now the number of
-dimensions decides between a state and a batch.
+register: it is the same class, and whether a register holds one state or a
+batch is decided by the number of dimensions of the state it is given, in
+`__init__`, `seed`, `set_state` and `reset`. `clock()` clocks all $`m`$;
+`run(...)` yields the register at every clock, as it does now, with all $`m`$
+states advanced. Before this, `seed()` accepted an array of any shape whose
+length is $`n`$, so an $`n \times n`$ array passed its check.
 
-**Implemented** in `src/FRLab/BatchRegister.py`: `FeedbackRegister.__new__`
-returns a `BatchRegister`, a subclass, when the seed has two dimensions. It
-holds its states bit-sliced (`Compilation/Sliced.py`,
-[Layouts and Observation](Layouts%20and%20Observation.md#conversions)) and keeps
-them so between clocks: a compiled clock applies the update's bit-sliced kernel
-to the blocks with no conversion, and the states are converted to rows of bytes
-only when read. Converting costs more than a clock (about 0.15 to 0.2 ns per
-bit each way, against 0.04 to 0.15 ns per state for a clock of the registers in
-the `registers.batch_cube_sum` benchmark), so a batch clocked many times between
-reads stays sliced between them. An update compiled with the numba backend has
-no bit-sliced kernel; a batch register clocks with it on the rows of bytes,
-converting at every clock.
+**Implemented** in `src/FRLab/FeedbackRegister.py`. A batch is held bit-sliced
+by a `SlicedStates` (`src/FRLab/Compilation/Sliced.py`,
+[Layouts and Observation](Layouts%20and%20Observation.md#conversions)), which
+is the register's `_state` and `_prev_state` and is swapped on a clock as a
+single register's two arrays are. A compiled clock applies the update's
+bit-sliced kernel to the blocks with no conversion, and the states are
+converted to rows of bytes only when read. Converting costs more than a clock
+(about 0.15 to 0.2 ns per bit each way, against 0.04 to 0.15 ns per state for
+a clock of the registers in the `registers.batch_cube_sum` benchmark), so a
+batch clocked many times between reads stays sliced between them. An update
+compiled with the numba backend has no bit-sliced kernel; with it a batch is
+clocked on the rows of bytes, converted at every clock. A single register's
+`clock()` checks which it holds by the exact type of `_state`, which costs it
+about 7 ns of its 227.
 
-**Approved: the state of a batch register.** `_state` and `_prev_state` are
-$`m \times n`$ `uint8` arrays, row $`j`$ holding state $`j`$ one cell per byte,
-so that `_state[j]` is a state in the usual form. This changes `_state` for the
-new batch case only; a single register's is as above. As implemented they are
-produced when read, from the blocks, and `_state` is read-only and kept until
-the next clock: a write into it would not reach the blocks, so it is refused
-rather than lost. `reg[j, i] = v` and `set_state` write through to the blocks.
+**Decided: the state of a batch register.** `_state` and `_prev_state` read as
+$`m \times n`$ `uint8` matrices, row $`j`$ holding state $`j`$ one cell per
+byte, so that `_state[j]` is a state in the usual form. A `SlicedStates` is not
+an `ndarray`: indexing, iterating, `len`, `shape`, `tolist`, numpy functions
+(through `__array__`), arithmetic operators and the rest of the array
+interface see the matrix, which is converted from the blocks when first read
+and kept until they change. `reg[j, i] = v`, `_state[j, i] = v` and
+`set_state` write through to the blocks; the converted matrix itself is
+read-only, since a write into it would not reach them.
 
-**Proposed:**
+**Decided: evaluating on a batch.** A compiled function called on a batch's
+state, `f(reg._state)`, or on the register, `f(reg)`, evaluates its bit-sliced
+kernel on the blocks and converts only its one output bit per state; a
+compiled update called on it, `F(reg._state)`, returns the next states as a
+`SlicedStates`, never converted unless read. For a cube sum this is 20 to 76
+times faster than calls on rows of bytes (`registers.batch_cube_sum` against
+`registers.rows_cube_sum`). `f(reg)` and `F(reg)` work for a single register
+too, as `f(reg._state)`.
 
-- **What a batch `period()` returns.** Two `int64` arrays of length $`m`$,
-  `(periods, preperiods)`, entry $`j`$ for row $`j`$, with $`-1`$ in both where no
-  repeat was found within `limit`. A single register returns `None` in that
-  case, which an array cannot hold per row, hence the sentinel; a period is at
-  least 1, so $`-1`$ cannot be mistaken for one. The form is a proposal and open
-  to change.
-  As implemented, each state is searched by a single register, one at a time,
-  not bit-sliced: a bit-sliced search would follow $`64 W`$ cycles at once but
-  stop only when the longest is found, a design not yet worked out.
-- **The other methods, as implemented.** `len(reg)` is the number of states and
-  iterating gives them, as a single register's `len` is its number of bits and
-  iterating gives the bits; `reg[j]` is state $`j`$, `reg[j, i]` its bit $`i`$,
-  `reg.size` the bits of each state; a read is a copy. `str(reg)` is one line
-  per state, as a single register prints it. `int(reg)` raises `TypeError`,
-  since $`m`$ states have no single integer. `seed`, `reset`, `set_state`,
-  `clock(compiled=False)`, `run`, JSON, pickling and copying work as for a
-  single register, on every state. A batch register cannot be passed into a
-  `numba.njit` function ([User Code in Numba](User%20Code%20in%20Numba.md#registers-inside-numba)
-  covers a single one).
-- **Evaluating a function on a batch register without leaving the sliced
-  layout.** `f(reg._state)` converts every state to bytes and `f` converts them
-  back; evaluating `f`'s bit-sliced kernel on the register's blocks and
-  converting only its one output bit per state is 20 to 76 times faster for a
-  cube sum (`registers.batch_cube_sum` against `registers.rows_cube_sum`). The
-  register does this internally, as `_evaluate(f)`, for `CubeEqGenerator`; its
-  public form, for example `f(reg)` in keeping with calls by array shape, is
-  not yet decided.
+**Decided: a batch's `period()`.** The batch's own period: `(period,
+preperiod)` for the sequence of the tuple of its states, which repeats once
+every state's sequence has. So the period is the least common multiple of the
+states' periods and the preperiod the largest of their preperiods, or `None`
+if no repeat is found within `limit`, as for a single register. It is found by
+the same searches as a single register's, Brent's or the first return to the
+start, run on the whole bit-sliced state (`Drivers.period_blocks_safe` and
+`period_blocks_unsafe`). The lanes past the last state of the last group are
+padding, zero states that are clocked with the rest; the comparisons ignore
+them, since their cycle is not the batch's.
+
+**The other methods.** `len(reg)` is the number of states and iterating gives
+them, as a single register's `len` is its number of bits and iterating gives
+the bits; `reg[j]` is state $`j`$, `reg[j, i]` its bit $`i`$, `reg.size` the bits
+of each state; a read is a copy. `str(reg)` is one line per state, as a single
+register prints it. `int(reg)` raises `TypeError`, since $`m`$ states have no
+single integer. `clock(compiled=False)`, JSON, pickling and copying work as
+for a single register, on every state; JSON and pickling store the matrix,
+since the blocks' width depends on the processor. A batch cannot be passed
+into a `numba.njit` function
+([User Code in Numba](User%20Code%20in%20Numba.md#registers-inside-numba)
+covers a single register).
 
 ## Returning to Python less often
 
@@ -270,8 +277,6 @@ Found by searching `src/` and `test/` for `_compiled` and for calls of
 
 ## Still proposed
 
-- The form of a batch register's `period()` result.
-- The public form of evaluating a function on a batch register's blocks.
 - The array APIs and their names.
 
 Approved: the handle classes and their calls, as in the tables above; merging

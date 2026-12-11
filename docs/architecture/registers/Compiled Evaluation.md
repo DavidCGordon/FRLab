@@ -254,9 +254,9 @@ The possible improvements are these:
   exceeds the number of bits it reads and writes, since the transposition into
   and out of the sliced layout costs about one operation per bit moved. It
   helps workloads that clock many states (cube sums, guess verification) and
-  not `period`, which follows one. A register built on a two-dimensional seed,
-  a `BatchRegister` (`src/FRLab/BatchRegister.py`), keeps its states in the
-  sliced layout between clocks and converts them only when they are read, so
+  not `period`, which follows one. A register built on a two-dimensional seed
+  keeps its states in the sliced layout between clocks, as a `SlicedStates`
+  (`src/FRLab/Compilation/Sliced.py`), and converts them only when they are read, so
   the transposition is not paid at every clock: on 65,536 states, a clock costs
   0.04 to 0.15 ns per state against 1.8 to 14 ns for a call on rows of bytes,
   and 500 cube sums of a two-term output take 4.5 to 8.3 ms against 111 to

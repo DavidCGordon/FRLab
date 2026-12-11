@@ -179,7 +179,6 @@ All feedback functions hold a `fn_list: list[BooleanFunction]` and support `.com
 ```
 src/FRLab/
 ├── FeedbackRegister.py          # main simulation class
-├── BatchRegister.py             # a FeedbackRegister holding many states, bit-sliced
 ├── FeedbackFunctions/           # register update logic (MPR, CMPR, FCSR, etc.)
 ├── BooleanLogic/                # boolean function DAG, ANF, gates, SAT
 │   └── ChainingGeneration/      # templates for composing boolean functions
@@ -215,7 +214,7 @@ Write math so GitHub renders it too: inline math as $`...`$, display math as a f
 
 ### Performance Pattern
 
-Critical paths use numba `@njit`. All feedback functions and register clocking have both compiled and uncompiled modes. Call `.compile()` on a `FeedbackFunction` before creating a `FeedbackRegister` to enable the compiled path. `compile()` compiles `generate_python(optimize=True)`: the update's logic is optimized first where that saves operations (`docs/architecture/boolean-logic/Logic Optimization.md`). The `optimize` flag lives on `generate_python` and is off by default there; it changes generated code only, never `fn_list`. Pointer swapping via XOR avoids array copies in the hot loop. A `FeedbackRegister` with a compiled update can also be passed into a user's own `numba.njit` function and clocked, run and read there at the cost of a hand-written loop (`Compilation/NumbaRegister.py`). A `FeedbackRegister` seeded with a two-dimensional array, one state per row, is a `BatchRegister` (`BatchRegister.py`): its states stay bit-sliced between clocks (`Compilation/Sliced.py`), so clocking many states costs a fraction of a nanosecond each. The compiled loops in `FeedbackRegister.py` keep their declared numba signatures on purpose: inlining the update by dropping them was measured and rejected (`docs/architecture/registers/Compiled Evaluation.md` §3).
+Critical paths use numba `@njit`. All feedback functions and register clocking have both compiled and uncompiled modes. Call `.compile()` on a `FeedbackFunction` before creating a `FeedbackRegister` to enable the compiled path. `compile()` compiles `generate_python(optimize=True)`: the update's logic is optimized first where that saves operations (`docs/architecture/boolean-logic/Logic Optimization.md`). The `optimize` flag lives on `generate_python` and is off by default there; it changes generated code only, never `fn_list`. Pointer swapping via XOR avoids array copies in the hot loop. A `FeedbackRegister` with a compiled update can also be passed into a user's own `numba.njit` function and clocked, run and read there at the cost of a hand-written loop (`Compilation/NumbaRegister.py`). A `FeedbackRegister` seeded with a two-dimensional array, one state per row, holds a batch: its `_state` is a `SlicedStates` (`Compilation/Sliced.py`), read as the matrix but kept bit-sliced between clocks, so clocking many states costs a fraction of a nanosecond each, and `f(reg._state)` evaluates on the blocks. Its `period()` is the batch's: the lcm of the periods, the largest preperiod. The compiled loops in `FeedbackRegister.py` keep their declared numba signatures on purpose: inlining the update by dropping them was measured and rejected (`docs/architecture/registers/Compiled Evaluation.md` §3).
 
 ### Serialization Pattern
 

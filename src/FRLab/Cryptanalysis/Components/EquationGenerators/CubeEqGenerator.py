@@ -172,7 +172,7 @@ def CubeEqGenerator(
     eq_vec =  np.zeros([len(output_fn_list),len(var_map)], dtype='uint8')
     for _ in register.run(limit):
         for fn_idx, compiled_output in enumerate(output_fn_list):
-            evaluations[:, fn_idx] = register._evaluate(compiled_output)
+            evaluations[:, fn_idx] = compiled_output(register._state)
 
         # compiled loop with some DP to reduce number of things to be summed:
         eq_vec = combine_vecs(

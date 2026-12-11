@@ -1,14 +1,16 @@
-"""A `FeedbackRegister` made from a batch of states: a `BatchRegister`.
+"""A `FeedbackRegister` holding a batch of states.
 
-A batch register holding $`m`$ states behaves as $`m`$ single registers over
-the same feedback function, each seeded with one row, clocked together: every
-test here compares it with those single registers. It holds its states
-bit-sliced, in groups of $`64 W`$ states for a processor whose widest vector
-holds $`W`$ words, so the batches are 700 states: more than one group on
-every processor, with the last group partly filled.
+Seeded with an $`m \\times n`$ array, a register holds $`m`$ states and behaves
+as $`m`$ single registers over the same feedback function, each seeded with
+one row, clocked together: most tests here compare it with those single
+registers. Its state is a `SlicedStates`, the batch held bit-sliced in groups
+of $`64 W`$ states for a processor whose widest vector holds $`W`$ words, so
+the batches are 700 states: more than one group on every processor, with the
+last group partly filled.
 """
 import copy
 import pickle
+from math import lcm
 
 import numba
 import numpy as np
@@ -17,8 +19,8 @@ import pytest
 from FRLab.BooleanLogic import BooleanFunction
 
 from FRLab.Compilation import Drivers
+from FRLab.Compilation.Sliced import SlicedStates
 
-from FRLab.BatchRegister import BatchRegister
 from FRLab.FeedbackFunctions import CMPR, MPR, Fibonacci
 from FRLab.FeedbackRegister import FeedbackRegister
 
@@ -35,17 +37,17 @@ def random_states(rows, bits, seed=7):
     return np.random.default_rng(seed).integers(0, 2, (rows, bits), dtype=np.uint8)
 
 
-def test_a_two_dimensional_seed_makes_a_batch_register():
+def test_a_two_dimensional_seed_holds_a_batch():
     fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
     batch = FeedbackRegister(random_states(3, 5), fn)
-    single = FeedbackRegister(random_states(3, 5)[0], fn)
 
-    assert type(batch) is BatchRegister
-    assert type(single) is FeedbackRegister
+    assert type(batch) is FeedbackRegister
+    assert type(batch._state) is SlicedStates
     # len counts states, as a single register's counts bits; size is the bits of each
     assert len(batch) == 3
     assert batch.size == 5
     assert batch._state.shape == (3, 5)
+    assert type(FeedbackRegister(random_states(3, 5)[0], fn)._state) is np.ndarray
 
 
 @pytest.mark.parametrize("clocks", [0, 1, 2, 7])
@@ -126,60 +128,40 @@ def test_clocking_without_a_compiled_update_raises():
 
 
 @pytest.mark.parametrize("backend", ["llvm", "numba"])
-def test_evaluate_gives_a_function_on_every_state(backend):
+def test_a_compiled_function_takes_the_batch_or_the_register(backend):
     fn = chained_cmpr()
     fn.compile()
     output = BooleanFunction.from_ANF([[0, 3], [5], [1, 6, 7]])
     compiled_output = output.compile(backend=backend)
     batch = FeedbackRegister(random_states(700, 8), fn)
     batch.clock()
+    expected = [output.eval(row) for row in batch._state]
 
-    values = batch._evaluate(compiled_output)
+    assert np.array_equal(compiled_output(batch._state), expected)
+    assert np.array_equal(compiled_output(batch), expected)
+    written = np.empty(700, np.uint8)
+    assert compiled_output(batch._state, out=written) is written
+    assert np.array_equal(written, expected)
 
-    assert values.shape == (700,)
-    assert np.array_equal(values, [output.eval(row) for row in batch._state])
 
-
-def test_the_states_read_only_and_a_compiled_update_accepts_them():
+def test_a_compiled_update_takes_the_batch_and_keeps_it_sliced():
     fn = chained_cmpr()
-    fn.compile()
+    update = fn.compile()
     batch = FeedbackRegister(random_states(700, 8), fn)
 
-    # the states are converted out of the bit-sliced layout when read; writing
-    # into that conversion would be lost on the next clock, so it is read-only
-    with pytest.raises(ValueError, match="read-only"):
-        batch._state[0, 0] = 1
-    successors = fn._compiled(batch._state)
-    batch.clock()
-    assert np.array_equal(successors, batch._state)
+    successors = update(batch._state)
+    as_rows = update(np.array(batch._state))
+    written = np.empty((700, 8), np.uint8)
+    update(batch, out=written)
+
+    assert type(successors) is SlicedStates
+    assert np.array_equal(successors, as_rows)
+    assert np.array_equal(written, as_rows)
+    with pytest.raises(ValueError, match="overlap"):
+        update(batch._state, out=batch._state)
 
 
-def test_period_searches_each_state_as_a_single_register():
-    fn = chained_cmpr()
-    fn.compile()
-    states = random_states(20, 8)
-    batch = FeedbackRegister(states, fn)
-
-    periods, preperiods = batch.period()
-
-    for row, period, preperiod in zip(states, periods, preperiods, strict=True):
-        assert (period, preperiod) == FeedbackRegister(row, fn).period()
-
-
-def test_period_marks_states_whose_cycle_is_not_found():
-    # the all-zero state is fixed by an LFSR; any other state of a primitive
-    # 5-bit LFSR has period 31, longer than the limit
-    fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
-    fn.compile()
-    batch = FeedbackRegister([[0, 0, 0, 0, 0], [1, 0, 0, 0, 0]], fn)
-
-    periods, preperiods = batch.period(limit=10)
-
-    assert periods.tolist() == [1, -1]
-    assert preperiods.tolist() == [0, -1]
-
-
-def test_indexing_reads_and_writes_states():
+def test_the_state_reads_as_its_matrix_and_writes_through():
     fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
     batch = FeedbackRegister([[0, 1, 1, 1, 1], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1]], fn)
 
@@ -195,16 +177,34 @@ def test_indexing_reads_and_writes_states():
     assert str(batch) == "11110\n11111\n01111"
     with pytest.raises(TypeError):
         int(batch)
+    # the matrix the blocks are read as is read-only: a write into it would be lost
+    with pytest.raises(ValueError, match="read-only"):
+        batch._state.matrix()[0, 0] = 1
 
 
-def test_seeds_and_states_must_have_the_registers_shape():
+def test_the_state_given_decides_between_one_state_and_a_batch():
     fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
-    batch = FeedbackRegister(random_states(3, 5), fn)
+    fn.compile()
+    register = FeedbackRegister(random_states(3, 5), fn)
+
+    register.set_state([1, 0, 0, 0, 0])
+    register.clock()
+    single = FeedbackRegister([1, 0, 0, 0, 0], fn)
+    single.clock()
+    assert type(register._state) is np.ndarray
+    assert len(register) == 5
+    assert int(register) == int(single)
+
+    register.reset()
+    assert type(register._state) is SlicedStates
+    assert len(register) == 3
+
+    register.set_state(random_states(10, 5))
+    register.clock()
+    assert len(register) == 10
 
     with pytest.raises(ValueError, match="one state of 5 bits per row"):
-        batch.seed(random_states(3, 4))
-    with pytest.raises(ValueError, match="holds 3 states"):
-        batch.set_state(random_states(2, 5))
+        register.seed(random_states(3, 4))
 
 
 def test_reset_returns_every_state_to_its_seed():
@@ -215,6 +215,76 @@ def test_reset_returns_every_state_to_its_seed():
     batch.clock()
     batch.reset()
     assert np.array_equal(batch._state, states)
+
+
+def test_period_is_when_every_state_has_recurred_together():
+    # a singular LFSR: its 32 states lie on cycles of length 1 and 7, some of
+    # them up to 2 clocks before their cycle. The batch's sequence repeats
+    # once every state's has, after lcm(1, 7) clocks from clock 2.
+    fn = Fibonacci(5, [1, 1, 0, 1, 0, 0])
+    fn.compile()
+    states = np.array([[(s >> i) & 1 for i in range(5)] for s in range(32)], np.uint8)
+    singles = [FeedbackRegister(row, fn).period() for row in states]
+
+    expected = (lcm(*(period for period, _ in singles)), max(preperiod for _, preperiod in singles))
+    assert expected == (7, 2)
+    assert FeedbackRegister(states, fn).period() == expected
+    assert FeedbackRegister(states, fn).period(compiled=False) == expected
+
+
+@pytest.mark.parametrize("compiled", [True, False])
+def test_period_is_the_lcm_of_the_periods_and_the_largest_preperiod(compiled):
+    # the chained CMPR is not a bijection: some states lie before their cycle
+    fn = chained_cmpr()
+    fn.compile()
+    states = random_states(700 if compiled else 40, 8)
+    singles = [FeedbackRegister(row, fn).period() for row in states]
+
+    batch = FeedbackRegister(states, fn)
+    assert batch.period(compiled=compiled) == (lcm(*(p for p, _ in singles)), max(q for _, q in singles))
+    # the search leaves the register where it was
+    assert np.array_equal(batch._state, states)
+
+
+@pytest.mark.parametrize("compiled", [True, False])
+def test_unsafe_period_is_the_first_return_of_every_state(compiled):
+    # a primitive 5-bit LFSR is a bijection: its nonzero states lie on one
+    # cycle of 31, and the zero state is fixed, so the batch returns at 31
+    fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
+    fn.compile()
+    states = np.array([[(s >> i) & 1 for i in range(5)] for s in range(32)], np.uint8)
+    assert FeedbackRegister(states, fn).period(compiled=compiled, safe=False) == (31, 0)
+
+
+def test_period_with_an_update_compiled_by_numba():
+    fn = chained_cmpr()
+    fn.compile(backend="numba")
+    states = random_states(100, 8)
+    singles = [FeedbackRegister(row, fn).period(compiled=False) for row in states]
+    expected = (lcm(*(p for p, _ in singles)), max(q for _, q in singles))
+    assert FeedbackRegister(states, fn).period() == expected
+
+
+def test_period_returns_none_past_the_limit():
+    # the 5-bit LFSR's nonzero states have period 31, beyond a limit of 10
+    fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
+    fn.compile()
+    batch = FeedbackRegister([[0, 0, 0, 0, 0], [1, 0, 0, 0, 0]], fn)
+
+    assert batch.period(limit=10) is None
+    assert batch.period(limit=10, safe=False) is None
+    assert batch.period(limit=40) == (31, 0)
+
+
+def test_a_comparison_of_batches_ignores_the_padding_lanes():
+    # 70 states on one 64-bit word per block: the second group holds states
+    # 64 to 69 in its lowest 6 bits, and its other 58 lanes are padding
+    a = np.zeros((2, 3, 1), np.uint64)
+    b = a.copy()
+    b[1, 2, 0] = np.uint64(1) << np.uint64(6)
+    assert Drivers.same_blocks(a, b, 70)
+    b[1, 2, 0] |= np.uint64(1) << np.uint64(5)
+    assert not Drivers.same_blocks(a, b, 70)
 
 
 def test_json_pickle_and_copy_keep_seed_and_states():
@@ -229,7 +299,7 @@ def test_json_pickle_and_copy_keep_seed_and_states():
         pickle.loads(pickle.dumps(batch)),
         copy.deepcopy(batch),
     ):
-        assert type(restored) is BatchRegister
+        assert type(restored._state) is SlicedStates
         assert np.array_equal(restored._state, batch._state)
         restored.fn.compile()
         restored.clock()
@@ -237,7 +307,7 @@ def test_json_pickle_and_copy_keep_seed_and_states():
         assert np.array_equal(restored._state, states)
 
 
-def test_a_batch_register_cannot_be_passed_into_numba():
+def test_a_batch_cannot_be_passed_into_numba():
     fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
     fn.compile()
     batch = FeedbackRegister(random_states(3, 5), fn)

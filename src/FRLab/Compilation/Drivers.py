@@ -37,9 +37,9 @@ u64 = types.uint64
 intp = types.intp
 _period_result = types.Optional(types.Tuple([u64, u64]))
 
-# A batch of states a driver only reads may be read-only, as the states a
-# BatchRegister gives out are; both forms are declared, so that either
-# matches a signature exactly and the call takes numba's fast path.
+# A batch of states a driver only reads may be read-only, as the matrix a
+# batch register's states are read as is; both forms are declared, so that
+# either matches a signature exactly and the call takes numba's fast path.
 _batch = u8[:, ::1]
 _read_only_batch = types.Array(u8, 2, "C", readonly=True)
 
@@ -303,4 +303,114 @@ def period_safe(state, address, size, limit):
         _call_into(address, fast_prev_state, fast_state)
         preperiod += 1
 
+    return (np.uint64(period), np.uint64(preperiod))
+
+
+# ── Periods of a batch held bit-sliced ──────────────────────────────────────
+#
+# A batch's sequence of states is the sequence of the tuple of its states, so
+# its period is the least common multiple of theirs, the first count of clocks
+# after which every state has recurred together, and its preperiod the largest
+# of theirs. Brent's search finds both on the tuple, exactly as on one state,
+# with every lane of the blocks clocked by one kernel call per group.
+
+
+@njit(inline="always")
+def _step_groups(address, source, target):
+    for g in range(source.shape[0]):
+        _call_into(address, source[g], target[g])
+
+
+@njit(cache=True)
+def same_blocks(a, b, rows):
+    """Whether two batches of bit-sliced states are equal in their first `rows` lanes.
+
+    The lanes past `rows` in the last group are padding: zero states that are
+    clocked with the rest, whose own cycle must not count.
+    """
+    groups, width, words = a.shape
+    for g in range(groups - 1):
+        for k in range(width):
+            for w in range(words):
+                if a[g, k, w] != b[g, k, w]:
+                    return False
+    last = groups - 1
+    lanes = rows - 64 * words * last
+    for w in range(words):
+        valid = min(64, max(0, lanes - 64 * w))
+        if valid == 0:
+            break
+        mask = np.uint64(0xFFFFFFFFFFFFFFFF) if valid == 64 else (np.uint64(1) << np.uint64(valid)) - np.uint64(1)
+        for k in range(width):
+            if (a[last, k, w] ^ b[last, k, w]) & mask:
+                return False
+    return True
+
+
+_batch_blocks = u64[:, :, ::1]
+
+
+@njit(_period_result(_batch_blocks, intp, intp, intp, intp, u64), cache=True)
+def period_blocks_unsafe(blocks, rows, address, words, size, limit):
+    """The first count of clocks after which every state of the batch has recurred together.
+
+    As `period_unsafe`, for the tuple of states: `(period, 0)`, or None if the
+    batch does not return to its start within `limit` clocks.
+    """
+    if blocks.shape[1] != size or blocks.shape[2] != words:
+        raise ValueError("the blocks do not have the shape the kernel was compiled for")
+    start = blocks.copy()
+    state = blocks.copy()
+    spare = np.empty_like(blocks)
+    for count in range(1, limit + 1):
+        _step_groups(address, state, spare)
+        state, spare = spare, state
+        if same_blocks(state, start, rows):
+            return (np.uint64(count), np.uint64(0))
+    return None
+
+
+@njit(_period_result(_batch_blocks, intp, intp, intp, intp, u64), cache=True)
+def period_blocks_safe(blocks, rows, address, words, size, limit):
+    """The period and preperiod of a batch's sequence of states, by Brent's cycle detection.
+
+    As `period_safe`, for the tuple of states: `(period, preperiod)`, the
+    least common multiple of the states' periods and the largest of their
+    preperiods, or None if no repeat is found within `limit` clocks of the
+    search's first phase.
+    """
+    if blocks.shape[1] != size or blocks.shape[2] != words:
+        raise ValueError("the blocks do not have the shape the kernel was compiled for")
+    slow = blocks.copy()
+    fast = np.empty_like(blocks)
+    spare = np.empty_like(blocks)
+    _step_groups(address, blocks, fast)
+
+    period = 1
+    power = 1
+    while not same_blocks(slow, fast, rows):
+        if power == period:  # time to start a new power of two
+            slow[:] = fast
+            period = 0
+            power *= 2
+        _step_groups(address, fast, spare)
+        fast, spare = spare, fast
+        period += 1
+        if period > limit:
+            return None
+
+    # the first repeat: start both at the beginning, the fast one `period` ahead
+    slow[:] = blocks
+    fast[:] = blocks
+    for _ in range(period):
+        _step_groups(address, fast, spare)
+        fast, spare = spare, fast
+    preperiod = 0
+    slow_spare = np.empty_like(blocks)
+    while not same_blocks(slow, fast, rows):
+        _step_groups(address, slow, slow_spare)
+        slow, slow_spare = slow_spare, slow
+        _step_groups(address, fast, spare)
+        fast, spare = spare, fast
+        preperiod += 1
     return (np.uint64(period), np.uint64(preperiod))

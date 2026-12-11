@@ -16,11 +16,18 @@ A conversion moves each bit with a shift and an OR, one group at a time.
 The byte layout is eight times the size of the bits it holds, so converting
 is bound by reading and writing it: tiling the bits 8 by 8, which needs
 fewer operations, measured no faster. A batch that is clocked many times
-should therefore stay bit-sliced in between, as a batch `FeedbackRegister`
-does, and be converted only when it is read.
+should therefore stay bit-sliced in between, and be converted only when it is
+read: `SlicedStates` holds a batch that way, and is what a `FeedbackRegister`
+seeded with a batch keeps as its state.
 """
+from collections.abc import Iterator
+from typing import Any, Self
+
 import numpy as np
 from numba import njit, types
+from numpy.lib.mixins import NDArrayOperatorsMixin
+
+from FRLab.Compilation.Backends.LLVM import slice_words
 
 u8, u64, intp = types.uint8, types.uint64, types.intp
 
@@ -77,7 +84,7 @@ def unpack_group(blocks, first, count, out):
             row[k] = np.uint8((blocks[k, word] >> shift) & np.uint64(1))
 
 
-# read-only, so that writable states and those a BatchRegister gives out are both accepted
+# read-only, so that writable states and the read-only matrix of a batch register are both accepted
 @njit(types.void(types.Array(u8, 2, "A", readonly=True), u64[:, :, ::1]), cache=True)
 def _pack(states, blocks):
     lanes = 64 * blocks.shape[2]
@@ -130,3 +137,130 @@ def from_blocks(blocks: np.ndarray, rows: int, out: np.ndarray | None = None) ->
         out = np.empty((rows, blocks.shape[1]), np.uint8)
     _unpack(blocks, out)
     return out
+
+
+class SlicedStates(NDArrayOperatorsMixin):
+    """A batch of $`m`$ states of $`n`$ bits, held bit-sliced, read as an $`m \\times n`$ matrix.
+
+    It holds the blocks, `(groups, n, words)`, and reads like the `uint8`
+    matrix with one state per row: indexing, iterating, `len`, `shape`,
+    `tolist`, numpy functions and arithmetic operators all see that matrix,
+    which is converted from the blocks when first read and kept until the
+    blocks change. Writing through indexing (`states[j, i] = 1`) changes the
+    blocks. A compiled update or function called on it works on the blocks
+    directly, with no conversion (`Compilation.Runtime`), which is what makes
+    a batch held this way cheap to clock and evaluate.
+
+    :ivar blocks: The states in the bit-sliced layout.
+    :vartype blocks: np.ndarray
+    :ivar rows: The number of states $`m`$; the lanes past it are padding.
+    :vartype rows: int
+    """
+    __slots__ = ("_matrix", "blocks", "rows")
+    ndim = 2
+    dtype = np.dtype(np.uint8)
+
+    def __init__(self, blocks: np.ndarray, rows: int):
+        self.blocks = blocks
+        self.rows = rows
+        self._matrix: np.ndarray | None = None
+
+    @classmethod
+    def from_matrix(cls, states: Any, words: int | None = None) -> Self:
+        """Hold a batch of states bit-sliced.
+
+        :param states: An $`m \\times n`$ array of bits, one state per row.
+        :type states: Any
+        :param words: The 64-bit words in a block; None (the default) for the
+            processor's widest vector, `slice_words()`.
+        :type words: int | None
+        :return: The states, bit-sliced.
+        :rtype: SlicedStates
+        """
+        matrix = np.ascontiguousarray(states, dtype=np.uint8)
+        return cls(to_blocks(matrix, slice_words() if words is None else words), matrix.shape[0])
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return (self.rows, self.blocks.shape[1])
+
+    @property
+    def words(self) -> int:
+        return self.blocks.shape[2]
+
+    def matrix(self) -> np.ndarray:
+        """The states as a read-only $`m \\times n`$ `uint8` array, converted once per change.
+
+        :return: One state per row.
+        :rtype: np.ndarray
+        """
+        if self._matrix is None:
+            self._matrix = from_blocks(self.blocks, self.rows)
+            self._matrix.flags.writeable = False
+        return self._matrix
+
+    def changed(self) -> None:
+        """Note that the blocks were written, so that the matrix is converted again."""
+        self._matrix = None
+
+    # ── Reading and writing as the matrix ───────────────────────────────────
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray:
+        matrix = self.matrix()
+        if dtype is not None and np.dtype(dtype) != self.dtype:
+            return matrix.astype(dtype)
+        return matrix.copy() if copy else matrix
+
+    def __array_ufunc__(self, ufunc: np.ufunc, method: str, *inputs: Any, **kwargs: Any) -> Any:
+        if any(isinstance(x, SlicedStates) for x in kwargs.get("out", ())):
+            return NotImplemented
+        inputs = tuple(x.matrix() if isinstance(x, SlicedStates) else x for x in inputs)
+        return getattr(ufunc, method)(*inputs, **kwargs)
+
+    def __len__(self) -> int:
+        return self.rows
+
+    def __iter__(self) -> Iterator[np.ndarray]:
+        return iter(self.matrix())
+
+    def __reversed__(self) -> Iterator[np.ndarray]:
+        return iter(self.matrix()[::-1])
+
+    def __getitem__(self, key: Any) -> Any:
+        return self.matrix()[key]
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        # through the matrix and back: a write is rare next to a clock
+        matrix = self.matrix().copy()
+        matrix[key] = value
+        _pack(matrix, self.blocks)
+        matrix.flags.writeable = False
+        self._matrix = matrix
+
+    def __getattr__(self, name: str) -> Any:
+        # the rest of the array interface (sum, T, astype, flags, size, ...)
+        # is the matrix's; private names are not, so that a slot read before
+        # it is set fails as it should
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self.matrix(), name)
+
+    def tolist(self) -> list[list[int]]:
+        return self.matrix().tolist()
+
+    def copy(self) -> np.ndarray:
+        """A writable copy of the matrix, as `ndarray.copy` gives."""
+        return self.matrix().copy()
+
+    def __repr__(self) -> str:
+        return f"SlicedStates({self.matrix()!r})"
+
+    # ── Copying and pickling ────────────────────────────────────────────────
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "SlicedStates":
+        return SlicedStates(self.blocks.copy(), self.rows)
+
+    def __reduce__(self) -> tuple[Any, tuple]:
+        # the blocks' width depends on the processor, so the states travel as
+        # the matrix and are sliced again for the one they are loaded on
+        return (SlicedStates.from_matrix, (self.matrix().copy(),))

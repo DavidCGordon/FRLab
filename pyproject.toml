@@ -198,7 +198,7 @@ known-first-party = ["benchmarks"]
 # Compilation of Boolean functions and updates to machine code.
 "compilation" = ["FRLab.Compilation"]
 # Registers and the feedback functions that drive them.
-"registers" = ["FRLab.FeedbackFunctions", "FRLab.FeedbackRegister", "FRLab.BatchRegister"]
+"registers" = ["FRLab.FeedbackFunctions", "FRLab.FeedbackRegister"]
 # Period analysis, synthesis, root counting, number theory.
 "tools" = ["FRLab.Tools"]
 # Attacks and their components.
