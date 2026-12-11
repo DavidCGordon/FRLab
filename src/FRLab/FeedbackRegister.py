@@ -7,6 +7,7 @@ import numpy as np
 from FRLab.JSON_Serialization import Serializable
 
 from FRLab.Compilation import Drivers
+from FRLab.Compilation.NumbaRegister import register_numba_type
 
 from FRLab.FeedbackFunctions import FeedbackFunction
 
@@ -609,3 +610,7 @@ class FeedbackRegister(Serializable):
             else:
                 setattr(new_obj,key,value)
         return new_obj
+
+
+# a numba.njit function can take a register, and clock and run it (Compilation/NumbaRegister.py)
+register_numba_type(FeedbackRegister)

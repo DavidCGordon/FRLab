@@ -75,6 +75,7 @@ Compilation/Lowering.py         → architecture/boolean-logic/Logic Optimizatio
 Compilation/Backends/LLVM.py    → architecture/compilation/compilation-design/Layouts and Observation.md (byte and bit-sliced layouts; NOT as XOR with all ones)
 Compilation/Drivers.py          → architecture/registers/Compiled Evaluation.md §2–3 (the length checks before a kernel runs, the compiled loops and why the update is not inlined into them)
 Compilation/NumbaTypes.py       → architecture/compilation/compilation-design/User Code in Numba.md (the handles inside numba, what a call costs, and why the call on one state is emitted into the caller)
+Compilation/NumbaRegister.py    → architecture/compilation/compilation-design/User Code in Numba.md "Registers inside numba" (the flag, the swap on return, why run yields a view)
 ```
 
 ## BooleanLogic

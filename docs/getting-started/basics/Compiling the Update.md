@@ -97,17 +97,44 @@ measures where the time goes on each path.
 
 When the work done at each state is your own, the loop can be compiled too,
 with [Numba](https://numba.pydata.org/), a compiler for numerical Python that
-FRLab already uses. `compile()` returns the compiled update, and a function
-decorated with `numba.njit` can take it as an argument and call it. Called on
-a state with `out=`, it writes the next state into `out`. This function counts
-how often bit 0 is 1 over a whole period of `big`:
+FRLab already uses. A function decorated with `numba.njit` can take a register
+whose update is compiled, and use `run`, `clock` and `reg[i]` on it as Python
+does. This function counts how often bit 0 is 1 over a whole period of `big`:
 
 ```python
 import numba
 import numpy as np
 
 @numba.njit
-def ones_in_bit_0(F, start, clocks):
+def ones_in_bit_0(reg, clocks):
+    total = 0
+    for r in reg.run(clocks):
+        total += r[0]
+    return total
+
+print(ones_in_bit_0(reg, 65535))
+# 32768
+```
+
+Over its period the register passes through every nonzero 16-bit state once,
+and $`2^{15} = 32768`$ of those have bit 0 set. Numba compiles
+`ones_in_bit_0` the first time it is called; after that, each clock costs a
+few nanoseconds, where a Python loop over `reg.run(n)` spends tens of
+nanoseconds per state before doing any work of its own. When the function
+returns, the register holds the state the loop left it in, as it would after
+the same loop in Python: here, after a whole period, its starting state.
+
+```python
+print(reg)
+# 0000000000000001
+```
+
+`compile()` also returns the compiled update itself, which Numba code can call
+on any array of bits: `F(a, out=b)` writes the state after `a` into `b`.
+
+```python
+@numba.njit
+def ones_in_bit_0_by_hand(F, start, clocks):
     a = start.copy()
     b = np.empty_like(a)
     total = 0
@@ -118,17 +145,14 @@ def ones_in_bit_0(F, start, clocks):
     return total
 
 F = big.compile()
-print(ones_in_bit_0(F, reg._state, 65535))
+print(ones_in_bit_0_by_hand(F, reg._state, 65535))
 # 32768
 ```
 
-Over its period the register passes through every nonzero 16-bit state once,
-and $`2^{15} = 32768`$ of those have bit 0 set. Numba compiles
-`ones_in_bit_0` the first time it is called; after that, each clock costs a
-few nanoseconds, where a Python loop over `reg.run(n)` spends tens of
-nanoseconds per state before doing any work of its own.
+The two run equally fast.
 [User Code in Numba](../../architecture/compilation/compilation-design/User%20Code%20in%20Numba.md)
-describes every way to call a compiled update or function from Numba.
+describes every way to use registers, compiled updates and compiled functions
+from Numba.
 
 ## Optimization
 

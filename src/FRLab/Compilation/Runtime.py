@@ -155,12 +155,14 @@ class CompiledUpdate(_Compiled):
         :rtype: np.ndarray
         :raises ValueError: If a state's length is not `size`, or `out` does not fit.
         """
-        if out is None:
-            try:
+        try:
+            if out is None:
                 return Drivers.step_new(self._address, self.size, state)
-            except TypeError:
-                # not a contiguous uint8 vector: convert, or take the batch path
-                pass
+            Drivers.step_into(self._address, self.size, state, out)
+            return out
+        except TypeError:
+            # not contiguous uint8 vectors: convert, or take the batch path
+            pass
         state = _as_byte_array(state, "state")
         if state.shape[-1] != self.size:
             raise ValueError(f"a state has {state.shape[-1]} bits, and the update was compiled for {self.size}")

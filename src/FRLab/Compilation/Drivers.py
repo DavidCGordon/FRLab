@@ -86,6 +86,27 @@ def step(address, size, state, out):
     _call_into(address, state, out)
 
 
+@njit(inline="always")
+def overlap(a, b):
+    """Whether two arrays share any byte: whether their byte ranges intersect."""
+    # compared as unsigned integers of one width: numba compares a mix of
+    # signed and unsigned integers as floats
+    a_start, b_start = np.uintp(a.ctypes.data), np.uintp(b.ctypes.data)
+    return a_start < b_start + np.uintp(b.nbytes) and b_start < a_start + np.uintp(a.nbytes)
+
+
+@njit(types.void(intp, intp, u8[::1], u8[::1]), cache=True)
+def step_into(address, size, state, out):
+    """`step` for arrays from a caller: `out` may be any array, and is checked not to overlap `state`."""
+    if state.shape[0] != size:
+        raise ValueError("the state's length is not the size the update was compiled for")
+    if out.shape[0] != size:
+        raise ValueError("out does not have the shape of the result")
+    if overlap(state, out):
+        raise ValueError("out must not overlap the input")
+    _call_into(address, state, out)
+
+
 @njit(u8[::1](intp, intp, u8[::1]), cache=True)
 def step_new(address, size, state):
     """The successor of `state` as a new array, after checking its length."""

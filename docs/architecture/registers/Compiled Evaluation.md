@@ -108,6 +108,7 @@ calling stays alive.
 | `clock()` | A Python call into `Drivers.step`, which checks the lengths and calls the kernel by address | Dominated by the Python call: 220 to 235 ns, in the `registers.clock_calls` benchmarks (200,000 clocks in 43.6 to 46.9 ms) |
 | `run(n)` | A compiled generator (`Drivers.run`) that clocks and yields to Python each cycle | 50 to 66 ns per state for an empty loop body, in the `registers.run_compiled` benchmarks |
 | `period()` | A loop compiled as a whole (section 3) | Tens of nanoseconds |
+| `reg.clock()`, `reg.run(n)` inside a user's `numba.njit` function | The kernel call, emitted into the user's code ([User Code in Numba](../compilation/compilation-design/User%20Code%20in%20Numba.md#registers-inside-numba)) | The update's own cost: 2.9 to 13.8 ns per state in the `registers.njit_register_*` benchmarks, the same as a hand-written loop over two buffers |
 
 The two benchmark figures were measured 2026-12-11 on the development machine
 of [Measurements](../compilation/compilation-design/Measurements.md); the

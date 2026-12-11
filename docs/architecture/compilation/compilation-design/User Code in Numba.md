@@ -4,7 +4,8 @@ This part of [Compilation Design](../Compilation%20Design.md) describes how a
 user's own numba code calls FRLab's compiled kernels, so that an experiment's
 analysis of each clock runs as compiled code rather than in Python. The
 handles' numba types are **implemented**, in `Compilation/NumbaTypes.py`, and
-a user's code needs nothing but plain `numba.njit`; the helpers below are
+so is the register's, in `Compilation/NumbaRegister.py`; a user's code needs
+nothing but plain `numba.njit`; the helpers below are
 **proposed**, pending the author's sign-off. It uses the handles of
 [Interface Changes](Interface%20Changes.md) and Table 3 of
 [Measurements](Measurements.md#calling-an-llvmlite-kernel-from-numba).
@@ -97,6 +98,66 @@ not part of the compiled code; a function compiled with `cache=True` was
 loaded from numba's cache, and gave the right result, in a later process with
 a different register.
 
+## Registers inside numba
+
+**Implemented.** A `FeedbackRegister` whose feedback function is compiled can
+be passed into an njit function, and used there as in Python: `reg.clock()`,
+`for r in reg.run(n)` and `reg.run()` (until the loop breaks), `reg[i]` and
+`reg[i] = v` for an integer `i` (negative counting from the end), `len(reg)`
+and `reg.size`. The same loop as above:
+
+```python
+@numba.njit
+def ones_in_cell_0(reg, clocks):
+    total = 0
+    for r in reg.run(clocks):
+        total += r[0]
+    return total
+```
+
+When the function returns, the Python register holds the state the numba code
+left it in, as if Python had made the same calls; `run(n)` yields `n` states
+and clocks `n` times, and breaking out after `k` states has clocked `k - 1`
+times, both as in Python. Returning the register returns the object passed in.
+
+**How the state gets back.** A register clocks by writing the next state into
+its spare buffer and swapping the two
+([Compiled Evaluation](../../registers/Compiled%20Evaluation.md) §2). numba
+cannot change the attributes of a Python object it was passed, so inside numba
+the register holds both arrays and a one-byte flag saying which of them holds
+the current state; a clock writes into the other one and flips the flag. As
+the call returns, numba runs a `reflect` step for each argument (the step
+with which it writes a list's changes back), and there, if the flag is set,
+the Python register's `_state` and `_prev_state` references are swapped, as
+its own `clock()` swaps them, and the flag cleared. This also runs when the
+function raises. The flag is allocated rather than kept on the stack, so that
+nothing copied from the register can outlive it.
+
+**What it costs.** Nothing measurable beyond the kernel. Copying the next state
+back into one array, the simpler design, measured 8.8 ns per clock against
+2.9 ns for swapping buffers on `fibonacci_32`, and 25.3 against 13.7 ns on
+`cmpr_61`. `run` yields a *view* of the register, the same pointers held
+without reference counts: yielding the register itself made numba count the
+references of its arrays on every state, about 20 ns per state. The iterator
+holds the register, and with it the memory the view points into, until the
+loop ends; a view cannot be returned to Python. The benchmarks
+`registers.njit_register_clock` and `registers.njit_register_run` run the loop
+of `registers.user_njit_loop` through the register, and measured the same as
+it on all five registers (28.6 to 138.3 ms for 10,000,000 states, against 29.1
+to 138.3 ms; 2026-12-11).
+
+**What is checked.** Passing the register in checks, in Python, that its
+feedback function is compiled and that both of its arrays are contiguous
+`uint8` arrays of the size the update was compiled for, so no call inside
+needs a check of its own. `reg[i]` checks `i` against the size.
+
+**Limits.** A register cannot be used in a numba generator function, and doing
+so raises when it compiles: the generator outlives the call that creates it,
+and the swap would be made before it had clocked. A generator that only passes
+the register on to another function is not caught. A register passed twice to
+one call becomes two registers inside sharing the same arrays, each with a
+flag of its own. `period()` is not available inside numba yet.
+
 ## No decorator of FRLab's own
 
 **Decided by the author.** The interface is plain `numba.njit`: importing FRLab
@@ -113,11 +174,6 @@ that calls a handle keeps the code of the call compiled when it was cached;
 after FRLab is upgraded, the cache is refreshed by numba only when the user's
 file changes. This is how numba treats every library it compiles into a
 user's function.
-
-Passing a `FeedbackRegister` itself into numba code, rather than its state
-array and handle, would need a numba type for the register. numba's
-`structref`, which would let a register's fields be passed as one typed object,
-is in `numba.experimental` and is experimental API, so this is deferred.
 
 ## Helpers callable from numba
 

@@ -154,6 +154,54 @@ def user_njit_loop(kind):
     return run
 
 
+@numba.njit
+def _ones_in_cell_0_by_clock(reg, clocks):
+    # the same loop with the register itself: clock() and reg[0] inside numba
+    total = 0
+    for _ in range(clocks):
+        reg.clock()
+        total += reg[0]
+    return total
+
+
+@numba.njit
+def _ones_in_cell_0_by_run(reg, clocks):
+    # the same loop written with run(), which yields the start and the states after it
+    total = 0
+    for r in reg.run(clocks + 1):
+        total += r[0]
+    return total
+
+
+@benchmark("A user's @numba.njit loop over 10,000,000 states of the {kind} register, clocking the "
+           "register itself with reg.clock() and reading reg[0]; compare user_njit_loop.",
+           cases={name: {"kind": name} for name in _CLOCKED})
+def njit_register_clock(kind):
+    fn = _CLOCKED[kind]()
+    fn.compile()
+    start = FeedbackRegister((1 << fn.size) - 1, fn)._state
+    expected = sum(int(reg._state[0]) for reg in FeedbackRegister(start, fn).run(10_000_001)) - int(start[0])
+
+    def run():
+        assert _ones_in_cell_0_by_clock(FeedbackRegister(start, fn), 10_000_000) == expected
+    return run
+
+
+@benchmark("A user's @numba.njit loop over 10,000,000 states of the {kind} register, as "
+           "`for r in reg.run(n)` reading r[0]; compare user_njit_loop.",
+           cases={name: {"kind": name} for name in _CLOCKED})
+def njit_register_run(kind):
+    fn = _CLOCKED[kind]()
+    fn.compile()
+    start = FeedbackRegister((1 << fn.size) - 1, fn)._state
+    # run(n + 1) yields the start and the n states after it
+    expected = sum(int(reg._state[0]) for reg in FeedbackRegister(start, fn).run(10_000_001))
+
+    def run():
+        assert _ones_in_cell_0_by_run(FeedbackRegister(start, fn), 10_000_000) == expected
+    return run
+
+
 @benchmark("200,000 single compiled clock() calls on the {kind} register: the per-call overhead.",
            cases={name: {"kind": name} for name in ("fibonacci_32", "cmpr_61")})
 def clock_calls(kind):

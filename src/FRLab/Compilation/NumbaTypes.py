@@ -52,7 +52,7 @@ from collections.abc import Callable
 
 import numpy as np
 from llvmlite import ir
-from numba import njit, types
+from numba import types
 from numba.core import cgutils
 from numba.core.compiler import Flags
 from numba.core.errors import TypingError
@@ -288,19 +288,10 @@ def _values(handle, state, out=None):
     return handle(state, np.empty(state.shape[0], np.uint8))
 
 
-@njit(inline="always")
-def _overlap(a, b):
-    # `_emit_overlap` for numba code: the pointers are compared as unsigned
-    # integers of one width, as numba compares a mix of signed and unsigned
-    # integers as floats
-    a_start, b_start = np.uintp(a.ctypes.data), np.uintp(b.ctypes.data)
-    return a_start < b_start + np.uintp(b.nbytes) and b_start < a_start + np.uintp(a.nbytes)
-
-
 def _next_states_into(handle, state, out=None):
     if state.shape[1] != handle.size or out.shape != state.shape:
         raise ValueError("out does not have the shape of the batch of states")
-    if _overlap(state, out):
+    if Drivers.overlap(state, out):
         raise ValueError("out must not overlap the input")
     Drivers.step_rows(handle.address, handle.size, state, out)
     return out
@@ -311,7 +302,7 @@ def _values_into(handle, state, out=None):
         raise ValueError("the states are shorter than the highest bit the function reads")
     if out.shape[0] != state.shape[0]:
         raise ValueError("out does not have one entry per state")
-    if _overlap(state, out):
+    if Drivers.overlap(state, out):
         raise ValueError("out must not overlap the input")
     Drivers.evaluate_rows(handle.address, handle.width, state, out)
     return out
