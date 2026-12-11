@@ -22,8 +22,10 @@ Further layers, so that a single mistake does not expose anything:
   default (`permissions: {}`), and each job declares only what it needs. Each
   token minted from the App asks only for the permissions its job needs. CD's
   `prepare` job, which only reads, holds no key at all: it uses the run's own
-  read-only token. `actions/checkout` runs with `persist-credentials: false`, so no token is
-  left in `.git/config`.
+  read-only token. Publish's `benchmark` job runs the release's code, so its
+  token can only read; attaching its results to the Release is a separate
+  job, `record-benchmarks`, that checks nothing out. `actions/checkout` runs
+  with `persist-credentials: false`, so no token is left in `.git/config`.
 - **No stored PyPI credential.** Publish uploads through trusted publishing
   (see [Publishing](CD%20and%20Publishing.md#publishing)), with a short-lived identity token that only
   its `pypi` job may request. That job checks out no code.
@@ -61,7 +63,9 @@ guard against mistakes rather than against the author.
 workflow other than CI, CD and Publish; a secret named in CI or Publish; a CI
 job that runs a PR's code without waiting for the policy and the approval; a
 write permission beyond the policy's `checks: write` in CI, or beyond what
-Publish's release and `pypi` jobs need; a CD job that uses the App's key other
+Publish's release, `pypi` and `record-benchmarks` jobs need; a Publish
+benchmark job that can write, or a `record-benchmarks` job that checks
+anything out; a CD job that uses the App's key other
 than to mint a token, or checks out anything but `main`; a key in CD's
 `prepare` job; a CD trigger on a deleted branch; event text written into a
 script; or an action not pinned to a commit.

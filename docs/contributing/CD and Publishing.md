@@ -100,6 +100,13 @@ never starts for a candidate tag, and every job in it checks that again.
    in the environment `pypi`. It is skipped until PyPI is set up (see
    [Repository setup](Repository%20Setup.md)). PyPI never accepts the same version
    twice, so a rerun skips files already there.
+4. **benchmark**: installs the built wheel and times it on the library's main
+   workloads, compared with the release before, which is the run's summary.
+   It runs the release's code with a token that can only read, takes about 16
+   minutes, and nothing waits for it. See [Benchmarks](Benchmarks.md).
+5. **record-benchmarks**: once the Release and the results both exist, attaches
+   `benchmarks.json` and `benchmarks.md` to the Release, where the next
+   release's run finds them. It checks out nothing, so it runs no code.
 
 Publish holds no secret. Candidates, whether CD tagged them on a test branch or
 an admin tagged them by hand on a hotfix branch, are never published: install

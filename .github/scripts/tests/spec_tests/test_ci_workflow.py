@@ -258,12 +258,39 @@ def test_publishing_starts_only_for_a_release_tag():
 def test_publishing_holds_no_secret_and_writes_only_where_it_must():
     assert not [line for line in _code(PUBLISH) if "secrets." in line or "secrets[" in line]
     jobs = _jobs(PUBLISH)
-    assert sorted(jobs) == ["build", "pypi", "release"]
+    assert sorted(jobs) == ["benchmark", "build", "pypi", "record-benchmarks", "release"]
     assert _writes(jobs["build"]) == []
     # The GitHub Release, and closing the issues it fixes, with the run's own token.
     assert sorted(_writes(jobs["release"])) == ["contents: write", "issues: write"]
     # PyPI's trusted publishing: a short-lived identity token, in this job only.
     assert _writes(jobs["pypi"]) == ["id-token: write"]
+    # The benchmarks run the release's code, so they can only read; attaching
+    # their results to the Release is a separate job that runs no code.
+    assert _writes(jobs["benchmark"]) == []
+    assert _writes(jobs["record-benchmarks"]) == ["contents: write"]
+
+
+def test_the_benchmarks_time_the_release_s_wheel_and_a_job_that_runs_no_code_records_them():
+    # See docs/contributing/Benchmarks.md. The benchmark job installs the wheel
+    # this run built -- what the release ships -- and runs the tagged commit's
+    # benchmarks/ against it, inside a limit that a 30-minute budget allows.
+    jobs = _jobs(PUBLISH)
+    benchmark = "\n".join(jobs["benchmark"])
+    assert "needs: build" in benchmark
+    assert "ref: ${{ github.ref }}" in benchmark
+    assert "fetch-depth: 0" in benchmark                                  # the tags, to find the release before
+    assert "name: dist" in benchmark
+    assert re.search(r'pip install "\$RUNNER_TEMP"/dist/\*\.whl', benchmark)
+    assert "python -m benchmarks run" in benchmark
+    assert "timeout-minutes: 30" in benchmark
+    assert "cache" not in benchmark                                       # Publish uses no cache
+    # The record job waits for both the Release and the results, and holds only
+    # its own run's artifact: no checkout, so no code of anyone's runs there.
+    record = "\n".join(jobs["record-benchmarks"])
+    assert "needs: [release, benchmark]" in record
+    assert "actions/checkout" not in record
+    assert "name: benchmarks" in record
+    assert "gh release upload" in record
 
 
 def test_the_package_is_built_once_from_the_tag_and_pypi_waits_until_it_is_set_up():

@@ -37,7 +37,8 @@ these pages and raise it.
    checks every PR. CD reacts to every push to a mainline: it repairs, tags,
    opens PRs, and deletes merged side branches; it never pushes commits to
    `dev`, a test branch, or `main`. Publish turns each release tag into a
-   GitHub Release and a release on PyPI. Candidates are never published.
+   GitHub Release and a release on PyPI, and benchmarks it. Candidates are
+   never published.
 
 ## The branches
 
@@ -87,6 +88,8 @@ from, which a plain `git push` would refuse to push to under another name;
   the code checks.
 - [CD and publishing](CD%20and%20Publishing.md): what happens on a push, how a
   release tag is published, and the documentation site.
+- [Benchmarks](Benchmarks.md): what each release's benchmark run measures,
+  where its results go, and how to compare them.
 - [Workflow security](Workflow%20Security.md): why a PR from a fork cannot
   reach the workflows' secrets.
 - [Repository setup](Repository%20Setup.md): settings, rulesets, the GitHub

@@ -99,6 +99,9 @@ where = ["src"]
 # .github/scripts/tests covers the release tooling, which changes through PRs
 # like the library does, so plain `pytest` and the CI gate check it too.
 testpaths = ["test", ".github/scripts/tests"]
+# The repository root, so that tests can import the benchmarks (benchmarks/),
+# which are not part of the installed package.
+pythonpath = ["."]
 python_files = ["test_*.py", "*_test.py"]
 python_functions = ["test_*"]
 # Fail on an unregistered marker instead of silently ignoring it, so a typo in
@@ -176,6 +179,9 @@ section-order = [
     "first-party",
     "local-folder",
 ]
+# The benchmarks (benchmarks/) live at the repository root, outside the
+# package; they sort with first-party code, after the library's own groups.
+known-first-party = ["benchmarks"]
 
 [tool.ruff.lint.isort.sections]
 # The package root and cross-cutting infrastructure.
