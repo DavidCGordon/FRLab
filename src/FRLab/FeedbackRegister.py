@@ -31,7 +31,9 @@ class FeedbackRegister(Serializable):
     nanosecond per state, and a compiled function called on `reg._state` (or on
     `reg`) is evaluated without converting it
     (docs/architecture/compilation/compilation-design/Interface Changes.md,
-    "A register holding a batch"). Whether a register holds one state or a
+    "A register holding a batch"). A batch, like one state, can be passed
+    into a `numba.njit` function and clocked there
+    (`Compilation.NumbaRegister`). Whether a register holds one state or a
     batch is decided by the state it is given, in `__init__`, `seed`,
     `set_state` and `reset`.
     """

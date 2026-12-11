@@ -104,7 +104,8 @@ a different register.
 be passed into an njit function, and used there as in Python: `reg.clock()`,
 `for r in reg.run(n)` and `reg.run()` (until the loop breaks), `reg[i]` and
 `reg[i] = v` for an integer `i` (negative counting from the end), `len(reg)`
-and `reg.size`. The same loop as above:
+and `reg.size`; a batch is passed in as well ([below](#a-batch-inside-numba)).
+The same loop as above:
 
 ```python
 @numba.njit
@@ -157,6 +158,64 @@ and the swap would be made before it had clocked. A generator that only passes
 the register on to another function is not caught. A register passed twice to
 one call becomes two registers inside sharing the same arrays, each with a
 flag of its own. `period()` is not available inside numba yet.
+
+### A batch inside numba
+
+**Implemented.** A register holding a batch
+([Interface Changes](Interface%20Changes.md#a-register-holding-a-batch)) is
+passed in the same way and has a numba type of its own, so a function that is
+passed both kinds is compiled once for each. Its calls are Python's on a
+batch: `reg.clock()` and `run` clock every state, `reg[j, i]` and
+`reg[j, i] = v` are bit `i` of state `j`, `reg[j]` is a copy of state `j` and
+`reg[j] = bits` sets it, `len(reg)` is the number of states and `reg.size`
+the bits of each. Both indices may be negative, and each is checked against
+its bound.
+
+```python
+@numba.njit
+def weight_of_cell_0(reg, clocks):
+    total = 0
+    for r in reg.run(clocks):
+        for j in range(len(r)):
+            total += r[j, 0]
+    return total
+```
+
+The states stay bit-sliced throughout. Inside numba the register holds the
+two arrays of blocks, the address of the update's bit-sliced kernel, and the
+batch's shape: its number of states, of groups, and of words per block. A
+clock calls the kernel once per group, on that group's blocks, and flips the
+flag as for one state. `reg[j, i]` reads one bit out of the blocks: state
+$`j`$ is lane $`r = j \bmod 64W`$ of group $`\lfloor j / 64W \rfloor`$, and
+its bit $`i`$ is bit $`r \bmod 64`$ of word $`\lfloor r / 64 \rfloor`$ of block
+$`i`$ of the group ([Layouts and Observation](Layouts%20and%20Observation.md#conversions)).
+$`W`$ is a power of two (`slice_words`), so the division is a shift and the
+remainder a mask. A division instruction made each read four times slower.
+The flag has a second bit, set by a clock or a write. When the function
+returns, the states are told that their blocks changed, so that Python
+converts them to the matrix again when they are next read.
+
+Passing the batch in also checks, in Python, that the update has a bit-sliced
+kernel. Only the llvm backend makes one, so a batch whose update was compiled
+with the numba backend raises `ValueError` there.
+
+**What it costs.** A clock costs what Python's `run` costs on a batch, minus
+Python's cost per clock, about 300 ns. That cost matters for a small batch.
+For one group, 512 states on the machine of [Measurements](Measurements.md),
+a numba loop of clocks costs 0.013 to 0.038 ns per state on the four
+registers of `registers.batch_cube_sum`, against 0.61 to 0.65 ns for Python's
+`for r in reg.run(n)` with an empty body. For 65,536 states the kernel
+dominates, and numba is 10 to 14% faster (0.024 to 0.076 ns against 0.027 to
+0.088 ns per state). The benchmark `registers.njit_batch_run` clocks 512
+states 20,000 times and reads cell 0 of every state at every clock. That is
+10,240,000 reads, and it takes 2.8 to 3.3 ms. Python's `run` with an empty
+body (`registers.batch_run_small`) takes 6.5 to 6.9 ms for the same clocks
+(2026-12-11).
+
+**Not yet.** A compiled function cannot yet be called on a batch inside
+numba: a handle's numba type holds only its byte kernel
+([Handles inside numba](#handles-inside-numba)), so `f(reg)` is not available
+there, and nor is `period()`.
 
 ## No decorator of FRLab's own
 

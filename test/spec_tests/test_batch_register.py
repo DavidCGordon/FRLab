@@ -307,17 +307,134 @@ def test_json_pickle_and_copy_keep_seed_and_states():
         assert np.array_equal(restored._state, states)
 
 
-def test_a_batch_cannot_be_passed_into_numba():
-    fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
+# ── Inside a user's numba.njit function ─────────────────────────────────────
+#
+# Inside numba the two buffers of blocks are swapped by a flag, and the Python
+# register's references swapped to match on return, so these compare with
+# Python after both odd and even numbers of clocks.
+
+@numba.njit
+def clock_times(reg, clocks):
+    for _ in range(clocks):
+        reg.clock()
+    return reg
+
+
+@pytest.mark.parametrize("clocks", [0, 1, 2, 7])
+def test_a_batch_clocks_in_numba_as_in_python(clocks):
+    fn = chained_cmpr()
     fn.compile()
-    batch = FeedbackRegister(random_states(3, 5), fn)
+    states = random_states(700, 8)
+    in_numba = FeedbackRegister(states, fn)
+    in_python = FeedbackRegister(states, fn)
+
+    assert clock_times(in_numba, clocks) is in_numba
+    for _ in range(clocks):
+        in_python.clock()
+
+    assert type(in_numba._state) is SlicedStates
+    assert np.array_equal(in_numba._state, in_python._state)
+    # the batch goes on clocking from Python where numba left it
+    in_numba.clock()
+    in_python.clock()
+    assert np.array_equal(in_numba._state, in_python._state)
+
+
+@pytest.mark.parametrize("limit", [0, 1, 4])
+def test_a_batch_runs_in_numba_as_in_python(limit):
+    fn = chained_cmpr()
+    fn.compile()
+    states = random_states(700, 8)
+    in_numba = FeedbackRegister(states, fn)
+    in_python = FeedbackRegister(states, fn)
 
     @numba.njit
-    def clock_once(reg):
+    def weight_of_cell_5(reg, limit):
+        total = 0
+        for r in reg.run(limit):
+            for j in range(len(r)):
+                total += r[j, 5]
+        return total
+
+    assert weight_of_cell_5(in_numba, limit) == sum(int(r._state[:, 5].sum()) for r in in_python.run(limit))
+    assert np.array_equal(in_numba._state, in_python._state)
+
+
+def test_a_batch_is_read_and_written_in_numba_as_in_python():
+    fn = chained_cmpr()
+    fn.compile()
+    states = random_states(700, 8)
+    batch = FeedbackRegister(states, fn)
+    batch._state.matrix()      # held as the matrix, which numba's writes must replace
+
+    @numba.njit
+    def read_and_write(reg):
+        # state 699 sits in the last group, past its first word on every processor
+        reg[699, 3] = 1 - reg[699, 3]
+        reg[-2, -1] = 1
+        reg[5] = np.zeros(reg.size, np.uint8)
+        return reg[699], reg[-2, 7], len(reg), reg.size
+
+    state_699, bit, rows, size = read_and_write(batch)
+
+    expected = states.copy()
+    expected[699, 3] ^= 1
+    expected[698, 7] = 1
+    expected[5] = 0
+    assert np.array_equal(state_699, expected[699])
+    assert (bit, rows, size) == (1, 700, 8)
+    assert np.array_equal(batch._state, expected)
+
+
+def test_an_index_out_of_the_batch_raises_in_numba():
+    fn = chained_cmpr()
+    fn.compile()
+    batch = FeedbackRegister(random_states(700, 8), fn)
+
+    @numba.njit
+    def read(reg, j, i):
+        return reg[j, i]
+
+    @numba.njit
+    def write_state(reg, j, bits):
+        reg[j] = bits
+
+    for j, i in [(700, 0), (-701, 0), (0, 8), (0, -9)]:
+        with pytest.raises(IndexError):
+            read(batch, j, i)
+    with pytest.raises(ValueError, match="as many bits"):
+        write_state(batch, 0, np.zeros(7, np.uint8))
+
+
+def test_one_numba_function_takes_a_batch_and_a_single_register():
+    fn = chained_cmpr()
+    fn.compile()
+    states = random_states(700, 8)
+    batch = FeedbackRegister(states, fn)
+    single = FeedbackRegister(states[10], fn)
+
+    @numba.njit
+    def clock_twice(reg):
+        reg.clock()
         reg.clock()
 
-    with pytest.raises(ValueError, match="pass a single register"):
-        clock_once(batch)
+    clock_twice(batch)
+    clock_twice(single)
+
+    # compiled once for each kind of register
+    assert len(clock_twice.signatures) == 2
+    assert np.array_equal(batch._state[10], single._state)
+
+
+def test_a_batch_needs_a_bit_sliced_kernel_in_numba():
+    fn = chained_cmpr()
+    batch = FeedbackRegister(random_states(700, 8), fn)
+    with pytest.raises(ValueError, match="not compiled"):
+        clock_times(batch, 1)
+    # the numba backend compiles no bit-sliced kernel
+    fn.compile(backend="numba")
+    with pytest.raises(ValueError, match="bit-sliced kernel"):
+        clock_times(batch, 1)
 
 
 def test_step_blocks_checks_the_shape_of_the_blocks():

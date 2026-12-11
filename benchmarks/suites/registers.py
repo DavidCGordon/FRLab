@@ -274,6 +274,51 @@ def rows_cube_sum(kind):
     return same_every_time(lambda: _cube_sums_by_rows(F, f, states))
 
 
+# A batch of one group's worth of states, 512 on a processor with AVX-512:
+# few enough that a clock costs about what a Python call does
+def _group_states(fn):
+    return np.random.default_rng(1).integers(0, 2, (512, fn.size), dtype=np.uint8)
+
+
+@numba.njit
+def _weight_of_cell_0_over_batch_run(reg, clocks):
+    total = 0
+    for r in reg.run(clocks):
+        for j in range(len(r)):
+            total += r[j, 0]
+    return total
+
+
+@benchmark("A user's @numba.njit loop over 20,000 clocks of a batch register of 512 states of the "
+           "{kind} register, summing cell 0 of every state; compare batch_run_small.",
+           cases={name: {"kind": name} for name in _CUBE_REGISTERS})
+def njit_batch_run(kind):
+    fn = _CUBE_REGISTERS[kind]()
+    fn.compile()
+    states = _group_states(fn)
+    expected = sum(int(reg._state[:, 0].sum()) for reg in FeedbackRegister(states, fn).run(20_000))
+
+    def run():
+        assert _weight_of_cell_0_over_batch_run(FeedbackRegister(states, fn), 20_000) == expected
+    return run
+
+
+@benchmark("A Python loop over 20,000 clocks of a batch register of 512 states of the {kind} register, "
+           "`for r in reg.run(n)`, reading the states at the end; compare njit_batch_run.",
+           cases={name: {"kind": name} for name in _CUBE_REGISTERS})
+def batch_run_small(kind):
+    fn = _CUBE_REGISTERS[kind]()
+    fn.compile()
+    states = _group_states(fn)
+
+    def compute():
+        reg = FeedbackRegister(states, fn)
+        for _ in reg.run(20_000):
+            pass
+        return np.asarray(reg._state).tobytes()
+    return same_every_time(compute)
+
+
 @benchmark("2,000 uncompiled clocks of the {kind} register, checked against the compiled path.",
            cases={name: {"kind": name} for name in _CLOCKED})
 def run_uncompiled(kind):

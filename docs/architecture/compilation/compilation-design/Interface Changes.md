@@ -143,10 +143,10 @@ of each state; a read is a copy. `str(reg)` is one line per state, as a single
 register prints it. `int(reg)` raises `TypeError`, since $`m`$ states have no
 single integer. `clock(compiled=False)`, JSON, pickling and copying work as
 for a single register, on every state; JSON and pickling store the matrix,
-since the blocks' width depends on the processor. A batch cannot be passed
-into a `numba.njit` function
-([User Code in Numba](User%20Code%20in%20Numba.md#registers-inside-numba)
-covers a single register).
+since the blocks' width depends on the processor. A batch can be passed
+into a `numba.njit` function and clocked, run and read there, its states
+bit-sliced throughout
+([User Code in Numba](User%20Code%20in%20Numba.md#a-batch-inside-numba)).
 
 ## Returning to Python less often
 
