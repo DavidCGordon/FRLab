@@ -112,7 +112,7 @@ jobs:
       # Report every version's result, not just the first failure.
       fail-fast: false
       # Every supported version, from requires-python's floor to the newest.
-      # The newest is the default: every other job, in all three workflows,
+      # The newest is the default: every other job, in every workflow,
       # runs on it (test_ci_workflow.py holds both, and pyproject's
       # classifiers, to this list).
       matrix:

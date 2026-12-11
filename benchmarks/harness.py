@@ -23,15 +23,19 @@ Startup costs therefore cannot dominate the headline numbers, and are still
 reported, because a user pays them too. docs/contributing/Benchmarks.md
 ("The budget") gives worked numbers.
 """
+import functools
 import gc
+import importlib
 import json
+import multiprocessing
 import os
 import platform
 import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+import traceback
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import metadata
@@ -52,6 +56,17 @@ MIN_REPS = 5
 # the benchmarks after it.
 OVERRUN = 2.0
 MIN_CEILING = 60.0
+
+
+def limit(budget: float) -> float:
+    """Seconds a benchmark's whole process may take: its import, setup, first
+    call and repetitions.
+
+    Its repetitions stop themselves (above), but nothing else does: a setup or
+    first call that hangs is stopped here, reported as an error, and the run
+    goes on to the next benchmark, rather than spending the run's deadline.
+    """
+    return max(3 * budget, budget + 180)
 MAX_REPS = 100_000
 
 # The dependencies whose versions a result depends on.
@@ -74,38 +89,185 @@ class Benchmark:
     # Several seconds a repetition: the test that runs every benchmark once
     # marks these slow.
     slow: bool = False
+    # Seconds one call may take before it is stopped and counted at this
+    # value: for workloads whose time varies by orders of magnitude from one
+    # call to the next, such as SAT solving. See `measure`.
+    limit: float | None = None
 
 
 REGISTRY: dict[str, Benchmark] = {}
 
 
-def benchmark(description: str, *, slow: bool = False):
+def benchmark(description: str, *, cases: dict[str, dict] | None = None,
+              slow: bool | Collection[str] = False, limit: float | None = None):
     """Register the decorated setup function as the benchmark ``suite.name``.
 
     The suite, which is also the benchmark's group, is the module it is
     defined in: ``registers.lfsr_period_compiled`` is ``lfsr_period_compiled``
     in ``benchmarks/suites/registers.py``.
+
+    With ``cases``, one benchmark is registered per case instead, as
+    ``suite.name[case]``: the setup function is called with the case's
+    keyword arguments, and the description is formatted with them.
+
+    :param description: What the benchmark measures, as one sentence.
+    :type description: str
+    :param cases: Case names, each mapped to the keyword arguments its setup
+        is called with.
+    :type cases: dict[str, dict] | None
+    :param slow: Whether a repetition takes several seconds, so that the test
+        running every benchmark once marks it slow: for every case, or for
+        the cases named.
+    :type slow: bool | Collection[str]
+    :param limit: Seconds one call may take: a call that takes longer is
+        stopped and counted at the limit, as `measure` describes.
+    :type limit: float | None
     """
-    def register(setup: Callable[[], Callable[[], None]]):
+    def register(setup: Callable[..., Callable[[], None]]):
         group = setup.__module__.rsplit(".", 1)[-1]
-        name = f"{group}.{setup.__name__}"
-        if name in REGISTRY:
-            raise ValueError(f"benchmark {name} is defined twice")
-        REGISTRY[name] = Benchmark(name, group, description, setup, slow)
+        variants = {None: {}} if cases is None else cases
+        for case, kwargs in variants.items():
+            name = f"{group}.{setup.__name__}" + ("" if case is None else f"[{case}]")
+            if name in REGISTRY:
+                raise ValueError(f"benchmark {name} is defined twice")
+            is_slow = slow if isinstance(slow, bool) else case in slow
+            REGISTRY[name] = Benchmark(name, group, description.format(**kwargs),
+                                       functools.partial(setup, **kwargs), is_slow, limit)
         return setup
     return register
 
 
-def load() -> dict[str, Benchmark]:
-    """Every benchmark, suite by suite in the order the run measures them."""
-    import benchmarks.suites  # noqa: F401  (importing the suites registers them)
+def same_every_time(compute: Callable[[], object]) -> Callable[[], None]:
+    """A timed function that checks ``compute`` returns, every time, what it
+    returned the first time.
+
+    For results with no closed form to check against: the first call, which
+    the run times separately, records the answer, and every repetition after
+    it must reproduce it.
+    """
+    first = []
+
+    def run():
+        result = compute()
+        if first:
+            assert result == first[0], "a repetition gave a different result from the first call"
+        else:
+            first.append(result)
+    return run
+
+
+def load(suite: str | None = None) -> dict[str, Benchmark]:
+    """Every benchmark, suite by suite in the order the run measures them; or,
+    given a suite's name, at least that suite's benchmarks.
+
+    Importing a suite registers its benchmarks. A worker imports only the
+    suite it measures, which spares it the imports of all the others.
+    """
+    from benchmarks.suites import SUITES
+    for name in SUITES if suite is None else (suite,):
+        importlib.import_module(f"benchmarks.suites.{name}")
     return REGISTRY
 
 
 # ── measuring one benchmark, in its own process ─────────────────────────────
 
+class _InProcess:
+    """Calls a benchmark in this process: the usual way."""
+
+    def __init__(self, bench: Benchmark):
+        start = time.perf_counter()
+        self.run = bench.setup()
+        self.setup_s = time.perf_counter() - start
+
+    def call(self) -> tuple[float, bool]:
+        # Collect first, untimed, so one call's garbage is not charged to the
+        # next.
+        gc.collect()
+        start = time.perf_counter()
+        self.run()
+        return time.perf_counter() - start, False
+
+    def close(self) -> None:
+        pass
+
+
+def _limited_child(module: str, function: str, args: tuple, kwargs: dict, conn) -> None:
+    """The process a limited benchmark's calls run in (`_Limited`): set up,
+    then time one call for each request, until told to stop.
+
+    The setup function is found by its module and name, which a fresh process
+    can import, and called with the arguments its partial holds.
+    """
+    import logging
+
+    import FRLab
+    FRLab.logging.level = logging.WARNING
+    try:
+        start = time.perf_counter()
+        run = getattr(importlib.import_module(module), function)(*args, **kwargs)
+        conn.send(("ready", time.perf_counter() - start))
+        while conn.recv() == "call":
+            gc.collect()
+            start = time.perf_counter()
+            run()
+            conn.send(("done", time.perf_counter() - start))
+    except Exception:  # noqa: BLE001  (reported to the parent, which raises it)
+        conn.send(("error", traceback.format_exc()))
+
+
+class _Limited:
+    """Calls a benchmark in a child process, so that a call past the
+    benchmark's limit can be stopped: a thread cannot be, and a call into a
+    SAT solver holds the interpreter until it returns.
+
+    A call that reaches the limit is stopped, counted at the limit, and the
+    child replaced by a fresh one, set up again, for the calls after it.
+    """
+
+    def __init__(self, bench: Benchmark):
+        self.bench = bench
+        self.context = multiprocessing.get_context("spawn")
+        self.setup_s = self._start()
+
+    def _start(self) -> float:
+        self.conn, child = self.context.Pipe()
+        setup = self.bench.setup
+        args = (setup.func.__module__, setup.func.__qualname__, setup.args, dict(setup.keywords), child)
+        self.process = self.context.Process(target=_limited_child, args=args, daemon=True)
+        self.process.start()
+        kind, value = self.conn.recv()
+        if kind == "error":
+            raise RuntimeError(value)
+        return value
+
+    def call(self) -> tuple[float, bool]:
+        self.conn.send("call")
+        if self.conn.poll(self.bench.limit):
+            kind, value = self.conn.recv()
+            if kind == "error":
+                raise RuntimeError(value)
+            return value, False
+        self.process.kill()
+        self.process.join()
+        self._start()
+        return self.bench.limit, True
+
+    def close(self) -> None:
+        if self.process.is_alive():
+            self.conn.send("stop")
+            self.process.join(5)
+            if self.process.is_alive():
+                self.process.kill()
+
+
 def measure(bench: Benchmark, budget: float, min_reps: int = MIN_REPS) -> dict:
     """Set up ``bench``, call it once, then repeat it for ``budget`` seconds.
+
+    A benchmark with a ``limit`` runs its calls in a child process, and a call
+    that takes longer than the limit is stopped and counted at the limit:
+    ``limited`` says how many were. The median counts those calls at the
+    limit, so it stays meaningful unless half of them reach it. Setting up a
+    replacement child after a stopped call is not timed.
 
     :param bench: The benchmark.
     :type bench: Benchmark
@@ -116,37 +278,33 @@ def measure(bench: Benchmark, budget: float, min_reps: int = MIN_REPS) -> dict:
     :return: The times, in seconds, and summary statistics of the repetitions.
     :rtype: dict
     """
-    start = time.perf_counter()
-    run = bench.setup()
-    setup_s = time.perf_counter() - start
+    runner = _Limited(bench) if bench.limit is not None else _InProcess(bench)
+    try:
+        first_s, first_limited = runner.call()
 
-    start = time.perf_counter()
-    run()
-    first_s = time.perf_counter() - start
-
-    times: list[float] = []
-    ceiling = max(OVERRUN * budget, MIN_CEILING)
-    began = time.perf_counter()
-    while len(times) < MAX_REPS:
-        # Collect between repetitions, untimed, so one repetition's garbage is
-        # not charged to the next.
-        gc.collect()
-        start = time.perf_counter()
-        run()
-        times.append(time.perf_counter() - start)
-        elapsed = time.perf_counter() - began
-        if len(times) >= min_reps and elapsed >= budget:
-            break
-        if elapsed >= ceiling:
-            break
+        times: list[float] = []
+        limited = 0
+        ceiling = max(OVERRUN * budget, MIN_CEILING)
+        began = time.perf_counter()
+        while len(times) < MAX_REPS:
+            elapsed_call, was_limited = runner.call()
+            times.append(elapsed_call)
+            limited += was_limited
+            elapsed = time.perf_counter() - began
+            if len(times) >= min_reps and elapsed >= budget:
+                break
+            if elapsed >= ceiling:
+                break
+    finally:
+        runner.close()
 
     if len(times) >= 2:
         q1, _, q3 = statistics.quantiles(times, n=4, method="inclusive")
     else:
         q1 = q3 = times[0]
-    return {
+    result = {
         "status": "ok",
-        "setup_s": setup_s,
+        "setup_s": runner.setup_s,
         "first_s": first_s,
         "reps": len(times),
         "median_s": statistics.median(times),
@@ -157,6 +315,9 @@ def measure(bench: Benchmark, budget: float, min_reps: int = MIN_REPS) -> dict:
         "q1_s": q1,
         "q3_s": q3,
     }
+    if bench.limit is not None:
+        result.update(limit_s=bench.limit, limited=limited, first_limited=first_limited)
+    return result
 
 
 def worker(name: str, budget: float, min_reps: int) -> None:
@@ -172,7 +333,7 @@ def worker(name: str, budget: float, min_reps: int) -> None:
     import logging
     FRLab.logging.level = logging.WARNING
 
-    benchmarks = load()
+    benchmarks = load(name.split(".", 1)[0])
     result = measure(benchmarks[name], budget, min_reps)
     result["import_s"] = import_s
     print(json.dumps(result))
@@ -245,9 +406,13 @@ def run(names: list[str], budget: float, min_reps: int, deadline: float) -> dict
                    "--budget", str(budget), "--min-reps", str(min_reps)]
         try:
             process = subprocess.run(command, check=False, cwd=ROOT, capture_output=True, text=True,
-                                     timeout=remaining)
+                                     timeout=min(remaining, limit(budget)))
         except subprocess.TimeoutExpired:
-            entry.update(status="error", detail="stopped at the run's deadline")
+            if remaining <= limit(budget):
+                entry.update(status="error", detail="stopped at the run's deadline")
+            else:
+                entry.update(status="error",
+                             detail=f"stopped after {limit(budget):g} s, its limit: it hung, or has grown far slower")
         else:
             lines = [line for line in process.stdout.splitlines() if line.strip()]
             if process.returncode == 0 and lines:
@@ -355,7 +520,9 @@ def render(report: dict, baseline: dict | None = None) -> str:
                 row += " | |"
             lines.append(row)
             continue
-        row = (f"| `{name}` | {_duration(result['median_s'])} | ±{_spread(result) * 50:.1f}% "
+        # A dagger marks a median that counts calls stopped at their limit.
+        mark = " †" if result.get("limited") or result.get("first_limited") else ""
+        row = (f"| `{name}` | {_duration(result['median_s'])}{mark} | ±{_spread(result) * 50:.1f}% "
                f"| {result['reps']} | {_duration(result['first_s'])} |")
         if baseline is not None:
             old = old_results.get(name)
@@ -374,6 +541,15 @@ def render(report: dict, baseline: dict | None = None) -> str:
         lines += ["", (f"`import FRLab`, cold: {_duration(statistics.median(imports))} "
                        f"(median of the {len(imports)} benchmark processes).")]
 
+    stopped = {name: result for name, result in report["benchmarks"].items()
+               if result["status"] == "ok" and (result.get("limited") or result.get("first_limited"))}
+    if stopped:
+        lines += ["", "† Calls stopped at their limit, and counted at it in the median:", ""]
+        for name, result in stopped.items():
+            first = ", and the first call" if result.get("first_limited") else ""
+            lines.append(f"- `{name}`: {result['limited']} of {result['reps']} repetitions{first}, "
+                         f"at {_duration(result['limit_s'])}")
+
     failed = {name: result for name, result in report["benchmarks"].items() if result["status"] != "ok"}
     for name, result in failed.items():
         lines += ["", f"**`{name}`: {result['status']}**", "", "```", result.get("detail", ""), "```"]
@@ -383,6 +559,27 @@ def render(report: dict, baseline: dict | None = None) -> str:
         lines.append(f"- `{name}`: {result['description']}")
     lines += ["", "</details>", ""]
     return "\n".join(lines)
+
+
+def annotations(report: dict) -> list[str]:
+    """GitHub Actions workflow commands that flag the run's problems on its
+    page: an error for each benchmark that failed, a warning for each whose
+    calls were stopped at their limit.
+
+    An annotation is one line, so a failure's detail is cut to its last line,
+    which for a traceback is the exception.
+    """
+    lines = []
+    for name, result in report["benchmarks"].items():
+        if result["status"] == "error":
+            detail = (result.get("detail") or "").strip().splitlines()
+            lines.append(f"::error title=Benchmark {name} failed::{detail[-1] if detail else 'no detail'}")
+        elif result["status"] == "skipped":
+            lines.append(f"::warning title=Benchmark {name} skipped::{result.get('detail', '')}")
+        elif result.get("limited") or result.get("first_limited"):
+            lines.append(f"::warning title=Benchmark {name} hit its limit::"
+                         f"{result['limited']} of {result['reps']} repetitions stopped at {_duration(result['limit_s'])}")
+    return lines
 
 
 def read(path: Path) -> dict:

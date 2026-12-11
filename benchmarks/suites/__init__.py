@@ -15,13 +15,18 @@ numbers comparable from one release to the next. Change one only on purpose,
 and then rename it, so that a comparison never sets two different workloads
 side by side. Moving a benchmark to another suite renames it too.
 
-Importing this package registers every suite. The order below is the order a
-run measures them in.
+`SUITES` lists them in the order a run measures them; importing a suite's
+module registers its benchmarks (`benchmarks.harness.load`). This package
+imports none of them itself, so that a worker can import only its own.
 """
-from benchmarks.suites import registers
-from benchmarks.suites import compilation
-from benchmarks.suites import boolean
-from benchmarks.suites import synthesis
-from benchmarks.suites import root_counting
-from benchmarks.suites import serialization
-from benchmarks.suites import attacks
+SUITES = (
+    "registers",
+    "compilation",
+    "boolean",
+    "synthesis",
+    "root_counting",
+    "algebra",
+    "serialization",
+    "equations",
+    "attacks",
+)

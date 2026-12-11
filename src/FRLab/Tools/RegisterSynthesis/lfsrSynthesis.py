@@ -222,6 +222,11 @@ def berlekamp_massey_iterator(seq, yield_rate = 1000, bijective = False):
             yield _berlekamp_massey_bijective(prefix)
         return
 
+    # Each chunk below is read with zip(range(yield_rate), seq), which draws
+    # from an iterator where it left off but restarts a list or array from its
+    # first bit: without this, a list never runs out and the loop never ends.
+    seq = iter(seq)
+
     arr_size = 2**10
     arr = np.zeros(arr_size, dtype='uint8')
 

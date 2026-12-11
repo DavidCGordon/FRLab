@@ -11,18 +11,21 @@
 import argparse
 import fnmatch
 import json
+import os
 import sys
 from pathlib import Path
 
 from benchmarks import harness
 
-# The run Publish makes: 17 benchmarks, each spending a 45 s budget on its
-# repetitions plus about 5 s on its start-up and first call, is about 16
-# minutes, inside the job's 30-minute limit with room for a slower runner. The
-# deadline stops the run before that limit, so that what was measured is still
-# reported.
-BUDGET = 45.0
-DEADLINE = 24 * 60.0
+# The run the Benchmark workflow makes: about 190 benchmarks, each spending a
+# 20 s budget on its repetitions plus about 5 s on its start-up, setup and
+# first call, is about 80 minutes, inside the job's 120-minute limit with room
+# for a slower runner. The budget is kept short so that the time goes on more
+# benchmarks rather than longer ones; 20 s still gives each dozens to
+# thousands of repetitions. The deadline stops the run before the job's limit,
+# so that what was measured is still reported.
+BUDGET = 20.0
+DEADLINE = 110 * 60.0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -86,6 +89,9 @@ def main(argv: list[str] | None = None) -> int:
         args.markdown.write_text(markdown, encoding="utf-8")
     else:
         print(markdown)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for line in harness.annotations(report):
+            print(line)
     failed = [name for name, result in report["benchmarks"].items() if result["status"] == "error"]
     return 1 if failed else 0
 

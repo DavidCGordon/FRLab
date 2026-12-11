@@ -1,62 +1,193 @@
-"""Simulation: finding periods and clocking registers, compiled and uncompiled."""
-from FRLab.FeedbackFunctions import Fibonacci
+"""Simulation: finding periods and clocking registers, compiled and uncompiled,
+across every kind of register the library has."""
+from collections import Counter
+
 from FRLab.FeedbackRegister import FeedbackRegister
 
-from benchmarks.harness import benchmark
-from benchmarks.targets import CMPR23_PERIOD, cmpr23, poly
+from FRLab.Tools.ClockControlled import (
+    alternating_step_generator,
+    self_shrinking_generator,
+    shrinking_generator,
+)
+
+from benchmarks import targets
+from benchmarks.harness import benchmark, same_every_time
+
+# Registers whose period from the all-ones state is known in closed form:
+# 2^n - 1 for a primitive LFSR or MPR, 2^n for a counter, the product of the
+# block periods for a CMPR whose blocks are all nonzero, q - 1 for an FCSR
+# with 2 a primitive root mod q, from the state 1. A CrossJoin's is checked as
+# it was the first time.
+_PERIODIC = {
+    "fibonacci_23": (lambda: targets.fibonacci(23), "all", 2**23 - 1),
+    "galois_23": (lambda: targets.galois_lfsr(23), "all", 2**23 - 1),
+    "mpr_23": (lambda: targets.mpr(23), "all", 2**23 - 1),
+    "cmpr_23": (lambda: targets.cmpr("cmpr23"), "all", targets.cmpr_period("cmpr23")),
+    "tfunction_24": (lambda: targets.tfunction(24), "all", 2**24),
+    "crossjoin_23": (lambda: targets.crossjoin(23), "all", None),
+    "fcsr_24": (lambda: targets.fcsr(24), "one", targets.fcsr_connection(24) - 1),
+}
 
 
-@benchmark("Period of a 23-bit primitive LFSR (2^23 - 1 = 8,388,607 states), compiled.")
-def lfsr_period_compiled():
-    reg = FeedbackRegister(1, Fibonacci(23, poly(23, [5])), compile=True)
+def _start(fn, which):
+    return (1 << fn.size) - 1 if which == "all" else 1
+
+
+@benchmark("Period of the {kind} register from a fixed state, compiled, by Brent's algorithm.",
+           cases={name: {"kind": name} for name in _PERIODIC})
+def period_compiled(kind):
+    build, which, period = _PERIODIC[kind]
+    fn = build()
+    reg = FeedbackRegister(_start(fn, which), fn, compile=True)
+    if period is None:
+        return same_every_time(reg.period)
 
     def run():
-        assert reg.period() == (2**23 - 1, 0)
+        assert reg.period() == (period, 0)
     return run
 
 
-@benchmark("Period of a 14-bit primitive LFSR (16,383 states), uncompiled.")
-def lfsr_period_uncompiled():
-    reg = FeedbackRegister(1, Fibonacci(14, poly(14, [1, 6, 10])))
+@benchmark("Period of the {kind} register, compiled, without Brent's cycle check (safe=False).",
+           cases={name: {"kind": name} for name in ("fibonacci_23", "cmpr_23", "tfunction_24")})
+def period_compiled_unsafe(kind):
+    build, which, period = _PERIODIC[kind]
+    fn = build()
+    reg = FeedbackRegister(_start(fn, which), fn, compile=True)
 
     def run():
-        assert reg.period(compiled=False, limit=2**15) == (2**14 - 1, 0)
+        assert reg.period(safe=False) == (period, 0)
     return run
 
 
-@benchmark("Period of a chained 23-bit CMPR(M11, M7, M5) (8,059,039 states), compiled.")
-def cmpr_period_compiled():
-    reg = FeedbackRegister(12345, cmpr23(), compile=True)
+# Small registers for the uncompiled path, which runs a Python-level clock per
+# state: about 4,000 to 16,000 states each.
+_SMALL = {
+    "fibonacci_14": (lambda: targets.fibonacci(14), (2**14 - 1, 0)),
+    "mpr_14": (lambda: targets.mpr(14), (2**14 - 1, 0)),
+    "cmpr_12": (lambda: targets.cmpr("cmpr12"), (targets.cmpr_period("cmpr12"), 0)),
+    "tfunction_12": (lambda: targets.tfunction(12), (2**12, 0)),
+    "crossjoin_12": (lambda: targets.crossjoin(12), None),
+    "fcsr_12": (lambda: targets.fcsr(12), None),
+}
+
+
+@benchmark("Period of the {kind} register, uncompiled: the Python-level clock, state by state.",
+           cases={name: {"kind": name} for name in _SMALL})
+def period_uncompiled(kind):
+    build, expected = _SMALL[kind]
+    fn = build()
+    reg = FeedbackRegister((1 << fn.size) - 1, fn)
+    if expected is None:
+        return same_every_time(lambda: reg.period(compiled=False, limit=2**17))
 
     def run():
-        assert reg.period() == (CMPR23_PERIOD, 0)
+        assert reg.period(compiled=False, limit=2**17) == expected
     return run
 
 
-@benchmark("A Python loop over 2,000,000 states of the 23-bit CMPR, clocked by compiled code.")
-def cmpr_run_compiled():
-    cmpr = cmpr23()
+@benchmark("The cycle structure of the 8-bit CMPR: the period of each of its 256 states, compiled.")
+def cycle_structure_cmpr_8():
+    cmpr = targets.cmpr("cmpr8")
     cmpr.compile()
+
+    def run():
+        periods = Counter(FeedbackRegister(state, cmpr).period() for state in range(256))
+        # Every state is on exactly one cycle: the states sum to 256.
+        assert sum(count for count in periods.values()) == 256
+    return run
+
+
+# Registers for the clocking benchmarks, each from its all-ones state.
+_CLOCKED = {
+    "fibonacci_32": lambda: targets.fibonacci(32),
+    "cmpr_23": lambda: targets.cmpr("cmpr23"),
+    "cmpr_61": lambda: targets.cmpr("cmpr61"),
+    "tfunction_32": lambda: targets.tfunction(32),
+    "fcsr_24": lambda: targets.fcsr(24),
+}
+
+
+@benchmark("A Python loop over 1,000,000 states of the {kind} register, clocked by compiled code.",
+           cases={name: {"kind": name} for name in _CLOCKED})
+def run_compiled(kind):
+    fn = _CLOCKED[kind]()
+    fn.compile()
+    start = (1 << fn.size) - 1
 
     def run():
         count = 0
-        for _ in FeedbackRegister(12345, cmpr).run(2_000_000):
+        for _ in FeedbackRegister(start, fn).run(1_000_000):
             count += 1
-        assert count == 2_000_000
+        assert count == 1_000_000
     return run
 
 
-@benchmark("2,000 clocks of the 23-bit CMPR, uncompiled, checked against the compiled path.")
-def cmpr_run_uncompiled():
-    cmpr = cmpr23()
-    cmpr.compile()
-    expected = [int(r) for r in FeedbackRegister(12345, cmpr).run(2000)][-1]
+@benchmark("200,000 single compiled clock() calls on the {kind} register: the per-call overhead.",
+           cases={name: {"kind": name} for name in ("fibonacci_32", "cmpr_61")})
+def clock_calls(kind):
+    fn = _CLOCKED[kind]()
+    fn.compile()
+    start = (1 << fn.size) - 1
+    expected = FeedbackRegister(start, fn)
+    for _ in expected.run(200_000):
+        pass
+
+    def run():
+        reg = FeedbackRegister(start, fn)
+        for _ in range(200_000):
+            reg.clock()
+        assert int(reg) == int(expected)
+    return run
+
+
+@benchmark("2,000 uncompiled clocks of the {kind} register, checked against the compiled path.",
+           cases={name: {"kind": name} for name in _CLOCKED})
+def run_uncompiled(kind):
+    fn = _CLOCKED[kind]()
+    fn.compile()
+    start = (1 << fn.size) - 1
+    expected = [int(r) for r in FeedbackRegister(start, fn).run(2000)][-1]
 
     def run():
         # run() yields the register itself, which it clocks again after the
         # last yield, so the state is read inside the loop.
         last = None
-        for state in FeedbackRegister(12345, cmpr).run(2000, compiled=False):
+        for state in FeedbackRegister(start, fn).run(2000, compiled=False):
             last = int(state)
         assert last == expected
     return run
+
+
+@benchmark("500 steps backwards through the 23-bit CMPR with reverse_clock, checked by clocking forward.")
+def reverse_clock_cmpr_23():
+    cmpr = targets.cmpr("cmpr23")
+    cmpr.compile()
+    start = FeedbackRegister((1 << cmpr.size) - 1, cmpr)
+    for _ in start.run(500):
+        pass
+    end = [int(b) for b in start._state]
+
+    def run():
+        state = end
+        for _ in range(500):
+            state = cmpr.reverse_clock(state)
+        assert int(FeedbackRegister([int(b) for b in state], cmpr)) == (1 << cmpr.size) - 1
+    return run
+
+
+def _lfsr_bits(size: int, count: int) -> list[int]:
+    fn = targets.fibonacci(size)
+    fn.compile()
+    return [int(r[0]) for r in FeedbackRegister(1, fn).run(count)]
+
+
+@benchmark("The {kind} clock-controlled generator on 2,000,000 bits of LFSR output.",
+           cases={"shrinking": {"kind": "shrinking"}, "self_shrinking": {"kind": "self_shrinking"},
+                  "alternating_step": {"kind": "alternating_step"}})
+def clock_controlled(kind):
+    a, b, c = _lfsr_bits(17, 2_000_000), _lfsr_bits(19, 2_000_000), _lfsr_bits(23, 2_000_000)
+    if kind == "shrinking":
+        return same_every_time(lambda: sum(shrinking_generator(a, b)))
+    if kind == "self_shrinking":
+        return same_every_time(lambda: sum(self_shrinking_generator(c)))
+    return same_every_time(lambda: sum(alternating_step_generator(a, b, c)))

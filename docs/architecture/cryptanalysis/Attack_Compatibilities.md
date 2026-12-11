@@ -18,7 +18,7 @@ In the online phase, the default `online_store` is `LUEqStore` and the default `
 
 ## FAA (Fast Algebraic Attack)
 
-In the offline phase, annihilator equations go into an `EqStore`. The "reduction" step is Berlekamp-Massey applied to the multiple's output sequence h(s_t), generated on a randomly seeded register, producing a `linear_relation`; no keystream is involved, and there is no second equation store corresponding to RAA's `multiple_eqs`.
+In the offline phase, annihilator equations go into an `EqStore`. The "reduction" step is Berlekamp-Massey applied to the multiple's output sequence h(s_t), generated on a randomly seeded register, producing a `linear_relation`, which is then checked against the sequences from further random states (`_linear_relation`; see "Checking the relation" in [Algebraic Attacks](../../theory/attacks/Algebraic%20Attacks.md)); no keystream is involved, and there is no second equation store corresponding to RAA's `multiple_eqs`.
 
 In the online phase, the defaults are the same as RAA's: `LUEqStore(consistent=True)` and `LUSolver`, both overridable. The same `GroebnerEqStore` with `GrobnerSolver` or `SplitGrobnerSolver` pairings work here as for RAA, and are covered by the same tests.
 
@@ -45,6 +45,8 @@ Every attack accepts `solver=` (NAA) or `solver=`/`online_store=` (RAA, FAA, cub
 Every NAA, RAA and FAA combination in this file is covered end to end in `test/spec_tests/Cryptanalysis/test_attacks.py`: each runs a full offline/online round trip against a small chained CMPR and must return the secret state it was seeded from. Each attack is run on both offline paths — the monomial-profile path (`CubeEqGenerator`, variable count known up front, no rank tracker) and the dynamic path (`SubstitutionEqGenerator`, rank tracked by `LUEqStore`s) — since they build `attack_data` differently.
 
 A keystream for RAA or FAA must be `uint8`: the online phase XORs the keystream into a `uint8` coefficient vector in place, which numpy refuses from a wider dtype.
+
+Every attack takes the keystream from clock 0, including the clocks of `init_rounds`. The offline phase keeps no equation for those clocks, so row i of its equations is the one at clock `init_rounds + i`. NAA reads each bit by the clock its equation records; RAA and FAA record `init_rounds` in their offline data, and read the keystream from that clock on. The solver checks candidate states against the whole keystream, from clock 0. `test/spec_tests/Cryptanalysis/test_attacks.py` runs each attack with `init_rounds` of 1 and 5.
 
 Every solver's `solve()` takes `verify` (default None) and forwards it to guess-and-prune: a function deciding whether a candidate initial state is correct, in place of comparing its keystream with the one passed in. NAA, RAA and FAA leave it unset; the cube attack passes `test_fn` and no keystream.
 

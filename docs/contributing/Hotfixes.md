@@ -22,9 +22,10 @@
    git push origin v0.4.1-rc1
    ```
    Nothing publishes a candidate, and no tag can be moved or deleted once
-   pushed. The tag starts Publish, which benchmarks the candidate against
-   the release before (see [Benchmarks](Benchmarks.md)), and the copy of
-   `publish.yml` that runs is the tagged commit's: hotfix branches take
+   pushed. The tag does start Benchmark, which benchmarks the hotfix against
+   the release before (see [Benchmarks](Benchmarks.md)), so tagging one is
+   also how to get a hotfix benchmarked before it ships. The copy of
+   `benchmark.yml` that runs is the tagged commit's, and hotfix branches take
    pushes directly, so before tagging, check what the branch changes under
    `.github/`. Otherwise, testers install the hotfix by its commit (see
    [Versions](Releasing.md#versions)).

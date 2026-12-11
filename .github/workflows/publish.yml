@@ -1,43 +1,30 @@
 name: Publish
-# "Publish: v0.4.0" for a release; "Benchmark: v0.4.0-rc2" for a candidate,
-# which is benchmarked and never published.
-run-name: "${{ contains(github.ref_name, '-rc') && 'Benchmark' || 'Publish' }}: ${{ github.ref_name }}"
+run-name: "Publish: ${{ github.ref_name }}"
 
-# Turns a release tag into published files, and benchmarks every release and
-# candidate. See "Publishing" in docs/contributing/CD and Publishing.md.
+# Turns a release tag into published files. See "Publishing" in
+# docs/contributing/CD and Publishing.md.
 #
-#   build      build the tagged commit; setuptools-scm gives it the tag's version.
-#   release    publish its GitHub Release, with the notes and the built files,
-#              and close the issues the release fixes. Releases only.
-#   pypi       upload the build to PyPI (off until PyPI is set up; see below).
-#              Releases only.
-#   benchmark  time the built wheel on the library's main workloads, against
-#              the release before (docs/contributing/Benchmarks.md). The
-#              results are the run's summary and its `benchmarks` artifact.
+#   build    build the tagged commit; setuptools-scm gives it the tag's version.
+#   release  publish its GitHub Release, with the notes and the built files, and
+#            close the issues the release fixes.
+#   pypi     upload the build to PyPI (off until PyPI is set up; see below).
 #
-# The benchmarks take about 16 minutes, alongside the release and the upload:
-# nothing waits for them, and a benchmark that fails fails only its own job.
-#
-# It starts for a release tag, vM.m.p, and for a candidate tag, vM.m.p-rcN.
-# Only CD creates release tags, on commits of main, and nobody can move one; so
-# the copy of this file that a release runs is a release commit's, which came
-# into main through a PR. Candidate tags are CD's, on a test branch's commits,
-# which came in through PRs too, or an admin's, on a hotfix commit the admin
-# chose. For a candidate only build and benchmark run, and neither can write:
-# release and pypi check the tag again. It holds no secret: the GitHub Release
-# uses the run's own token, and PyPI trusts this file through a short-lived
-# identity token, in the pypi job only.
+# It starts only for a release tag, vM.m.p, never a candidate. Only CD creates
+# release tags, on commits of main, and nobody can move one; so the copy of this
+# file that runs is a release commit's, which came into main through a PR. It
+# holds no secret: the GitHub Release uses the run's own token, and PyPI trusts
+# this file through a short-lived identity token, in the pypi job only.
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions: {}
 
 jobs:
-  # For a candidate too: the benchmark job installs what it builds.
   build:
     name: Build
+    if: ${{ !contains(github.ref_name, '-rc') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -124,101 +111,3 @@ jobs:
           packages-dir: ${{ runner.temp }}/dist
           # PyPI never accepts the same version twice; a rerun skips it.
           skip-existing: true
-
-  # Times the wheel the build job made on the library's main workloads, for a
-  # release or a candidate, and compares it with the release before: the
-  # comparison is the run's summary, and both files are its `benchmarks`
-  # artifact, which the next release's run reads. It runs the tagged commit's
-  # code -- the wheel, and benchmarks/, which the wheel does not contain --
-  # with a token that can only read.
-  benchmark:
-    name: Benchmark
-    needs: build
-    runs-on: ubuntu-latest
-    # The run stops itself at 24 minutes (benchmarks/__main__.py), reporting
-    # what it measured; this limit is for a hang.
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      # To find the release before's Publish run and download its results.
-      actions: read
-    steps:
-      # The tagged commit, with every tag, to find the release before.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15"
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: dist
-          path: ${{ runner.temp }}/dist
-
-      # The wheel the release ships, not the source tree: src/ is not on the
-      # path, so `import FRLab` finds only the installed copy.
-      - name: Install the release's wheel
-        run: |
-          python -m pip install --upgrade pip
-          pip install "$RUNNER_TEMP"/dist/*.whl
-          pip list
-
-      # The release before is the highest vM.m.p tag below this tag's
-      # version: for v0.4.1 and for v0.4.1-rc2 alike, the release v0.4.0. Its
-      # results are the `benchmarks` artifact of its own Publish run, found
-      # as a push run of publish.yml on that tag at that tag's commit, so no
-      # other run's artifact can stand in (a PR's CI run could upload one by
-      # that name). They are missing if the release predates the benchmarks,
-      # if they failed, or once the artifact has expired, after 90 days.
-      - name: Fetch the release before's results
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          version="${TAG%%-rc*}"
-          previous="$({ git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$'; echo "$version"; } \
-            | sort -u -V | awk -v version="$version" '$0 == version { print last; exit } { last = $0 }')"
-          if [ -z "$previous" ]; then
-            echo "No release before $TAG to compare with."
-            exit 0
-          fi
-          commit="$(git rev-list -n 1 "$previous")"
-          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow publish.yml --event push \
-            --branch "$previous" --limit 20 --json databaseId,headSha \
-            --jq "[.[] | select(.headSha == \"$commit\")][0].databaseId // empty")"
-          if [ -n "$run" ] && gh run download "$run" --repo "$GITHUB_REPOSITORY" \
-              --name benchmarks --dir "$RUNNER_TEMP/baseline"; then
-            echo "Comparing with $previous (run $run)."
-          else
-            echo "No results from $previous to compare with: it predates the benchmarks," \
-              "they failed, or its artifact has expired."
-          fi
-
-      - name: Run the benchmarks
-        run: |
-          baseline=()
-          if [ -f "$RUNNER_TEMP/baseline/benchmarks.json" ]; then
-            baseline=(--baseline "$RUNNER_TEMP/baseline/benchmarks.json")
-          fi
-          status=0
-          python -m benchmarks run --out benchmarks.json --markdown benchmarks.md "${baseline[@]}" || status=$?
-          if [ -f benchmarks.md ]; then
-            cat benchmarks.md >> "$GITHUB_STEP_SUMMARY"
-          fi
-          exit "$status"
-
-      # The next release's run reads benchmarks.json from here, as its
-      # baseline. 90 days is the longest GitHub keeps an artifact.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: benchmarks
-          path: |
-            benchmarks.json
-            benchmarks.md
-          if-no-files-found: error
-          retention-days: 90
