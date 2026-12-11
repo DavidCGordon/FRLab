@@ -19,6 +19,7 @@ import pytest
 from FRLab.BooleanLogic import BooleanFunction
 
 from FRLab.Compilation import Drivers
+from FRLab.Compilation.Backends.LLVM import slice_words
 from FRLab.Compilation.Sliced import SlicedStates
 
 from FRLab.FeedbackFunctions import CMPR, MPR, Fibonacci
@@ -435,6 +436,82 @@ def test_a_batch_needs_a_bit_sliced_kernel_in_numba():
     fn.compile(backend="numba")
     with pytest.raises(ValueError, match="bit-sliced kernel"):
         clock_times(batch, 1)
+
+
+# ── Batches of every size ───────────────────────────────────────────────────
+#
+# A group holds 64 W states, W = slice_words() (512 with AVX-512, 256 with
+# AVX2), so the sizes below are counted from the group size: one state, a
+# group short of full, exactly full and one over, and several groups with
+# the last partly filled, whatever the processor.
+
+@pytest.mark.parametrize(("groups", "extra"), [(0, 1), (1, -1), (1, 0), (1, 1), (2, 0), (5, 37)])
+def test_a_batch_of_any_size_clocks_and_reads_as_its_states(groups, extra):
+    lanes = 64 * slice_words()
+    rows = groups * lanes + extra
+    fn = chained_cmpr()
+    F = fn.compile()
+    output = BooleanFunction.from_ANF([[0, 3], [5], [1, 6, 7]])
+    f = output.compile()
+    states = random_states(rows, 8)
+    expected = states.copy()
+    for _ in range(3):
+        expected = np.array([F(row) for row in expected])
+
+    batch = FeedbackRegister(states, fn)
+    for _ in range(3):
+        batch.clock()
+    in_numba = FeedbackRegister(states, fn)
+    clock_times(in_numba, 3)
+
+    assert np.array_equal(batch._state, expected)
+    assert np.array_equal(in_numba._state, expected)
+    assert np.array_equal(f(batch), [output.eval(row) for row in expected])
+
+    # the last state, in the last group's last lane in use, read and written in numba
+    @numba.njit
+    def flip_last(reg):
+        for i in range(reg.size):
+            reg[-1, i] = 1 - reg[-1, i]
+        return reg[len(reg) - 1]
+
+    assert np.array_equal(flip_last(in_numba), 1 - expected[-1])
+    expected[-1] ^= 1
+    assert np.array_equal(in_numba._state, expected)
+
+
+@pytest.mark.parametrize(("groups", "extra"), [(0, 1), (1, 0), (1, 1), (5, 37)])
+def test_the_period_of_a_batch_of_any_size(groups, extra):
+    # the 8-bit CMPR has preperiods and several cycles, so lanes in different
+    # groups have different (period, preperiod) to combine
+    rows = groups * 64 * slice_words() + extra
+    fn = chained_cmpr()
+    fn.compile()
+    states = random_states(rows, 8)
+    single = {}
+    for row in states:
+        if row.tobytes() not in single:
+            single[row.tobytes()] = FeedbackRegister(row, fn).period()
+    singles = [single[row.tobytes()] for row in states]
+
+    assert FeedbackRegister(states, fn).period() == (lcm(*(p for p, _ in singles)), max(q for _, q in singles))
+
+
+def test_a_batch_of_wide_states_clocks_in_python_and_numba():
+    # 600 bits a state: 600 blocks a group, over three groups
+    fn = Fibonacci(600, [1] + [0] * 598 + [1, 1])
+    F = fn.compile()
+    states = random_states(2 * 64 * slice_words() + 5, 600)
+    expected = np.array([F(F(row)) for row in states])
+
+    batch = FeedbackRegister(states, fn)
+    batch.clock()
+    batch.clock()
+    in_numba = FeedbackRegister(states, fn)
+    clock_times(in_numba, 2)
+
+    assert np.array_equal(batch._state, expected)
+    assert np.array_equal(in_numba._state, expected)
 
 
 def test_step_blocks_checks_the_shape_of_the_blocks():

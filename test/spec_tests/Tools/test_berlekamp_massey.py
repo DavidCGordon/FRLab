@@ -19,6 +19,8 @@ import random
 import numpy as np
 import pytest
 
+from FRLab.Compilation.Backends.LLVM import slice_words
+
 from FRLab.FeedbackFunctions import MPR, Fibonacci, Galois
 from FRLab.FeedbackRegister import FeedbackRegister
 
@@ -558,6 +560,22 @@ def test_rows_fitted_together_match_each_fitted_alone():
     together = _berlekamp_massey_rows(sequences)
 
     for row, (L, relation) in zip(sequences, together, strict=True):
+        alone_L, alone_relation = berlekamp_massey(row)
+        assert L == alone_L
+        assert list(relation) == list(alone_relation)
+
+
+@pytest.mark.parametrize(("groups", "extra"), [(0, 1), (1, -1), (1, 0), (1, 1), (4, 37)])
+def test_rows_of_any_number_of_groups_match_each_fitted_alone(groups, extra):
+    # The rows are taken 64 W at a time, W = slice_words(), so the counts are
+    # taken from the group size: one row, a group short of full, full and
+    # one over, and several groups with the last partly filled. A third of
+    # the rows end in zeros, so that their relations have a pre-period.
+    rows = groups * 64 * slice_words() + extra
+    sequences = np.random.default_rng(rows).integers(0, 2, (rows, 120), dtype=np.uint8)
+    sequences[::3, 60:] = 0
+
+    for row, (L, relation) in zip(sequences, _berlekamp_massey_rows(sequences), strict=True):
         alone_L, alone_relation = berlekamp_massey(row)
         assert L == alone_L
         assert list(relation) == list(alone_relation)
