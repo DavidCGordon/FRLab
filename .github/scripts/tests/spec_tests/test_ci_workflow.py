@@ -1,4 +1,4 @@
-"""The invariants that keep the three workflows safe to run, read from their files.
+"""The invariants that keep the four workflows safe to run, read from their files.
 
 CI runs on pull_request_target, so its jobs run main's copy of ci.yml, and its
 code checks then run the PR's code. That is safe only while no job can reach
@@ -19,6 +19,12 @@ upload job. See docs/contributing/: "CI: checks on every PR" (CI Checks.md),
 "CD: what happens on a push" and "Publishing" (CD and Publishing.md), and
 Repository Setup.md.
 
+benchmark.yml runs for release and candidate tags, so the copy that runs is a
+tagged commit's: a release's, a test branch's candidate, or a hotfix commit an
+admin tagged. It holds no secret, its token can only read, and it publishes
+nothing; its one cross-run input, the release before's results, it takes only
+from that release's own run of benchmark.yml. See docs/contributing/Benchmarks.md.
+
 These tests read the workflows as text, so they need nothing beyond pytest.
 """
 import re
@@ -28,6 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 WORKFLOWS = ROOT / ".github" / "workflows"
 CI, CD, PUBLISH = WORKFLOWS / "ci.yml", WORKFLOWS / "cd.yml", WORKFLOWS / "publish.yml"
+BENCHMARK = WORKFLOWS / "benchmark.yml"
 MAIN = Path(__file__).resolve().parents[2] / "release_tools" / "__main__.py"
 
 
@@ -89,8 +96,8 @@ def _run_blocks(path: Path) -> list[str]:
     return blocks
 
 
-def test_only_ci_cd_and_publish_exist():
-    assert sorted(path.name for path in WORKFLOWS.glob("*.y*ml")) == ["cd.yml", "ci.yml", "publish.yml"]
+def test_only_ci_cd_publish_and_benchmark_exist():
+    assert sorted(path.name for path in WORKFLOWS.glob("*.y*ml")) == ["benchmark.yml", "cd.yml", "ci.yml", "publish.yml"]
 
 
 # ── CI ───────────────────────────────────────────────────────────────────────
@@ -141,6 +148,25 @@ def test_ci_runs_every_test_spec_and_delta_alike():
             folder = ROOT / tree / kind
             assert folder.is_dir(), folder
             assert any(folder.is_relative_to(path) for path in testpaths), folder
+
+
+def test_ci_tests_every_supported_python_and_every_other_job_runs_the_newest():
+    # The matrix runs from requires-python's floor to the newest supported
+    # version, the classifiers name exactly those versions, and the newest is
+    # the default: every job outside the matrix, in every workflow, runs it.
+    matrix = re.search(r"^        python-version: \[(.*)\]$", CI.read_text(encoding="utf-8"), re.MULTILINE)
+    assert matrix
+    versions = [version.strip().strip('"') for version in matrix.group(1).split(",")]
+    assert versions == sorted(versions, key=lambda version: tuple(map(int, version.split("."))))
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["requires-python"] == f">={versions[0]}"
+    classified = [classifier.rsplit(" :: ", 1)[1] for classifier in project["classifiers"]
+                  if re.fullmatch(r"Programming Language :: Python :: 3\.\d+", classifier)]
+    assert classified == versions
+    for path in (CI, CD, PUBLISH, BENCHMARK):
+        pinned = re.findall(r'python-version: "([\d.]+)"', path.read_text(encoding="utf-8"))
+        assert pinned, path.name
+        assert set(pinned) == {versions[-1]}, path.name
 
 
 def test_ci_runs_only_on_prs_and_by_hand_and_builds_with_the_tags():
@@ -263,21 +289,70 @@ def test_the_package_is_built_once_from_the_tag_and_pypi_waits_until_it_is_set_u
     assert "actions/checkout" not in pypi                                 # it runs no code of its own
 
 
-# ── All three ────────────────────────────────────────────────────────────────
+# ── benchmark.yml ────────────────────────────────────────────────────────────
+
+def test_benchmarking_starts_for_release_and_candidate_tags_and_nothing_else():
+    # Every tag CD pushes, or an admin pushes for a hotfix candidate; never a
+    # branch, a PR, or another workflow's run.
+    trigger = _trigger(BENCHMARK)
+    assert re.findall(r"^  (\w+):", trigger, re.MULTILINE) == ["push"]
+    assert "tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+']" in trigger
+    assert "branches" not in trigger
+    # Each tag's run is independent: no group to wait in or be cancelled from.
+    assert not [line for line in _code(BENCHMARK) if re.match(r"\s*concurrency:", line)]
+
+
+def test_benchmarking_holds_no_secret_and_can_only_read():
+    assert "permissions: {}" in BENCHMARK.read_text(encoding="utf-8").splitlines()
+    assert not [line for line in _code(BENCHMARK) if "secrets." in line or "secrets[" in line]
+    jobs = _jobs(BENCHMARK)
+    assert sorted(jobs) == ["benchmark"]
+    # The tagged commit's code, and the runs whose results it compares with.
+    assert sorted(_grants(jobs["benchmark"])) == ["actions: read", "contents: read"]
+    text = "\n".join(jobs["benchmark"])
+    assert "environment:" not in text
+    assert "cache" not in text                                            # like CD and Publish, no cache
+
+
+def test_benchmarks_time_a_wheel_of_the_tag_against_the_release_before_s_own_run():
+    # See docs/contributing/Benchmarks.md.
+    benchmark = "\n".join(_jobs(BENCHMARK)["benchmark"])
+    assert "ref: ${{ github.ref }}" in benchmark
+    assert "fetch-depth: 0" in benchmark                                  # the tags: the version, the release before
+    assert "python -m build --wheel" in benchmark
+    assert re.search(r'pip install "\$RUNNER_TEMP"/dist/\*\.whl', benchmark)  # the wheel, not the source tree
+    assert "python -m benchmarks run" in benchmark
+    # The run stops itself at its deadline and still reports what it measured;
+    # the job's own limit, which would discard everything, comes later.
+    from benchmarks.__main__ import DEADLINE
+    limit = re.search(r"timeout-minutes: (\d+)", benchmark)
+    assert limit
+    assert DEADLINE + 5 * 60 <= int(limit.group(1)) * 60
+    # The results are the run's artifact, kept as long as GitHub allows, and
+    # the baseline is the release before's: only from a push run of this
+    # workflow at that tag's commit, so a PR's CI run cannot supply one.
+    assert "name: benchmarks" in benchmark
+    assert "retention-days: 90" in benchmark
+    assert "--workflow benchmark.yml --event push" in benchmark
+    assert 'select(.headSha == \\"$commit\\")' in benchmark
+    assert "gh run download" in benchmark
+
+
+# ── All four ─────────────────────────────────────────────────────────────────
 
 def test_no_workflow_writes_event_text_into_a_shell_script():
     # Event text reaches scripts only as environment variables, read as data.
-    for path in (CI, CD, PUBLISH):
+    for path in (CI, CD, PUBLISH, BENCHMARK):
         for script in _run_blocks(path):
             assert "github.event" not in script, (path.name, script)
             assert "github.head_ref" not in script, (path.name, script)
             assert "github.ref" not in script, (path.name, script)
-    for path in (CD, PUBLISH):
+    for path in (CD, PUBLISH, BENCHMARK):
         assert not [script for script in _run_blocks(path) if "${{" in script], path.name
 
 
 def test_every_action_is_pinned_to_a_commit():
-    for path in (CI, CD, PUBLISH):
+    for path in (CI, CD, PUBLISH, BENCHMARK):
         for line in _code(path):
             if "uses:" in line:
                 assert re.search(r"uses: [\w./-]+@[0-9a-f]{40}( |$)", line), (path.name, line)

@@ -156,7 +156,7 @@ def test_is_linear_affine_split():
 def test_write_vhdl_output_uses_declared_signal(tmp_path):
     path = tmp_path / "fpr.vhd"
     Fibonacci(5, "12").write_VHDL(str(path))
-    vhdl = path.read_text()
+    vhdl = path.read_text(encoding="utf-8")
 
     assert "signal curr_state, next_state" in vhdl
     assert "output <= curr_state;" in vhdl

@@ -33,11 +33,13 @@ these pages and raise it.
    merges itself.
 6. **A conflict between mainlines is resolved on a `sync/` branch**, made from
    the destination, that merges the source.
-7. **Automation checks and reacts.** Three workflows, and nothing else. CI
+7. **Automation checks and reacts.** Four workflows, and nothing else. CI
    checks every PR. CD reacts to every push to a mainline: it repairs, tags,
    opens PRs, and deletes merged side branches; it never pushes commits to
    `dev`, a test branch, or `main`. Publish turns each release tag into a
    GitHub Release and a release on PyPI. Candidates are never published.
+   Benchmark times every release and candidate, beside the others, and
+   publishes nothing.
 
 ## The branches
 
@@ -87,6 +89,8 @@ from, which a plain `git push` would refuse to push to under another name;
   the code checks.
 - [CD and publishing](CD%20and%20Publishing.md): what happens on a push, how a
   release tag is published, and the documentation site.
+- [Benchmarks](Benchmarks.md): what the Benchmark workflow measures for
+  each release and candidate, where its results go, and how to compare them.
 - [Workflow security](Workflow%20Security.md): why a PR from a fork cannot
   reach the workflows' secrets.
 - [Repository setup](Repository%20Setup.md): settings, rulesets, the GitHub

@@ -133,6 +133,20 @@ def test_bm_iterator_final_matches_batch():
     assert last_lc == lc_batch, f"Iterator LC {last_lc} != batch LC {lc_batch}"
     assert list(last_poly) == list(poly_batch), "Iterator polynomial != batch polynomial"
 
+@pytest.mark.parametrize("container", [list, tuple, np.array], ids=["list", "tuple", "ndarray"])
+def test_bm_iterator_accepts_a_sequence_as_well_as_an_iterator(container):
+    """A list, tuple or array streams once through, as an iterator does, and
+    ends with the batch result: one yield per full chunk, plus one for the
+    partial chunk at the end (45 bits in chunks of 10: five yields)."""
+    seq = _mpr_seq(5, "12", 45)
+    lc_batch, poly_batch = berlekamp_massey(seq)
+
+    results = list(berlekamp_massey_iterator(container(seq), yield_rate=10))
+
+    assert len(results) == 5
+    assert results[-1][0] == lc_batch
+    assert list(results[-1][1]) == list(poly_batch)
+
 def test_bm_iterator_lc_is_nondecreasing():
     """LC values emitted by the iterator never decrease."""
     seq = _mpr_seq(7, "65", 60)

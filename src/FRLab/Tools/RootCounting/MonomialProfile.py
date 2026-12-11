@@ -43,7 +43,9 @@ class TermSet:
         return output
 
     def __str__(self):
-        order = sorted(self.totals.keys(), key = lambda x: self.totals[x], reverse=True)
+        # Largest block first; blocks of equal size by number, so that equal
+        # terms always print alike.
+        order = sorted(self.totals.keys(), key = lambda x: (-self.totals[x], x))
         return  "<" +  ", ".join(f"{block_id}:{self.counts[block_id]}/{self.totals[block_id]}" for block_id in order) + ">"
 
 
@@ -122,10 +124,15 @@ class MonomialProfile:
 
 
     def __str__(self):
+        # Terms by degree, the number of bits multiplied (the constant term
+        # first, then single bits, then products of two, ...), and within a
+        # degree by block and count, so that a profile always prints the same
+        # however its terms were built.
         termlist = sorted(
             self.terms,
             key = lambda x: (
-                tuple(sorted(zip(x.totals.values(),x.counts.values())))
+                sum(x.counts.values()),
+                tuple(sorted((block_id, x.counts[block_id], x.totals[block_id]) for block_id in x.totals)),
             )
         )
 
@@ -382,9 +389,7 @@ class MonomialProfile:
                         comb_iters[basis[i]] = combinations(range(totals[basis[i]]), curr_vec[i])
 
                     # combine into a product iterator and yield
-                    total_iter = iproduct(*comb_iters)
-                    for item in total_iter:
-                        yield item
+                    yield from iproduct(*comb_iters)
 
     def _get_monomials_complete(self):
         # convert counts to rectangle list
@@ -443,10 +448,7 @@ class MonomialProfile:
 
             if rect_idx < len(rects):
                 comb_iters = [combinations(range(totals[i]), curr_vec[i]) for i in range(dim)]
-                total_iter = iproduct(*comb_iters)
-
-                for item in total_iter:
-                    yield item
+                yield from iproduct(*comb_iters)
 
 # lazy product implementation for faster skipping of unusable sets :)
 # attribution: https://discuss.python.org/t/a-product-function-which-supports-large-infinite-iterables/5753

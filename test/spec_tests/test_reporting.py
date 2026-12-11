@@ -68,10 +68,14 @@ def test_stages_and_steps_nest_and_report_their_times():
         "|   First step",
         "|   |   inside the first step",
         "|   First step finished: T",
+        # A blank line, the enclosing bars alone, wherever a stage or step
+        # ends and something follows it at the same depth.
+        "|",
         "|   Second step",
         "|   |   Inner",
         "|   |   |   inside the inner stage",
         "|   |   Inner finished: T",
+        "|   |",
         "|   |   after the inner stage",
         "|   Second step finished: T",
         "Outer finished: T",
@@ -189,6 +193,34 @@ def test_meter_closes_itself_at_its_total_and_ignores_later_updates():
     assert lines()[1:3] == ["|   Items: 5/5 in T (R)", "|   after"]
     assert meter is not None
     assert meter.closed
+
+def test_a_meter_s_result_follows_its_summary_however_it_closes():
+    with captured() as lines:
+        # Closing itself at its total, and closed explicitly without one.
+        check = log.progress("Check 1", total=4)
+        check.set_result("satisfied")
+        check.update(4)
+        fit = log.progress("Berlekamp-Massey")
+        fit.update(10)
+        fit.set_result("linear complexity 3")
+        fit.close()
+        # A custom summary replaces the whole line, result and all.
+        custom = log.progress("Other")
+        custom.set_result("ignored")
+        custom.close(summary="Other: done")
+    assert lines() == [
+        "Check 1: 4/4 in T (R); satisfied",
+        "Berlekamp-Massey: 10 in T (R); linear complexity 3",
+        "Other: done",
+    ]
+
+def test_rates_in_bits_take_an_si_prefix_and_other_units_a_scaled_number():
+    from FRLab.Reporting import _format_rate
+    assert _format_rate(6_100, 1.0, "b") == "6.1 kb/s"
+    assert _format_rate(2_400_000, 1.0, "b") == "2.4 Mb/s"
+    assert _format_rate(454, 1.0, "b") == "454 b/s"
+    assert _format_rate(1_700, 1.0, "eq") == "1.7k eq/s"
+    assert _format_rate(25, 1.0, "") == "25/s"
 
 def test_meter_without_a_total_counts_and_takes_a_custom_summary():
     with captured() as lines:

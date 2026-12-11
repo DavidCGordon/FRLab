@@ -99,3 +99,14 @@ release tag, and so that nothing in CD can ever publish. A workflow that CD
 called would not do: PyPI's trusted publishing does not accept a reusable
 workflow. Release tags are made only by CD, on commits of `main`, and never
 move, so the copy of `publish.yml` that runs is always one merged into `main`.
+
+**Why is benchmarking a workflow of its own?**
+So that it can start from tags, as Publish does, without being part of
+anything that matters more. A benchmark run takes about 80 minutes. Inside CD it
+would keep CD busy for its branch that long: CD handles one push per branch at
+a time, and GitHub keeps only one run waiting, so a third merge would cancel
+the second's run, and with it a candidate tag and a branch's cleanup. Inside
+Publish it would stretch what Publish is for, which is publishing releases.
+On its own, started by the tags CD pushes, it runs after CD's run has
+finished and beside Publish's, and the worst a failure can do is leave one
+tag without results.

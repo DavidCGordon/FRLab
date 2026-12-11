@@ -576,8 +576,10 @@ meter writes a plain progress line every ~10 s instead.
 Library code reports through `FRLab.Reporting.get_logger(__name__)`: `@log.stage(title)` on a
 function (one nesting level per call, closes with "title finished: T"), `log.step(title)` as a
 statement (ends the previous step), `log.progress(desc, total=...)` for a meter
-(`update` / `update_to` / `set_status` / `close`). Close a meter before logging the loop's
-result, or the summary prints after it. Generator functions cannot be stages; they log lines.
+(`update` / `update_to` / `set_status` / `set_result` / `close`; `set_result` appends what
+the loop found to the summary line, as in `Check 1: 544/544 in 0.00 s (2.4 Mb/s); satisfied`).
+Close a meter before logging the loop's result, or the summary prints after it. Generator
+functions cannot be stages; they log lines.
 
 ---
 

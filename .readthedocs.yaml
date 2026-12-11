@@ -5,7 +5,9 @@ version: 2
 build:
   os: ubuntu-24.04
   tools:
-    python: "3.12"
+    # The newest Python Read the Docs offers. CI's docs-build runs on 3.15,
+    # the library's default; move this to "3.15" once Read the Docs has it.
+    python: "3.14"
   # The package takes its version from the git tags (setuptools-scm), and Read
   # the Docs clones shallowly; fetch the whole history and every tag first.
   jobs:

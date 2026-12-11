@@ -65,7 +65,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.15"
 
       - name: Judge the PR, and post merge-policy
         env:
@@ -104,15 +104,19 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    # The suite runs in well under a minute locally; numba's cold JIT is the only
-    # thing that could stretch it. A cap well above that ceiling turns a hang
-    # into a fast red instead of a six-hour default-timeout burn.
+    # The suite takes about a minute and a half here, in parallel; numba's cold
+    # JIT is the only thing that could stretch it. A cap well above that turns
+    # a hang into a fast red instead of a six-hour default-timeout burn.
     timeout-minutes: 20
     strategy:
       # Report every version's result, not just the first failure.
       fail-fast: false
+      # Every supported version, from requires-python's floor to the newest.
+      # The newest is the default: every other job, in every workflow,
+      # runs on it (test_ci_workflow.py holds both, and pyproject's
+      # classifiers, to this list).
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -154,8 +158,16 @@ jobs:
       # and delta tests of both trees. Pass it no paths and no -m or -k, or
       # some of them stop running (test_ci_workflow.py holds this).
       #
-      # --durations surfaces the slowest tests in every log, which is the raw
-      # material for the wall-clock benchmarking tier if it gets added later.
+      # --durations surfaces the slowest tests in every log; timing the
+      # library itself is the benchmarks' job (Publish, benchmarks/).
+      #
+      # The tests run across the runner's cores (pytest-xdist; four on GitHub's
+      # runners), which should take the suite from about 200 s to about 70 s
+      # (four workers took it from 576 s to 196 s on a desktop). They
+      # are the same tests either way: every test seeds its own randomness and
+      # builds its own files, so none depends on another's order or process.
+      # worksteal hands queued tests to idle workers, which matters here
+      # because the release-flow tests take far longer than the rest.
       #
       # pipefail is not part of GitHub's default `bash -e {0}`, so without it
       # the pipeline would exit with tee's status and a failing suite would
@@ -164,7 +176,7 @@ jobs:
         id: pytest
         run: |
           set -o pipefail
-          pytest -q -ra --durations=10 | tee pytest-output.txt
+          pytest -q -ra --durations=10 --numprocesses=auto --dist=worksteal | tee pytest-output.txt
 
       # Without this the run summary carries only the advisory lint and type
       # sections, which reads as though the tests were never reported. A failure
@@ -214,7 +226,7 @@ jobs:
   # here can block a merge.
   #
   # It reports counts rather than findings on purpose: the codebase carries a
-  # known backlog (~180 pyright errors in src/, ~350 ruff findings), so a full
+  # known backlog (33 pyright errors and 35 ruff findings at 0.1.5), so a full
   # dump would be unread noise. What is worth watching is whether the numbers
   # move, which a one-line-per-directory summary makes obvious.
   #
@@ -258,7 +270,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.15"
           cache: pip
           cache-dependency-path: pyproject.toml
 
@@ -334,7 +346,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.15"
           cache: pip
           cache-dependency-path: pyproject.toml
 
@@ -385,7 +397,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.15"
 
       - name: Build, install into a clean environment, import
         run: |

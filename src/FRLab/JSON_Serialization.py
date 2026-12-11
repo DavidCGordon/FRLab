@@ -178,7 +178,7 @@ class Serializable:
         if filename[-5:] != ".json":
             raise ValueError("Filename must end with the \".json\" file extension")
 
-        with open(filename, "w") as f:
+        with open(filename, "w", encoding="utf-8") as f:
             f.write(json.dumps(self.to_JSON(), indent = 2))
 
     @classmethod
@@ -193,7 +193,7 @@ class Serializable:
         :return: The object stored in the file.
         :rtype: Self
         """
-        with open(filename, "r") as f:
+        with open(filename, encoding="utf-8") as f:
             return cls.from_JSON(json.loads(f.read()))
 
 

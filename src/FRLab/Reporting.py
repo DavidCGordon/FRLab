@@ -21,10 +21,15 @@ reads as a tree of the computation:
     Offline phase (Reduced Algebraic Attack)
     |   Monomial profile
     |   Monomial profile finished: 0.42 s
+    |
     |   Generating equations
     |   |   Equations found: 52/52 in 0.37 s (140 eq/s)
     |   Generating equations finished: 0.39 s
     Offline phase (Reduced Algebraic Attack) finished: 0.83 s
+
+Where a stage or step ends and something else follows it at the same depth, a
+blank line carrying the enclosing bars separates them, so that one section's
+end and the next one's start are never adjacent.
 
 Lines are printed once and never redrawn; only the bars of open meters are
 live. Output goes to standard output, warnings and errors only by default;
@@ -74,14 +79,22 @@ def format_duration(seconds: float) -> str:
     return f"{hours} h {minutes:02d} min"
 
 
+# Units written with an SI prefix attached, as `2.4 Mb/s`; other units take
+# the prefix on the number, as `1.7k eq/s`.
+_SI_UNITS = {"b"}
+
+
 def _format_rate(count: float, seconds: float, unit: str) -> str:
     rate = count / seconds if seconds > 0 else 0.0
     for scale, suffix in ((1e9, "G"), (1e6, "M"), (1e3, "k")):
         if rate >= scale:
-            number = f"{rate / scale:.1f}{suffix}"
+            value, prefix = f"{rate / scale:.1f}", suffix
             break
     else:
-        number = f"{rate:.0f}" if rate >= 10 else f"{rate:.2g}"
+        value, prefix = (f"{rate:.0f}" if rate >= 10 else f"{rate:.2g}"), ""
+    if unit in _SI_UNITS:
+        return f"{value} {prefix}{unit}/s"
+    number = value + prefix
     return f"{number} {unit}/s" if unit else f"{number}/s"
 
 
@@ -124,6 +137,15 @@ _scopes: contextvars.ContextVar[tuple[_Scope, ...]] = contextvars.ContextVar(
 )
 
 
+class _Spacing:
+    """Where the last line that ended a stage or step was printed, if the
+    line printed after it was not yet: see `Reporter._emit`."""
+    after_end_at: int | None = None
+
+
+_spacing = _Spacing()
+
+
 def current_depth() -> int:
     """The indentation level a line logged now would get.
 
@@ -162,7 +184,7 @@ class Reporter:
         :type args: Any
         """
         if self.logger.isEnabledFor(level):
-            self.logger.log(level, msg, *args, extra={"frlab_depth": current_depth()}, stacklevel=3)
+            self._emit(level, current_depth(), msg, *args)
 
     def debug(self, msg: str, *args: Any) -> None:
         """Log a DEBUG line (see `log`)."""
@@ -180,8 +202,20 @@ class Reporter:
         """Log an ERROR line (see `log`)."""
         self.log(logging.ERROR, msg, *args)
 
-    def _emit(self, level: int, depth: int, msg: str, *args: Any, progress: bool = False) -> None:
+    def _emit(self, level: int, depth: int, msg: str, *args: Any, progress: bool = False,
+              ends_section: bool = False) -> None:
         # lines whose depth is known already (headers, summaries): no lookup
+        if self.logger.isEnabledFor(level):
+            # A blank line, the enclosing bars alone, between the line that
+            # ends a stage or step and whatever follows it at the same depth,
+            # so that one section's end and the next one's start are not
+            # adjacent. The end of the enclosing section, one level out, gets
+            # none.
+            if _spacing.after_end_at == depth and not progress:
+                self.logger.log(level, "", extra={"frlab_depth": depth, "frlab_progress": False},
+                                stacklevel=4)
+            if not progress:
+                _spacing.after_end_at = depth if ends_section else None
         self.logger.log(
             level, msg, *args,
             extra={"frlab_depth": depth, "frlab_progress": progress},
@@ -248,10 +282,10 @@ class Reporter:
             return
         elapsed = format_duration(time.perf_counter() - scope.start)
         if failure is None:
-            self._emit(scope.level, scope.depth, "%s finished: %s", scope.title, elapsed)
+            self._emit(scope.level, scope.depth, "%s finished: %s", scope.title, elapsed, ends_section=True)
         else:
             self._emit(max(scope.level, logging.WARNING), scope.depth, "%s failed after %s (%s)",
-                       scope.title, elapsed, type(failure).__name__)
+                       scope.title, elapsed, type(failure).__name__, ends_section=True)
 
     # -- steps -----------------------------------------------------------------
     def step(self,
@@ -295,7 +329,8 @@ class Reporter:
             return
         if scope.step_shown and failure is None:
             elapsed = format_duration(time.perf_counter() - scope.step_start)
-            self._emit(scope.step_level, scope.body_depth, "%s finished: %s", scope.step_title, elapsed)
+            self._emit(scope.step_level, scope.body_depth, "%s finished: %s", scope.step_title, elapsed,
+                       ends_section=True)
         scope.step_title = None
 
     # -- meters ----------------------------------------------------------------
@@ -351,6 +386,9 @@ class Meter:
     :ivar count: The progress so far.
     :ivar total: The count at completion, if known.
     :ivar status: Free text shown after the count while the meter is open.
+    :ivar result: Free text appended to the summary line when the meter
+        closes, after a semicolon: what the loop found, as in
+        `Check 1: 544/544 in 0.00 s (1.2M bits/s); satisfied`.
     """
 
     def __init__(self, reporter: Reporter, description: str, total: int | None, level: int, unit: str):
@@ -361,6 +399,7 @@ class Meter:
         self.unit = unit
         self.count = 0
         self.status = ""
+        self.result = ""
         self.depth = current_depth()
         self.start = time.perf_counter()
         self.closed = False
@@ -403,6 +442,17 @@ class Meter:
         self.status = text
         if self.shown:
             self._tick()
+
+    def set_result(self, text: str) -> None:
+        """Append `text` to the meter's summary line, after a semicolon.
+
+        Set it before the count reaches the total, since a meter closes itself
+        then. A summary given to `close` replaces the whole line, result and all.
+
+        :param text: The result text.
+        :type text: str
+        """
+        self.result = text
 
     def _tick(self) -> None:
         if self.closed:
@@ -451,6 +501,8 @@ class Meter:
             elapsed = time.perf_counter() - self.start
             summary = (f"{self.description}: {_format_count(self.count, self.total)} "
                        f"in {format_duration(elapsed)} ({_format_rate(self.count, elapsed, self.unit)})")
+            if self.result:
+                summary += f"; {self.result}"
         self.reporter._emit(self.level, self.depth, "%s", summary)
 
 
@@ -624,7 +676,8 @@ class _ConsoleFormatter(logging.Formatter):
         message = record.getMessage()
         if record.levelno >= logging.WARNING:
             message = f"{record.levelname}: {message}"
-        return f"{getattr(record, 'frlab_indent', '')}{message}"
+        # rstrip: a blank line is its indentation's bars alone.
+        return f"{getattr(record, 'frlab_indent', '')}{message}".rstrip()
 
 
 _LEVELS = {
