@@ -143,6 +143,17 @@ def test_ci_runs_every_test_spec_and_delta_alike():
             assert any(folder.is_relative_to(path) for path in testpaths), folder
 
 
+def test_ci_runs_the_suite_across_the_runner_s_cores():
+    # pytest-xdist, from the dev extra the test job installs. Parallel runs
+    # change only the wall time: the same tests run, under the same checks.
+    runs = [line.strip() for script in _run_blocks(CI) for line in script.splitlines()
+            if re.match(r"\s*(python -m )?pytest\s", line)]
+    assert "--numprocesses=auto" in runs[0].split()
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert any(requirement.startswith("pytest-xdist") for requirement in project["optional-dependencies"]["dev"])
+    assert 'pip install -e ".[dev]"' in "\n".join(_jobs(CI)["test"])
+
+
 def test_ci_tests_every_supported_python_and_every_other_job_runs_the_newest():
     # The matrix runs from requires-python's floor to the newest supported
     # version, the classifiers name exactly those versions, and the newest is

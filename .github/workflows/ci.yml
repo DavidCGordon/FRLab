@@ -104,9 +104,9 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    # The suite runs in well under a minute locally; numba's cold JIT is the only
-    # thing that could stretch it. A cap well above that ceiling turns a hang
-    # into a fast red instead of a six-hour default-timeout burn.
+    # The suite takes about a minute and a half here, in parallel; numba's cold
+    # JIT is the only thing that could stretch it. A cap well above that turns
+    # a hang into a fast red instead of a six-hour default-timeout burn.
     timeout-minutes: 20
     strategy:
       # Report every version's result, not just the first failure.
@@ -158,8 +158,15 @@ jobs:
       # and delta tests of both trees. Pass it no paths and no -m or -k, or
       # some of them stop running (test_ci_workflow.py holds this).
       #
-      # --durations surfaces the slowest tests in every log, which is the raw
-      # material for the wall-clock benchmarking tier if it gets added later.
+      # --durations surfaces the slowest tests in every log; timing the
+      # library itself is the benchmarks' job (Publish, benchmarks/).
+      #
+      # The tests run across the runner's cores (pytest-xdist; four on GitHub's
+      # runners), which takes the suite from about 200 s to about 70 s. They
+      # are the same tests either way: every test seeds its own randomness and
+      # builds its own files, so none depends on another's order or process.
+      # worksteal hands queued tests to idle workers, which matters here
+      # because the release-flow tests take far longer than the rest.
       #
       # pipefail is not part of GitHub's default `bash -e {0}`, so without it
       # the pipeline would exit with tee's status and a failing suite would
@@ -168,7 +175,7 @@ jobs:
         id: pytest
         run: |
           set -o pipefail
-          pytest -q -ra --durations=10 | tee pytest-output.txt
+          pytest -q -ra --durations=10 --numprocesses=auto --dist=worksteal | tee pytest-output.txt
 
       # Without this the run summary carries only the advisory lint and type
       # sections, which reads as though the tests were never reported. A failure

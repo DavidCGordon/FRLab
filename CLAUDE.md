@@ -54,8 +54,9 @@ The mainlines are `dev`, the staged release `test/M.m.0`, and `main`. **Squash i
 The suite is **pytest**-based — about 1,500 tests in `test/`, plus the release tooling's tests in `.github/scripts/tests/` (they build throwaway git repositories, and play the policy end to end against a mock of GitHub, `github_mock.py`; see `docs/contributing/`). Each tree is split into `spec_tests/` and `delta_tests/` (see below); `test/spec_tests/` mirrors the `src/` structure. Plain `pytest` runs everything.
 
 ```bash
-pip install -e ".[dev]"                   # installs pytest
-pytest                                    # whole suite (~1 min)
+pip install -e ".[dev]"                   # installs pytest and pytest-xdist
+pytest -n auto                            # whole suite, in parallel (as CI runs it)
+pytest                                    # whole suite, serially (~3 min on Linux, longer on Windows)
 pytest test/spec_tests/Cryptanalysis      # one subtree
 pytest -k monomial_profile                # by name
 pytest -m "not slow"                      # skip tests marked @pytest.mark.slow
@@ -94,7 +95,7 @@ Mark anything long-running with `@pytest.mark.slow` so it can be deselected with
 `-m "not slow"`. CI runs the full suite; the marker exists to keep local
 iteration fast.
 
-CI runs this same suite on every PR, delta tests included: it calls plain `pytest`, so the `testpaths` in `pyproject.toml` decide what runs. Do not narrow that invocation or exclude a folder; `test_ci_workflow.py` fails if either happens. See `.github/workflows/ci.yml`.
+CI runs this same suite on every PR, delta tests included: it calls `pytest` with no paths or selection, in parallel (`--numprocesses=auto`), so the `testpaths` in `pyproject.toml` decide what runs. Do not narrow that invocation or exclude a folder; `test_ci_workflow.py` fails if either happens. See `.github/workflows/ci.yml`.
 
 ## Benchmarks
 
