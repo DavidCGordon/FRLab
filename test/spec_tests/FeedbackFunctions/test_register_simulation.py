@@ -2,7 +2,7 @@
 
 The final section checks the redundant execution paths against each other.
 `FeedbackRegister` carries four period algorithms (compiled x safe) and two
-clocking paths (numba-compiled vs. interpreted ANF evaluation).  These are
+clocking paths (compiled vs. interpreted ANF evaluation).  These are
 performance variants of one mathematical object, so any disagreement between
 them is a bug in one of them -- there is no design freedom there.
 """
@@ -217,9 +217,9 @@ def every_feedback_family():
 
 @pytest.mark.parametrize(("name", "fn", "seed"), every_feedback_family(), ids=lambda v: v if isinstance(v, str) else "")
 def test_compiled_and_uncompiled_runs_agree(name, fn, seed):
-    """The numba path and the ANF-evaluation path produce identical state sequences.
+    """The compiled path and the ANF-evaluation path produce identical state sequences.
 
-    `_clock_compiled` swaps state pointers and writes through a numba kernel,
+    `_clock_compiled` swaps state pointers and writes through the compiled kernel,
     while `_clock_uncompiled` evaluates each bit's BooleanFunction DAG.  A
     divergence means the compiled kernel and the DAG disagree about the
     feedback function -- e.g. a stale compile, or an aliasing error in the

@@ -229,6 +229,15 @@ These are decided.
    compile-time measurements call for
    ([Measurements](compilation-design/Measurements.md#compile-time-against-kernel-size)).
 
+**Status.** Step 1 is implemented, except for two parts moved to step 2: the
+handles' numba type, so the risk below about passing a handle into numba code
+is still open, and the C reference kernels. Calls from Python go through
+drivers compiled once with declared signatures, which take the kernel's
+address as an integer (`Compilation/Drivers.py`). Against the numba path, on
+the targeted benchmarks of 2026-12-11: `period()` 30 to 70% faster,
+`compile()` 74 to 99% faster, cube equation generation 75% faster and the
+fast algebraic attack 82% faster, with `clock()` and `run()` level within 12%.
+
 Alongside these, hand-optimized reference implementations (a packed Galois
 LFSR, an MPR by carry-less multiplication, a bit-sliced batch, and the FCSR
 numerator step) are written in C and added to the benchmarks, compiled in the

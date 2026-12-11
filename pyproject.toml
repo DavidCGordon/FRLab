@@ -45,6 +45,9 @@ classifiers = [
 # code comes to need a newer release, or when a new Python needs one.
 dependencies = [
     "numba>=0.68",
+    # FRLab.Compilation emits LLVM IR and compiles it through llvmlite directly;
+    # numba depends on it too, but the floor is ours to keep.
+    "llvmlite>=0.50",
     "numpy>=2.5",
     "galois>=0.4.13",
     # python-sat publishes every release as a .dev version; naming one in the
@@ -176,6 +179,7 @@ section-order = [
     "third-party",
     "frlab",
     "boolean-logic",
+    "compilation",
     "registers",
     "tools",
     "cryptanalysis",
@@ -191,6 +195,8 @@ known-first-party = ["benchmarks"]
 "frlab" = ["FRLab", "FRLab.JSON_Serialization"]
 # Boolean functions: DAGs, ANF, gates, SAT, chaining templates.
 "boolean-logic" = ["FRLab.BooleanLogic"]
+# Compilation of Boolean functions and updates to machine code.
+"compilation" = ["FRLab.Compilation"]
 # Registers and the feedback functions that drive them.
 "registers" = ["FRLab.FeedbackFunctions", "FRLab.FeedbackRegister"]
 # Period analysis, synthesis, root counting, number theory.
@@ -208,14 +214,15 @@ known-first-party = ["benchmarks"]
 # puts BooleanANF (which imports Gates) ahead of it and the package fails to
 # import. Each __init__ keeps the dependency order it was written in.
 "**/__init__.py" = ["F401", "I001"]
-# The two code-generation paths. Both exec source this library just emitted, on
-# the way to a compiled feedback function; flake8-bandit is scoped to untrusted
-# input, which is not the situation here. Scoped per-file rather than globally
-# ignored, so a genuinely questionable exec elsewhere still gets flagged. (Both
-# files also carry the string-whitespace exemption below; TOML allows one entry
-# per path, so the two share a line.)
-"src/FRLab/BooleanLogic/BooleanFunction.py" = ["S102", "W291", "W293"]
-"src/FRLab/FeedbackFunctions/FeedbackFunction.py" = ["S102", "W291", "W293"]
+# The numba backend execs source this library just emitted (generate_python),
+# on the way to a compiled update; flake8-bandit is scoped to untrusted input,
+# which is not the situation here. Scoped per-file rather than globally ignored,
+# so a genuinely questionable exec elsewhere still gets flagged.
+"src/FRLab/Compilation/Backends/Numba.py" = ["S102"]
+# These two carry only the string-whitespace exemption below (TOML allows one
+# entry per path).
+"src/FRLab/BooleanLogic/BooleanFunction.py" = ["W291", "W293"]
+"src/FRLab/FeedbackFunctions/FeedbackFunction.py" = ["W291", "W293"]
 # The generated-code tests execute what those two files emit and compare it with
 # eval, which is the only way to check generated code means what it should.
 "test/spec_tests/BooleanLogic/test_code_generation.py" = ["S102"]

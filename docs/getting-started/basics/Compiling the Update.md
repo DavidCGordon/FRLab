@@ -40,9 +40,10 @@ except ValueError as error:
 # Register Feedback Function is not compiled! Either set compiled = False, or compile the function
 ```
 
-`fn.compile()` compiles the generated code with [Numba](https://numba.pydata.org/),
-a compiler for numerical Python. After that, `clock`, `run` and `period` can be
-called without `compiled=False`:
+`fn.compile()` translates the same update, gate by gate, into the input
+language of [LLVM](https://llvm.org/), the compiler framework behind clang, and
+LLVM turns it into machine code for your processor. After that, `clock`, `run`
+and `period` can be called without `compiled=False`:
 
 ```python
 fn.compile()
@@ -53,7 +54,7 @@ print(reg)
 # 1011
 ```
 
-The compiled function is stored on `fn`, so every register that uses `fn` can
+The compiled update is stored on `fn`, so every register that uses `fn` can
 use it. `FeedbackRegister(seed, fn, compile=True)` compiles `fn` when the
 register is made, which is the usual way to write it.
 
@@ -119,7 +120,7 @@ print("\n".join(twice.generate_python(optimize=True)))
 ```
 
 The optimized code computes the product once, as `t0`. `compile()` compiles
-the optimized code; `compile(optimize=False)` compiles the plain code. The
+the optimized update; `compile(optimize=False)` compiles the plain one. The
 optimization changes only the generated code, never `twice.fn_list`.
 [Logic Optimization](../../architecture/boolean-logic/Logic%20Optimization.md)
 lists what it does.

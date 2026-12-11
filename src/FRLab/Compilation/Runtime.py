@@ -1,0 +1,310 @@
+"""The handles a compiled update or function is held by, and the compile entry points.
+
+`compile_update` and `compile_function` lower the functions to a `Program`
+(`Lowering`), compile it with a backend, and return a handle holding the
+machine code and its address. `FeedbackFunction.compile` and
+`BooleanFunction.compile` store the handle as `_compiled` and return it.
+
+A handle is called the way numpy passes data, by the shape of the array
+(docs/architecture/compilation/compilation-design/Interface Changes.md): a
+one-dimensional `uint8` array is one state, and a two-dimensional one is a
+batch, one state per row. A batch is evaluated bit-sliced when that is
+estimated to be cheaper than one kernel call per row, and the caller sees only
+the byte layout.
+
+The handle keeps the machine code it calls alive for as long as it exists.
+"""
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import numpy as np
+
+from FRLab.Reporting import get_logger
+
+from FRLab.BooleanLogic import VAR, BooleanFunction
+
+from FRLab.Compilation import IR, Drivers, Lowering
+from FRLab.Compilation.Backends import LLVM
+from FRLab.Compilation.Backends import Numba as NumbaBackend
+
+log = get_logger(__name__)
+
+BACKENDS = ("llvm", "numba")
+
+# Above this many gates, `opt_level=None` compiles without optimization passes:
+# LLVM's code generation at O3 grows faster than linearly in a kernel's size
+# (Measurements.md, Table 2: 0.81 s at 6,605 operations, 11.1 s at 26,362),
+# while O0 stayed under 0.1 s and its code ran about 2 times slower.
+FAST_COMPILE_ABOVE = 8000
+
+_U8 = np.dtype(np.uint8)
+
+
+def _opt_level(program: IR.Program, opt_level: int | None) -> int:
+    if opt_level is None:
+        return 0 if program.gate_count > FAST_COMPILE_ABOVE else 3
+    if opt_level not in (0, 1, 2, 3):
+        raise ValueError(f"opt_level must be 0, 1, 2 or 3, not {opt_level!r}")
+    return opt_level
+
+
+def _as_byte_array(data: Any, name: str) -> np.ndarray:
+    array = np.ascontiguousarray(data, dtype=np.uint8)
+    if array.ndim not in (1, 2):
+        raise ValueError(f"{name} must be one state (one dimension) or a batch of states, "
+                         f"one per row (two dimensions), not an array of {array.ndim}")
+    return array
+
+
+def _check_out(out: Any, shape: tuple[int, ...], source: np.ndarray) -> np.ndarray:
+    if not isinstance(out, np.ndarray) or out.dtype != _U8 or not out.flags.c_contiguous:
+        raise ValueError("out must be a C-contiguous uint8 numpy array")
+    if out.shape != shape:
+        raise ValueError(f"out has shape {out.shape}, and the result has shape {shape}")
+    if np.shares_memory(out, source):
+        raise ValueError("out must not overlap the input: the kernel writes before it has read every bit")
+    return out
+
+
+class _Sliced:
+    """The bit-sliced form of a program, compiled on the first batch that uses it."""
+
+    def __init__(self, program: IR.Program, opt_level: int):
+        self.words = LLVM.slice_words()
+        self._engine, addresses = LLVM.compile_ir(
+            [LLVM.sliced_ir(program, "sliced", self.words)], ["sliced"], opt_level)
+        self.address = addresses["sliced"]
+
+
+class _Compiled:
+    """What both handles hold: the program, the kernel and how a batch is run."""
+
+    def __init__(self, program: IR.Program | None, backend: str, opt_level: int,
+                 keep_alive: Any, address: int):
+        self.program = program
+        self.backend = backend
+        self.opt_level = opt_level
+        self._keep_alive = keep_alive
+        self._address = address
+        self._sliced: _Sliced | None = None
+
+    def _use_sliced(self, rows: int) -> bool:
+        """Whether to evaluate a batch bit-sliced.
+
+        Slicing costs a transpose of every input and output bit of every row,
+        about one operation each, and saves all but one in `64 * words` of the
+        kernel's gates. It is used when the kernel's gates outnumber the bits
+        moved, and the batch fills at least one block's worth of lanes.
+        """
+        program = self.program
+        if program is None or self.backend != "llvm" or rows < 64:
+            return False
+        return program.gate_count > program.width + len(program.outputs)
+
+    def _sliced_address(self) -> tuple[int, int]:
+        if self._sliced is None:
+            assert self.program is not None
+            self._sliced = _Sliced(self.program, self.opt_level)
+        return self._sliced.address, self._sliced.words
+
+
+class CompiledUpdate(_Compiled):
+    """A compiled `FeedbackFunction` update: call it on a state or on a batch of states.
+
+    `F(state)` returns the next state, and `F(states)`, for an $`m \\times n`$
+    array with one state per row, returns the $`m`$ next states. Both accept
+    `out=`, an array of the result's shape to write instead of allocating; it
+    must not overlap the input.
+
+    :ivar size: The number of bits in a state.
+    :vartype size: int
+    :ivar program: The lowered update, or None when the numba backend compiled
+        generated code instead.
+    :vartype program: IR.Program | None
+    :ivar backend: "llvm" or "numba".
+    :vartype backend: str
+    """
+
+    def __init__(self, size: int, program: IR.Program | None, backend: str, opt_level: int,
+                 keep_alive: Any, address: int):
+        super().__init__(program, backend, opt_level, keep_alive, address)
+        self.size = size
+
+    def __repr__(self) -> str:
+        return f"<CompiledUpdate of {self.size} bits, {self.backend} backend>"
+
+    def __call__(self, state: Any, out: np.ndarray | None = None) -> np.ndarray:
+        """The successor of a state, or of every row of a batch.
+
+        :param state: A state of `size` bits, or an array with one state per row.
+        :type state: np.ndarray
+        :param out: Where to write the result, instead of a new array.
+        :type out: np.ndarray | None
+        :return: The next state, or the next state of each row.
+        :rtype: np.ndarray
+        :raises ValueError: If a state's length is not `size`, or `out` does not fit.
+        """
+        if out is None:
+            try:
+                return Drivers.step_new(self._address, self.size, state)
+            except TypeError:
+                # not a contiguous uint8 vector: convert, or take the batch path
+                pass
+        state = _as_byte_array(state, "state")
+        if state.shape[-1] != self.size:
+            raise ValueError(f"a state has {state.shape[-1]} bits, and the register has {self.size}")
+        if out is None:
+            out = np.empty_like(state)
+        else:
+            out = _check_out(out, state.shape, state)
+        if state.ndim == 1:
+            Drivers.step(self._address, state, out)
+        elif self._use_sliced(state.shape[0]):
+            address, words = self._sliced_address()
+            Drivers.step_sliced(address, words, self.size, state, out)
+        else:
+            Drivers.step_rows(self._address, state, out)
+        return out
+
+
+class CompiledFunction(_Compiled):
+    """A compiled `BooleanFunction`: call it on a state or on a batch of states.
+
+    `f(state)` returns one bit, and `f(states)`, for an array with one state per
+    row, returns one bit per row as a `uint8` array. A batch call accepts `out=`.
+
+    :ivar width: The length a state must have at least: one more than the
+        highest bit the function reads.
+    :vartype width: int
+    """
+
+    def __init__(self, width: int, program: IR.Program | None, backend: str, opt_level: int,
+                 keep_alive: Any, address: int):
+        super().__init__(program, backend, opt_level, keep_alive, address)
+        self.width = width
+
+    def __repr__(self) -> str:
+        return f"<CompiledFunction of {self.width} bits, {self.backend} backend>"
+
+    def __call__(self, state: Any, out: np.ndarray | None = None) -> Any:
+        """The function's value on a state, or on every row of a batch.
+
+        :param state: A state, or an array with one state per row.
+        :type state: np.ndarray
+        :param out: For a batch, where to write the values, instead of a new array.
+        :type out: np.ndarray | None
+        :return: One bit as an int for a state; a `uint8` array of one bit per row for a batch.
+        :rtype: int | np.ndarray
+        :raises ValueError: If a state is shorter than `width`, or `out` does not fit.
+        """
+        if out is None:
+            try:
+                return Drivers.evaluate(self._address, self.width, state)
+            except TypeError:
+                pass
+        state = _as_byte_array(state, "state")
+        if state.shape[-1] < self.width:
+            raise ValueError(f"a state has {state.shape[-1]} bits, and the function reads bit {self.width - 1}")
+        if state.ndim == 1:
+            if out is not None:
+                raise ValueError("out is only for a batch of states")
+            return Drivers.evaluate(self._address, self.width, state)
+        if out is None:
+            out = np.empty(state.shape[0], dtype=np.uint8)
+        else:
+            out = _check_out(out, (state.shape[0],), state)
+        if self._use_sliced(state.shape[0]):
+            address, words = self._sliced_address()
+            Drivers.step_sliced(address, words, self.width, state, out.reshape(-1, 1))
+        else:
+            Drivers.evaluate_rows(self._address, state, out)
+        return out
+
+
+def _check_backend(backend: str) -> None:
+    if backend not in BACKENDS:
+        raise ValueError(f"backend must be one of {BACKENDS}, not {backend!r}")
+
+
+def compile_update(
+    functions: Sequence[BooleanFunction],
+    python_lines: Callable[[], list[str]],
+    optimize: bool = True,
+    backend: str = "llvm",
+    opt_level: int | None = None,
+) -> CompiledUpdate:
+    """Compile an update, one function per bit, into a `CompiledUpdate`.
+
+    :param functions: Bit `i`'s next value is `functions[i]` of the current state.
+    :type functions: Sequence[BooleanFunction]
+    :param python_lines: Gives the update as generated Python statements reading
+        `curr_state` and writing `next_state`, for the numba backend.
+    :type python_lines: Callable[[], list[str]]
+    :param optimize: Whether to compile the update rewritten by
+        `Optimization.optimize` where that saves operations.
+    :type optimize: bool
+    :param backend: "llvm", or "numba" to compile generated Python as before.
+        The LLVM backend falls back to numba for a node it cannot lower.
+    :type backend: str
+    :param opt_level: LLVM's optimization level, 0 to 3; None chooses 3, or 0
+        for an update of more than `FAST_COMPILE_ABOVE` gates.
+    :type opt_level: int | None
+    :return: The handle.
+    :rtype: CompiledUpdate
+    """
+    _check_backend(backend)
+    size = len(functions)
+    if backend == "llvm":
+        try:
+            program = Lowering.lower(Lowering.choose_functions(functions, optimize), size)
+        except Lowering.Unsupported as reason:
+            log.debug("Compiling the update with numba: %s", reason)
+        else:
+            if program.width != size:
+                raise ValueError(f"the update reads bit {program.width - 1} of a {size}-bit state")
+            level = _opt_level(program, opt_level)
+            engine, addresses = LLVM.compile_ir([LLVM.update_ir(program, "update")], ["update"], level)
+            return CompiledUpdate(size, program, "llvm", level, engine, addresses["update"])
+    callback, address = NumbaBackend.compile_update(python_lines(), size)
+    return CompiledUpdate(size, None, "numba", 0, callback, address)
+
+
+def compile_function(
+    function: BooleanFunction,
+    python_lines: Callable[[], list[str]],
+    optimize: bool = True,
+    backend: str = "llvm",
+    opt_level: int | None = None,
+) -> CompiledFunction:
+    """Compile one Boolean function into a `CompiledFunction`.
+
+    :param function: The function.
+    :type function: BooleanFunction
+    :param python_lines: Gives the function as generated Python statements
+        reading `array` and assigning `output`, for the numba backend.
+    :type python_lines: Callable[[], list[str]]
+    :param optimize: Whether to compile the function rewritten by
+        `Optimization.optimize` where that saves operations.
+    :type optimize: bool
+    :param backend: "llvm", or "numba" to compile generated Python as before.
+        The LLVM backend falls back to numba for a node it cannot lower.
+    :type backend: str
+    :param opt_level: LLVM's optimization level, 0 to 3; None chooses 3, or 0
+        for a function of more than `FAST_COMPILE_ABOVE` gates.
+    :type opt_level: int | None
+    :return: The handle.
+    :rtype: CompiledFunction
+    """
+    _check_backend(backend)
+    if backend == "llvm":
+        try:
+            program = Lowering.lower(Lowering.choose_functions([function], optimize), 0)
+        except Lowering.Unsupported as reason:
+            log.debug("Compiling the function with numba: %s", reason)
+        else:
+            level = _opt_level(program, opt_level)
+            engine, addresses = LLVM.compile_ir([LLVM.function_ir(program, "function")], ["function"], level)
+            return CompiledFunction(program.width, program, "llvm", level, engine, addresses["function"])
+    width = 1 + max((node.index for node in function.postorder() if type(node) is VAR), default=-1)
+    callback, address = NumbaBackend.compile_function(python_lines(), width)
+    return CompiledFunction(width, None, "numba", 0, callback, address)

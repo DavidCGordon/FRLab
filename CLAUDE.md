@@ -132,12 +132,12 @@ branches, `W291`/`W293` in the files whose docstrings and templates hold
 whitespace we chose not to change (fixing it changes the strings' values), `F401` in `__init__.py`
 because re-exports are the mechanism, `I001` in `__init__.py` because an
 `__init__`'s import order is its load order and some of them depend on it,
-`S102` in the two codegen files because they exec source this library just
+`S102` in the numba backend because it execs source this library just
 emitted. Everything else is a live finding.
 
 Imports are grouped by layer, not lumped together as first-party: standard
-library, third-party, then the package root, `BooleanLogic`, registers
-(`FeedbackFunctions`, `FeedbackRegister`), `Tools`, and `Cryptanalysis`, each
+library, third-party, then the package root, `BooleanLogic`, `Compilation`,
+registers (`FeedbackFunctions`, `FeedbackRegister`), `Tools`, and `Cryptanalysis`, each
 group sorted and separated by a blank line. The groups are declared in
 `[tool.ruff.lint.isort]`, so `ruff check --select I --fix` produces them; a
 new internal subpackage needs a section there or it falls into the catch-all

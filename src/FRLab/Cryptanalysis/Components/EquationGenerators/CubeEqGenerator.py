@@ -1,6 +1,5 @@
 import time
 from collections.abc import Iterator
-from typing import Any
 
 import numba
 import numpy as np
@@ -17,10 +16,7 @@ from FRLab.Cryptanalysis.Components.EquationGenerators._utils import normalize_o
 log = get_logger(__name__)
 
 u8 = nb_types.uint8
-i64 = nb_types.int64
 u64 = nb_types.uint64
-feedback_function_type = nb_types.FunctionType(u8[:](u8[:]))
-output_function_type = nb_types.FunctionType(u8(u8[:]))
 
 def get_var_map(
     feedback_fn,
@@ -160,11 +156,11 @@ def CubeEqGenerator(
         for v in comb:
             curr_states[idx,v] = 1
 
-    # create array to hold evaluations for reuse:
+    # create array to hold evaluations for reuse; each compiled function takes
+    # the whole batch of states at once, one state per row:
     evaluations = np.zeros([len(var_map),len(output_fn_list)], dtype='uint8')
-    for fn_idx in range(len(output_fn_list)):
-        for comb,idx in var_map.items():
-            evaluations[idx,fn_idx] = output_fn_list[fn_idx](curr_states[idx])
+    for fn_idx, compiled_output in enumerate(output_fn_list):
+        evaluations[:, fn_idx] = compiled_output(curr_states)
 
     # a generator runs inside its caller's loop, so it logs lines rather than
     # opening a stage of its own
@@ -189,71 +185,11 @@ def CubeEqGenerator(
             yield eq_vec[0]
 
 
-        # update the current states and evaluations:
-        prev_states,curr_states = update_states(
-            feedback_fn,prev_states,curr_states
-        )
-
-        for fn_idx, output_fn in enumerate(output_fn_list):
-            evaluations = update_evals(
-                fn_idx, output_fn, curr_states, evaluations
-            )
-
-# update prev and current state arrays using the feedback fn:
-@numba.njit(nb_types.Tuple((u8[:,:],u8[:,:]))(feedback_function_type,u8[:,:],u8[:,:]))
-def update_states(
-    feedback_fn: Any,
-    prev_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]],
-    curr_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-) -> tuple[
-    np.ndarray[tuple[int,int],np.dtype[np.uint8]],
-    np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-]:
-    """Update all of the states using the feedback function
-
-    :param feedback_fn: The Feedback Function used to update the states
-    :type feedback_fn: FeedbackFunction (compiled)
-    :param prev_states: An array holding the previous state values
-    :type prev_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-    :param curr_states: An array to write the updated states to
-    :type curr_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-    :return: The updated previous and current state arrays
-    :rtype: tuple[
-        np.ndarray[tuple[int,int],np.dtype[np.uint8]],
-        np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-        ]
-    """
-    prev_states, curr_states = curr_states, prev_states
-    for i in range(len(curr_states)):
-        curr_states[i] = feedback_fn(prev_states[i])
-
-    return prev_states, curr_states
-
-# update the evaluations array using a specifc output fn:
-@numba.njit((u8[:,:])(i64,output_function_type,u8[:,:],u8[:,:]))
-def update_evals(
-    fn_idx: int,
-    output_fn: Any,
-    curr_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]],
-    evals: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-) -> np.ndarray[tuple[int,int],np.dtype[np.uint8]]:
-    """Update the evaluations array from the state array.
-
-    :param fn_idx: the index representing which output function we are using
-    :type fn_idx: int
-    :param output_fn: the output function used to get the evaluation from the state
-    :type output_fn: BooleanFunction (compiled)
-    :param curr_states: the array of states to read from
-    :type curr_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-    :param evals: the array of evaluations to write to
-    :type evals: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-    :return: the updated array of evaluations
-    :rtype: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-    """
-    for idx in range(len(curr_states)):
-        evals[idx,fn_idx] = output_fn(curr_states[idx])
-
-    return evals
+        # update the current states and evaluations, the whole batch per call:
+        prev_states, curr_states = curr_states, prev_states
+        feedback_fn(prev_states, out=curr_states)
+        for fn_idx, compiled_output in enumerate(output_fn_list):
+            evaluations[:, fn_idx] = compiled_output(curr_states)
 
 # use the subcomb data to combine evaluations:
 @numba.njit(u8[:,:](u8[:,:],u8[:,:],u64[:],u64[:],u64[:,:]))

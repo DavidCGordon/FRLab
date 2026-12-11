@@ -2,11 +2,11 @@ from collections.abc import Iterator
 from copy import deepcopy
 from typing import Any, Self
 
-import numba
 import numpy as np
-from numba.core import types as nb_types
 
 from FRLab.JSON_Serialization import Serializable
+
+from FRLab.Compilation import Drivers
 
 from FRLab.FeedbackFunctions import FeedbackFunction
 
@@ -170,7 +170,7 @@ class FeedbackRegister(Serializable):
         what they are doing.
         """
         self._state, self._prev_state = self._prev_state, self._state
-        self.fn._compiled_inplace(self._prev_state,self._state)
+        Drivers.step(self.fn._compiled._address, self._prev_state, self._state)
 
     def _clock_uncompiled(self):
         """The uncompiled branch of the `clock` method.
@@ -260,14 +260,9 @@ class FeedbackRegister(Serializable):
         :yield: Yields self on each clock cycle
         :rtype: FeedbackRegister
         """
-        # This is here so you can call this branch directly from the object
-        # The main implementation is below, outside of the class
-        for _ in _run_compiled_(
-            self._state,
-            self._prev_state,
-            self.fn._compiled_inplace,
-            limit
-        ):
+        # The clocks happen inside a compiled generator, which updates the
+        # register's two arrays in place (`Compilation.Drivers.run`).
+        for _ in Drivers.run(self._state, self._prev_state, self.fn._compiled._address, limit):
             yield self
 
     def _run_uncompiled(self, limit: int | None = None) -> Iterator["FeedbackRegister"]:
@@ -379,7 +374,8 @@ class FeedbackRegister(Serializable):
     def _period_compiled_unsafe(self, limit: int) -> tuple[int,int] | None:
         """The compiled, unsafe branch of the period function
 
-        This branch is numba compiled, and implements a naive loop, searching for
+        This branch runs a compiled loop (`Compilation.Drivers.period_unsafe`)
+        calling the compiled update, and implements a naive loop, searching for
         repeated states. If the feedback is non-bijective, it may fail and falsly
         report None, even if the limit is much higher than the actual period.
 
@@ -390,19 +386,13 @@ class FeedbackRegister(Serializable):
             or `None` if the method fails.
         :rtype: tuple[int,int] | None
         """
-
-        # This is here so you can call this branch directly from the object
-        # The main implementation is below, outside of the class
-        return _period_compiled_unsafe_(
-            self._state,
-            self.fn._compiled_inplace,
-            limit
-        )
+        return Drivers.period_unsafe(np.ascontiguousarray(self._state), self.fn._compiled._address, limit)
 
     def _period_compiled_safe(self,limit: int) -> tuple[int,int] | None:
         """The compiled, safe branch of the period function
 
-        This branch is numba compiled, and implements Brent's cycle-finding algorithm.
+        This branch runs a compiled loop (`Compilation.Drivers.period_safe`)
+        calling the compiled update, and implements Brent's cycle-finding algorithm.
         This safely handles non-bijective, feedback, and will simply report the preperiod
         in addition to the period. This is the default branch for `period`.
 
@@ -412,13 +402,7 @@ class FeedbackRegister(Serializable):
         :return: Either a tuple containing the period and preperiod, or `None` if the method fails.
         :rtype: tuple[int,int] | None
         """
-        # This is here so you can call  this branch directly from the object
-        # The main implementation is below, outside of the class
-        return _period_compiled_safe_(
-            self._state,
-            self.fn._compiled_inplace,
-            limit
-        )
+        return Drivers.period_safe(np.ascontiguousarray(self._state), self.fn._compiled._address, limit)
 
     def _period_uncompiled_unsafe(self,limit: int) -> tuple[int,int] | None:
         """The uncompiled, unsafe branch of the period function
@@ -618,184 +602,3 @@ class FeedbackRegister(Serializable):
             else:
                 setattr(new_obj,key,value)
         return new_obj
-
-# FULLY COMPILED IMPLEMENTATIONS FOR PERIOD AND RUN:
-#
-# Each loop is compiled once, for every register, from a declared signature:
-# the update function arrives as a pointer of type `update_type`. Dropping the
-# signatures makes numba compile a loop per feedback function and inline the
-# update into it. That was tried and taken out again; the measurements and the
-# reasons are in docs/architecture/registers/Compiled Evaluation.md section 3.
-u8 = nb_types.uint8
-u64 = nb_types.uint64
-output_type = nb_types.Optional(nb_types.Tuple([u64,u64]))
-update_type = nb_types.FunctionType(numba.void(u8[:],u8[:]))
-
-@numba.njit(nb_types.boolean(u8[:], u8[:]))
-def _same_state(a, b):
-    """Whether two states are equal, stopping at the first bit that differs.
-
-    `np.all(a == b)` computes the same thing, but builds a temporary array on
-    every call. In the period loops that cost 80-120 ns per clock, several
-    times the update itself; two different states usually differ within the
-    first byte or two, so this returns almost at once.
-    """
-    for i in range(len(a)):
-        if a[i] != b[i]:
-            return False
-    return True
-
-@numba.njit(output_type(u8[:], update_type, u64))
-def _period_compiled_unsafe_(state, update_fn, limit: int) -> tuple[int,int] | None:
-    """The compiled, unsafe branch of the period function
-
-    This branch is numba compiled, and implements a naive loop, searching for
-    repeated states. If the feedback is non-bijective, it may fail and falsly
-    report None, even if the limit is much higher than the actual period.
-
-    :param limit: The maximum number of cycles to loop through. The default
-        passed in the `period` method is 2^26
-    :type limit: int
-    :return: Either a tuple containing the period and preperiod (always 0 for this branch),
-        or `None` if the method fails.
-    :rtype: tuple[int,int] | None
-    """
-    prev_state = np.zeros_like(state)
-    init_state = state.copy()
-    state = state.copy()
-
-    # compiled clock inlined:
-    state, prev_state = prev_state, state
-    update_fn(prev_state,state)
-
-    for count in range(1,limit+1):
-        if _same_state(state, init_state):
-            return (count,0)
-
-        # compiled clock inlined:
-        state, prev_state = prev_state, state
-        update_fn(prev_state,state)
-    return None
-
-@numba.njit(output_type(u8[:], update_type, u64))
-def _period_compiled_safe_(state, update_fn, limit: int) -> tuple[int,int] | None:
-    """The compiled, safe branch of the period function
-
-    This branch is numba compiled, and implements Brent's cycle-finding algorithm.
-    This safely handles non-bijective, feedback, and will simply report the preperiod
-    in addition to the period. This is the default branch for `period`.
-
-    :param limit: The maximum number of cycles to loop through. The default
-        passed in the `period` method is 2^25
-    :type limit: int
-    :return: Either a tuple containing the period and preperiod, or `None` if the method fails.
-    :rtype: tuple[int,int] | None
-    """
-
-    # Source: slightly modified version of wikipedia's
-    # implementation of Brent's algorithm
-    slow_state = state.copy()
-    fast_state = state.copy()
-    slow_prev_state = np.zeros_like(state)
-    fast_prev_state = np.zeros_like(state)
-
-    #fast.clock_compiled() inlined:
-    fast_state, fast_prev_state = fast_prev_state, fast_state
-    update_fn(fast_prev_state,fast_state)
-
-    period = 1
-    power = 1
-
-    while not _same_state(slow_state, fast_state):
-        if power == period:  # time to start a new power of two?
-            slow_state = fast_state.copy()
-            period = 0
-            power *= 2
-
-        #fast.clock_compiled() inlined:
-        fast_state, fast_prev_state = fast_prev_state, fast_state
-        update_fn(fast_prev_state,fast_state)
-        period += 1
-
-        if period > limit:
-            return None
-
-    # Find the position of the first repetition of length λ
-    slow_state = state.copy()
-    fast_state = state.copy()
-    for i in range(period):
-        #fast.clock_compiled() inlined:
-        fast_state, fast_prev_state = fast_prev_state, fast_state
-        update_fn(fast_prev_state,fast_state)
-    # The distance between the hare and tortoise is now λ.
-    # Next, the hare and tortoise move at same speed until they agree
-    preperiod = 0
-    while not _same_state(slow_state, fast_state):
-        #slow.clock_compiled() inlined:
-        slow_state, slow_prev_state = slow_prev_state, slow_state
-        update_fn(slow_prev_state,slow_state)
-        #fast.clock_compiled() inlined:
-        fast_state, fast_prev_state = fast_prev_state, fast_state
-        update_fn(fast_prev_state,fast_state)
-        preperiod += 1
-
-    return period, preperiod
-
-@numba.njit(numba.void(u8[:],u8[:],update_type,nb_types.Optional(u64)))
-def _run_compiled_(
-    state: np.ndarray,
-    prev_state: np.ndarray,
-    update_fn: Any,
-    limit: int | None = None
-) -> Iterator[Any]:
-    """The compiled branch of the `run` method.
-
-    As this is the much faster variant, it is the default. When called
-    directly it has no input validation, and the responsibility to validate
-    that the function is compiled is on the programmer. When routed through
-    the generic compile method this is not the case, but when calling this
-    branch directly for performance reasons we trust the programmer to know
-    what they are doing. Other than this difference, the behavior is the same as `run`:
-
-    If no limit is passed, the returned iterator will be infinite, and is expected that 
-    the user will break the iteration on their end (to avoid an infinite loop).
-
-    If a limit is passed, that many cycles will be returned, counting the initial state
-    and excluding the final state. This matches the convention of many other iterators (e.g.
-    `range`) to include the start and exclude the end of iteration, and allows seamless connection
-    of loops. This is very natural once you get used to it, but worth noting for beginners, as it
-    may not be immediately obvious. 
-    
-    For example, consider `register.run(n)`: this will iterate through the initial state of the 
-    register and the next `n-1` states which follow it. If you index the states with the initial
-    state being time `0`, then this is states `0` to `n-1`. The registers state after this will be
-    the `nth` state, which was not returned in the loop; if another call to `run` is made, this
-    current state will be the first one yielded, making multiple calls work together as expected.
-
-    :param limit: the limit on the number of states to iterate through
-    :type limit: int | None
-    :yield: Yields self on each clock cycle
-    :rtype: FeedbackRegister
-    """
-    if limit == None:
-        # maximum counter allowed - should be more than enough
-        for i in range(2**63-1):
-            yield
-
-            # XOR swap (can't swap pointers on object so swap values in place)
-            for j in range(len(state)):
-                state[j] ^= prev_state[j]
-                prev_state[j] ^= state[j]
-                state[j] ^= prev_state[j]
-            update_fn(prev_state,state)
-
-    else:
-        for i in range(limit):
-            yield
-
-            # XOR swap (can't swap pointers on object so swap values in place)
-            for j in range(len(state)):
-                state[j] ^= prev_state[j]
-                prev_state[j] ^= state[j]
-                state[j] ^= prev_state[j]
-            update_fn(prev_state,state)

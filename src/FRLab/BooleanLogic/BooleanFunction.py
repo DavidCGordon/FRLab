@@ -9,8 +9,6 @@ and how subfunctions and overrides become separate assignments.
 from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import Any, Protocol, Self
 
-from numba import njit  # noqa: F401 -- used by the source compile() execs
-
 from FRLab.JSON_Serialization import Serializable
 
 from FRLab.BooleanLogic.Latex import LatexStyle, LatexTerm, fill_template
@@ -1167,37 +1165,51 @@ class BooleanFunction(Serializable):
             values[node] = node._eval_ANF(values, array)
         return values[self]
 
-    def compile(self) -> Any:
-        """Just-In-Time compiles a given function, enabling faster evaluation.
+    def compile(self,
+        optimize: bool = True,
+        backend: str = "llvm",
+        opt_level: int | None = None
+    ) -> Any:
+        """Compile the function to machine code, enabling faster evaluation.
 
-        Generates the function as a python function and compiles it with numba's njit
-        functionality. The code compiled is `generate_python(optimize=True)`: an
-        optimized form of the function where that saves operations, and the
-        function as written otherwise. The resulting function is then both stored inside the function's
-        `_compiled` field, and also returned, allowing for immediate use. Any changes to
-        the function will not be reflected until the function is recompiled. Additionally,
-        due to the limitations of the numba jit compiler, this only works for evaluations
-        of integers in ndarrays, and not the more varied objects supported by `eval` and 
-        `eval_ANF`
+        The result is a `CompiledFunction`, stored as `_compiled` and returned
+        for immediate use. Called on a state, a one-dimensional `uint8` array of
+        bits, it returns the function's value as an int; called on an array with
+        one state per row, it returns a `uint8` array of one value per row.
+        Changes to the function take effect at the next `compile()`. Unlike
+        `eval` and `eval_ANF`, it evaluates only over bits.
 
-        :return: The compiled function. The return type is actually a numba CPUDispatcher,
-            but it is annotated as `Any` to avoid causing unwarranted type errors in downstream
-            applications.
+        The function is lowered gate by gate to LLVM IR and compiled for this
+        processor (docs/architecture/compilation/Compilation Design.md); a
+        function holding a node class other than the built-in gates, `VAR` and
+        a 0/1 `CONST` is compiled from `generate_python` with numba instead.
+
+        :param optimize: True (the default) compiles an optimized form of the
+            function where that saves operations (see `generate_python`).
+        :type optimize: bool
+        :param backend: "llvm" (the default), or "numba" to compile the
+            statements of `generate_python` with numba.
+        :type backend: str
+        :param opt_level: LLVM's optimization level, 0 to 3. None (the
+            default) chooses 3, or 0 for a function so large that optimizing it
+            would take longer than it saves.
+        :type opt_level: int | None
+        :return: The compiled function, a `FRLab.Compilation.CompiledFunction`,
+            annotated as `Any` because `Compilation` is built on this module.
         :rtype: Any
         """
-        self._compiled = None
-        python_body = "\n    ".join(self.generate_python(optimize=True))
+        # imported here: Compilation is built on this module
+        from FRLab.Compilation import compile_function
 
-        exec(f"""
-@njit(parallel=True)
-def _compiled(array):
-    {python_body}
-    return output
-self._compiled = _compiled
-""")
+        self._compiled = compile_function(
+            self,
+            lambda: self.generate_python(optimize=optimize),
+            optimize=optimize,
+            backend=backend,
+            opt_level=opt_level,
+        )
         return self._compiled
 
-    # Methods from BooleanANF.py:
     @classmethod
     def from_ANF(cls,
         anf: Any
@@ -1610,8 +1622,8 @@ self._compiled = _compiled
         to implement JSON serialization for a custom object.
 
         For `BooleanFunction` specifically, the `args` attribute is stored as a list of ids,
-        each pointing to a previously stored `BooleanFunction`. The `_compiled` function is 
-        hard to store (and easy to regenerate with `.compile()`), and so it is simply not stored,
+        each pointing to a previously stored `BooleanFunction`. The `_compiled` function is
+        machine code in this process (and easy to regenerate with `.compile()`), and so it is simply not stored,
         and is viewed as an acceptable loss. The rest of the attributes in `__dict__` are copied
         with no change.
         A field named in `_JSON_references` that holds a serializable object (such as a
@@ -1656,8 +1668,8 @@ self._compiled = _compiled
         and is decided by the class implementer.
 
         For `BooleanFunction` specifically, the `args` attribute is stored as a list of ids,
-        each pointing to a previously stored `BooleanFunction`. The `_compiled` function is 
-        hard to store (and easy to regenerate with `.compile()`), and so it is simply not stored,
+        each pointing to a previously stored `BooleanFunction`. The `_compiled` function is
+        machine code in this process (and easy to regenerate with `.compile()`), and so it is simply not stored,
         and is viewed as an acceptable loss. The rest of the attributes in `__dict__` are copied
         with no change.
         A field named in `_JSON_references` that holds a serializable object (such as a

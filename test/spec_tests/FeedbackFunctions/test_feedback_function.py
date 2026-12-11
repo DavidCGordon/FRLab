@@ -38,7 +38,7 @@ def test_copy_leaves_original_intact(copier):
     assert C.fn_list == original_nodes
     assert C._compiled is not None
 
-    # both run compiled: the copy shares the (immutable) numba dispatchers
+    # both run compiled: the copy shares the (immutable) compiled update
     FeedbackRegister(1, C).clock()
     FeedbackRegister(1, C2).clock()
 

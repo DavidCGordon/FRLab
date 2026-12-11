@@ -4,61 +4,83 @@ This document describes how a `FeedbackFunction` becomes machine code, how
 `FeedbackRegister` clocks with it, what each path costs, and why the compiled
 loops are written the way they are. That last part includes a design
 alternative, inlining the update into the loops, which was measured and
-rejected. Source: `FeedbackFunction.generate_python` / `compile` in
-`src/FRLab/FeedbackFunctions/FeedbackFunction.py`, and the loops at the end of
-`src/FRLab/FeedbackRegister.py`.
+rejected. Source: `FeedbackFunction.compile` in
+`src/FRLab/FeedbackFunctions/FeedbackFunction.py`, the package
+`src/FRLab/Compilation/` (lowering, backends, handles), and the loops in
+`src/FRLab/Compilation/Drivers.py`. The design of that package, and the work
+still to come in it, is in
+[Compilation Design](../compilation/Compilation%20Design.md).
 
-All timings here were measured 2026-10-01 on one Windows 11 development machine
-and are minima over repeated, interleaved runs. That machine's run-to-run noise
+Unless a figure says otherwise, the timings here were measured 2026-10-01, on
+the numba implementation that `Compilation` replaced, on one Windows 11
+development machine, and are minima over repeated, interleaved runs. That machine's run-to-run noise
 is about ±7% at these durations, and its speed drifted by a factor of two or
 more between sessions, so compare figures within a table, not across tables.
 
-## 1. From `fn_list` to compiled functions
+## 1. From `fn_list` to a compiled update
 
-`FeedbackFunction.compile()` wraps the statements of
-`generate_python(optimize=True)` in two functions and hands each to
-`numba.njit`:
+`FeedbackFunction.compile()` lowers `fn_list` to a straight-line program of
+two-input operations (`Compilation.Lowering`), emits it as LLVM IR, and
+compiles that for the host processor with llvmlite (`Compilation.Backends.LLVM`).
+The update compiled is the one `generate_python(optimize=True)` would write:
+the optimized form when it saves operations
+([Logic Optimization](../boolean-logic/Logic%20Optimization.md) §6), and
+otherwise each bit as it stands in `fn_list`. The result is a `CompiledUpdate`
+handle, stored as `_compiled`:
 
 - `_compiled(state)` returns the next state as a new array;
-- `_compiled_inplace(state, buffer)` writes the next state into `buffer`.
+- `_compiled(state, out=buffer)` writes it into `buffer`, which must not
+  overlap `state`;
+- `_compiled(states)`, on a two-dimensional array with one state per row,
+  returns the next state of every row (section 4).
 
-The state is one `uint8` per bit. `generate_python` and its `optimize` flag are
-described in [Logic Optimization](../boolean-logic/Logic%20Optimization.md) §6: the optimized
-form is used when it saves operations, and otherwise each bit is written as it
-stands in `fn_list`. numba compiles lazily, so the cost of compiling is paid on
-the first call of each function, not in `compile()`.
+The state is one `uint8` per bit. Compilation happens in `compile()` itself.
+An update holding a node class other than the built-in gates, `VAR` and a 0/1
+`CONST` cannot be lowered, and is compiled from the statements of
+`generate_python` with numba instead (`Compilation.Backends.Numba`), behind the
+same handle; `compile(backend="numba")` chooses that path for any update.
 
-`BooleanFunction.compile()` does the same for a single function, giving
-`_compiled(array)`.
+`BooleanFunction.compile()` does the same for a single function, giving a
+`CompiledFunction`: `_compiled(array)` returns one bit as an `int`, and on a
+two-dimensional array one bit per row.
 
 ## 2. How a register clocks
 
-`FeedbackRegister` keeps two buffers, `_state` and `_prev_state`, and swaps
-them on every clock so the update always reads one and writes the other. The
-generated code writes bits before it has finished reading, so the two must be
-distinct arrays; the swap guarantees it.
+`FeedbackRegister` keeps two buffers, `_state` and `_prev_state`, and the
+update always reads one and writes the other. The kernel writes bits before it
+has finished reading, so the two must be distinct arrays. `clock()` swaps the
+two references and calls the kernel; `run` keeps the arrays in place, copying
+the current state into `_prev_state` and writing its successor back into
+`_state`, so the arrays a caller holds stay the register's current and
+previous states at every yield.
 
 | Method | What runs | Cost per clock |
 |--------|-----------|----------------|
-| `clock()` | A Python call into `_compiled_inplace` | Dominated by the Python call |
-| `run(n)` | A numba generator that clocks and yields to Python each cycle | About 2 µs (1.7 to 2.6 measured), almost all of it Python resuming the generator |
+| `clock()` | A Python call into `Drivers.step`, which calls the kernel by address | Dominated by the Python call: 40 to 48 ns in the `registers.clock_calls` benchmarks |
+| `run(n)` | A compiled generator (`Drivers.run`) that clocks and yields to Python each cycle | 50 to 66 ns per state for an empty loop body, in the `registers.run_compiled` benchmarks |
 | `period()` | A loop compiled as a whole (section 3) | Tens of nanoseconds |
 
-`run` hands control back to Python once per clock, which costs roughly a
-hundred times what the update does. Nothing about the update's code changes
+The two benchmark figures were measured 2026-12-11 on the development machine
+of [Measurements](../compilation/compilation-design/Measurements.md); the
+numba implementation measured the same within 12% on both.
+
+`run` hands control back to Python once per clock, which costs several times
+what the update does. Nothing about the update's code changes
 that. Work that needs many clocks without Python seeing each state belongs in a
 compiled loop of its own, as `period` is.
 
 ## 3. The compiled loops
 
-`_period_compiled_unsafe_`, `_period_compiled_safe_` and `_run_compiled_` are
-module-level `@numba.njit` functions that take the register's
-`_compiled_inplace` as an argument. Each is declared with an explicit
-signature in which the update has the numba type
-`FunctionType(void(uint8[:], uint8[:]))`. numba therefore compiles each loop
-once, when the module is imported, and that one compiled loop serves every
-register: the update arrives as a pointer to a function, and each clock is a
-call through it.
+`Drivers.period_unsafe`, `Drivers.period_safe` and `Drivers.run` are
+`@numba.njit` functions that take the address of the register's kernel as an
+integer, and call through it with an intrinsic (`_call_into`) that converts
+the integer to a function pointer. Each is declared with an explicit
+signature and cached on disk, so it is compiled once, not per register, and
+that one compiled loop serves every register: the update arrives as a pointer
+to a function, and each clock is a call through it. Before `Compilation`, the
+loops were in `FeedbackRegister.py` and took the numba-compiled update as an
+argument of type `FunctionType(void(uint8[:], uint8[:]))`; the design, and the
+measurements below, are of that form.
 
 ### The state comparison does not allocate
 
@@ -170,23 +192,30 @@ stream:
 | The whole state packed into one 64-bit word, parity by shifts | 6.6 |
 | Bit-sliced: each array element a 64-bit word carrying 64 registers | 6.3, or 0.098 per register |
 
-The possible improvements are these. None of them is implemented:
+The possible improvements are these:
 
-- **Bit-slicing.** The generated code is `&`, `^` and `|` on array elements,
-  so it works unchanged if each element is a 64-bit word holding one bit from
-  each of 64 independent registers. One pass then clocks 64 registers. It
-  needs `uint64` state arrays and NOT written as a bitwise complement, where
-  `generate_python` now writes `1 - x`. It helps workloads that clock many
-  states (cube sums, guess verification) and not `period`, which follows one.
+- **Bit-slicing.** Implemented for batches. A program of `&`, `^` and `|` works
+  unchanged if each operand is a word holding one bit from each of many
+  independent states, with NOT written as XOR with the all-ones word. The
+  LLVM backend compiles such a kernel over blocks of $`64 W`$ states, $`W`$
+  being the number of 64-bit words in the processor's widest vector register,
+  and a `CompiledUpdate` or `CompiledFunction` called on a two-dimensional
+  array uses it when the batch fills a block and the kernel's gate count
+  exceeds the number of bits it reads and writes, since the transposition into
+  and out of the sliced layout costs about one operation per bit moved. It
+  helps workloads that clock many states (cube sums, guess verification) and
+  not `period`, which follows one.
 - **Packed state.** One word per register removes the per-bit loads and
   stores. The measurement above used a shift-based parity and came out level
   with the inlined byte version; a population-count instruction would do
   better, but that was not measured.
 - **Inlining the update into the loops.** Measured and rejected; see section 3.
-- **The cube equation generator's loops.**
-  `Cryptanalysis/Components/EquationGenerators/CubeEqGenerator.py` clocks with
-  `_compiled`, which allocates a new array per clock where `_compiled_inplace`
-  would not. The effect has not been measured.
+- **The cube equation generator's loops.** Done:
+  `Cryptanalysis/Components/EquationGenerators/CubeEqGenerator.py` clocks its
+  whole batch of states with one call, `feedback_fn(prev_states, out=curr_states)`,
+  and evaluates each output function on the batch the same way. The
+  `equations.generate_cube_equations` benchmark went from 199.9 ms to 49.7 ms
+  with the rest of this change.
 
 Cache layout is not a factor at these sizes: a register's state is tens of
 bytes and stays in the first-level cache.

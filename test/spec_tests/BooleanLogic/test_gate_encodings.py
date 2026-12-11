@@ -2,8 +2,9 @@
 
 A gate is defined by `eval`, and three other paths each claim to compute the
 same function: the Tseytin clauses `sat()` and `enum_models()` reason over,
-the Python that `compile()` generates and numba compiles, and the C and VHDL
-backends. Nothing forces them to agree -- each gate implements each path
+the gate-by-gate lowering `compile()` hands to LLVM, the Python that
+`generate_python` writes and `compile(backend="numba")` compiles, and the C
+and VHDL backends. Nothing forces them to agree -- each gate implements each path
 separately -- so these tests compare every path against `eval`, gate by gate
 and arity by arity.
 
@@ -68,22 +69,23 @@ def test_nested_gates_are_equivalent_to_their_anf():
 
 # ── generated code agrees with eval ──────────────────────────────────────────
 
+@pytest.mark.parametrize("backend", ["llvm", "numba"])
 @pytest.mark.parametrize("arity", [1, 2, 3, 4])
 @pytest.mark.parametrize("gate", _GATES, ids=_GATE_IDS)
-def test_compiled_gate_agrees_with_eval(gate, arity):
-    """`compile()` runs the generated Python through numba, so this covers
-    `_generate_python` as well as the compiled path."""
+def test_compiled_gate_agrees_with_eval(gate, arity, backend):
+    """The LLVM backend lowers each gate itself; the numba backend compiles the
+    generated Python, so with it this covers `_generate_python` as well."""
     fn = gate(*[VAR(i) for i in range(arity)])
-    compiled = fn.compile()
+    compiled = fn.compile(backend=backend)
     for bits in itertools.product([0, 1], repeat=arity):
-        # uint8 arrays, as registers pass their state -- a Python list goes
-        # through numba's deprecated reflected-list path
+        # uint8 arrays, as registers pass their state
         assert int(compiled(np.array(bits, dtype=np.uint8))) == int(fn.eval(list(bits))), (
-            f"{gate.__name__} of {arity}: compiled differs from eval at {bits}"
+            f"{gate.__name__} of {arity}: compiled ({backend}) differs from eval at {bits}"
         )
 
-def test_compiled_not_agrees_with_eval():
-    compiled = NOT(VAR(0)).compile()
+@pytest.mark.parametrize("backend", ["llvm", "numba"])
+def test_compiled_not_agrees_with_eval(backend):
+    compiled = NOT(VAR(0)).compile(backend=backend)
     assert [int(compiled(np.array([b], dtype=np.uint8))) for b in (0, 1)] == [1, 0]
 
 @pytest.mark.parametrize(("gate", "expected"), [

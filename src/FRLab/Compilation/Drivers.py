@@ -1,0 +1,236 @@
+"""Drivers: compiled loops that apply a kernel many times, called by address.
+
+A kernel is machine code with a C signature, produced by either backend
+(`Backends.LLVM` or `Backends.Numba`), and known to the drivers only by its
+address. Each driver is a numba function with a declared signature, compiled
+once and cached on disk, that takes that address as an integer and calls the
+kernel through it (`_call_into`, `_call_value`). One compiled driver therefore
+serves every register, and no driver is recompiled for a new kernel.
+
+Calls from Python into a kernel go through these numba functions rather than
+ctypes: in the measurements of
+docs/architecture/compilation/compilation-design/Measurements.md (Table 3) a
+call through numba cost about 166 ns from Python against about 1.4 µs through
+ctypes.
+
+The period searches are the loops `FeedbackRegister` used before this package,
+with the update called by address: an unsafe search for the first repeat of
+the starting state, and Brent's cycle detection (`Brent1980`), which also
+finds the preperiod (docs/architecture/registers/Compiled Evaluation.md §3).
+"""
+import numpy as np
+from llvmlite import ir
+from numba import njit, types
+from numba.extending import intrinsic
+
+u8 = types.uint8
+u64 = types.uint64
+intp = types.intp
+_period_result = types.Optional(types.Tuple([u64, u64]))
+
+
+@intrinsic
+def _call_into(typingctx, address, source, target):
+    """Call `void k(const void *source, void *target)` at `address` on two arrays' data."""
+    signature = types.void(address, source, target)
+
+    def codegen(context, builder, sig, args):
+        byte_pointer = ir.IntType(8).as_pointer()
+        source_data = context.make_array(sig.args[1])(context, builder, value=args[1]).data
+        target_data = context.make_array(sig.args[2])(context, builder, value=args[2]).data
+        kernel_type = ir.FunctionType(ir.VoidType(), [byte_pointer, byte_pointer])
+        kernel = builder.inttoptr(args[0], kernel_type.as_pointer())
+        builder.call(kernel, [builder.bitcast(source_data, byte_pointer),
+                              builder.bitcast(target_data, byte_pointer)])
+        return context.get_dummy_value()
+
+    return signature, codegen
+
+
+@intrinsic
+def _call_value(typingctx, address, source):
+    """Call `u8 k(const void *source)` at `address` on an array's data, and return its result."""
+    signature = types.uint8(address, source)
+
+    def codegen(context, builder, sig, args):
+        byte_pointer = ir.IntType(8).as_pointer()
+        source_data = context.make_array(sig.args[1])(context, builder, value=args[1]).data
+        kernel_type = ir.FunctionType(ir.IntType(8), [byte_pointer])
+        kernel = builder.inttoptr(args[0], kernel_type.as_pointer())
+        return builder.call(kernel, [builder.bitcast(source_data, byte_pointer)])
+
+    return signature, codegen
+
+
+@njit(types.void(intp, u8[::1], u8[::1]), cache=True)
+def step(address, state, out):
+    """Write the successor of `state` into `out`, which must be a different array."""
+    _call_into(address, state, out)
+
+
+@njit(u8[::1](intp, intp, u8[::1]), cache=True)
+def step_new(address, size, state):
+    """The successor of `state` as a new array, after checking its length."""
+    if state.shape[0] != size:
+        raise ValueError("the state's length is not the register's size")
+    out = np.empty(size, np.uint8)
+    _call_into(address, state, out)
+    return out
+
+
+@njit(u8(intp, intp, u8[::1]), cache=True)
+def evaluate(address, width, state):
+    """A function's value on `state`, after checking that `state` is long enough."""
+    if state.shape[0] < width:
+        raise ValueError("the state is shorter than the highest bit the function reads")
+    return _call_value(address, state)
+
+
+@njit(types.void(intp, u8[:, ::1], u8[:, ::1]), cache=True)
+def step_rows(address, states, out):
+    """Write the successor of each row of `states` into the same row of `out`."""
+    for row in range(states.shape[0]):
+        _call_into(address, states[row], out[row])
+
+
+@njit(types.void(intp, u8[:, ::1], u8[::1]), cache=True)
+def evaluate_rows(address, states, out):
+    """Write a function's value on each row of `states` into `out`."""
+    for row in range(states.shape[0]):
+        out[row] = _call_value(address, states[row])
+
+
+@njit(types.void(intp, intp, intp, u8[:, ::1], u8[:, ::1]), cache=True)
+def step_sliced(address, words, width, states, out):
+    """Apply a bit-sliced kernel to every row of `states`, writing row by row into `out`.
+
+    Rows are taken `64 * words` at a time. Bit `k` of row `r` of a group is
+    placed in bit `r mod 64` of word `r // 64` of input block `k`; the kernel
+    computes every output block at once, and output bit `j` of row `r` is read
+    back from the same position of block `j`. Bits of the state from `width`
+    on are not read by the kernel and are not transposed.
+    """
+    rows = states.shape[0]
+    outputs = out.shape[1]
+    lanes = 64 * words
+    blocks_in = np.zeros((width, words), np.uint64)
+    blocks_out = np.zeros((outputs, words), np.uint64)
+    for base in range(0, rows, lanes):
+        count = min(lanes, rows - base)
+        blocks_in[:, :] = 0
+        for r in range(count):
+            word = r >> 6
+            shift = np.uint64(r & 63)
+            row = states[base + r]
+            for k in range(width):
+                blocks_in[k, word] |= np.uint64(row[k] & 1) << shift
+        _call_into(address, blocks_in, blocks_out)
+        for r in range(count):
+            word = r >> 6
+            shift = np.uint64(r & 63)
+            for j in range(outputs):
+                out[base + r, j] = np.uint8((blocks_out[j, word] >> shift) & np.uint64(1))
+
+
+@njit(types.void(u8[::1], u8[::1], intp, types.Optional(u64)), cache=True)
+def run(state, prev_state, address, limit):
+    """A compiled generator: yield, then clock `state` in place, `limit` times or forever.
+
+    The register's arrays are updated in place, so the arrays its caller holds
+    as `_state` and `_prev_state` are the current and previous states at every
+    yield: the current state is copied into `prev_state`, and the kernel writes
+    its successor back into `state`. Resuming a compiled generator costs less
+    than a call from Python into a compiled function, which is why `run` is
+    this rather than a Python loop over `step`.
+    """
+    count = 0
+    while limit is None or count < limit:
+        yield
+        prev_state[:] = state
+        _call_into(address, prev_state, state)
+        count += 1
+
+
+@njit(types.boolean(u8[::1], u8[::1]), cache=True)
+def _same_state(a, b):
+    """Whether two states are equal, stopping at the first cell that differs.
+
+    `np.all(a == b)` builds a temporary array on every call, which cost more
+    than the update itself in the period loops
+    (docs/architecture/registers/Compiled Evaluation.md §3).
+    """
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            return False
+    return True
+
+
+@njit(_period_result(u8[::1], intp, u64), cache=True)
+def period_unsafe(state, address, limit):
+    """The first count of clocks after which the state repeats, searching up to `limit`.
+
+    The result is `(period, 0)`, or None if the starting state does not recur
+    within `limit` clocks, which happens for a register that is not a bijection
+    even when its period is shorter.
+    """
+    prev_state = np.zeros_like(state)
+    init_state = state.copy()
+    state = state.copy()
+
+    state, prev_state = prev_state, state
+    _call_into(address, prev_state, state)
+
+    for count in range(1, limit + 1):
+        if _same_state(state, init_state):
+            return (np.uint64(count), np.uint64(0))
+        state, prev_state = prev_state, state
+        _call_into(address, prev_state, state)
+    return None
+
+
+@njit(_period_result(u8[::1], intp, u64), cache=True)
+def period_safe(state, address, limit):
+    """The period and preperiod of the sequence of states, by Brent's cycle detection.
+
+    The result is `(period, preperiod)`, or None if no repeat is found within
+    `limit` clocks of the search's first phase.
+    """
+    slow_state = state.copy()
+    fast_state = state.copy()
+    slow_prev_state = np.zeros_like(state)
+    fast_prev_state = np.zeros_like(state)
+
+    fast_state, fast_prev_state = fast_prev_state, fast_state
+    _call_into(address, fast_prev_state, fast_state)
+
+    period = 1
+    power = 1
+
+    while not _same_state(slow_state, fast_state):
+        if power == period:  # time to start a new power of two
+            slow_state = fast_state.copy()
+            period = 0
+            power *= 2
+
+        fast_state, fast_prev_state = fast_prev_state, fast_state
+        _call_into(address, fast_prev_state, fast_state)
+        period += 1
+
+        if period > limit:
+            return None
+
+    # the first repeat: start both at the beginning, the fast one `period` ahead
+    slow_state = state.copy()
+    fast_state = state.copy()
+    for _ in range(period):
+        fast_state, fast_prev_state = fast_prev_state, fast_state
+        _call_into(address, fast_prev_state, fast_state)
+    preperiod = 0
+    while not _same_state(slow_state, fast_state):
+        slow_state, slow_prev_state = slow_prev_state, slow_state
+        _call_into(address, slow_prev_state, slow_state)
+        fast_state, fast_prev_state = fast_prev_state, fast_state
+        _call_into(address, fast_prev_state, fast_state)
+        preperiod += 1
+
+    return (np.uint64(period), np.uint64(preperiod))

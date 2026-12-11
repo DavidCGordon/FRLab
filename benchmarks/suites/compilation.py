@@ -1,4 +1,4 @@
-"""Compiling a feedback function's update to machine code with numba, for each
+"""Compiling a feedback function's update to machine code, for each
 kind of register, and with and without the logic optimization compile() does
 first."""
 from FRLab.FeedbackFunctions import FeedbackFunction
@@ -19,7 +19,7 @@ _BUILDERS = {
 }
 
 
-@benchmark("Build the {kind} register, compile its update with numba (optimize={optimize}), "
+@benchmark("Build the {kind} register, compile its update (optimize={optimize}), "
            "and clock it once, checked against the uncompiled clock.",
            cases={**{name: {"kind": name, "optimize": True} for name in _BUILDERS},
                   **{f"{name}_unoptimized": {"kind": name, "optimize": False}

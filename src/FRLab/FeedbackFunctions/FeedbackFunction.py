@@ -4,12 +4,6 @@ from copy import deepcopy
 from functools import cached_property
 from typing import Any, Self
 
-import numba
-
-# for compiling to python
-import numpy as np  # noqa: F401 -- used by the source compile() execs
-from numba.core import types as nb_types
-
 from FRLab.JSON_Serialization import Serializable
 
 from FRLab.BooleanLogic import VAR, BooleanANF, BooleanFunction
@@ -17,23 +11,19 @@ from FRLab.BooleanLogic.Latex import LatexStyle, fill_template, partial_name
 from FRLab.BooleanLogic.Optimization import operation_count
 from FRLab.BooleanLogic.Optimization import optimize as optimize_functions
 
-u8 = nb_types.u8
-void = nb_types.void
-
+from FRLab.Compilation import CompiledUpdate, compile_update
 
 
 class FeedbackFunction(Serializable):
     fn_list: list[BooleanFunction]
     size: int
-    _compiled: Any
-    _compiled_inplace: Any
+    _compiled: CompiledUpdate | None
 
     def __init__(self, fn_list):
         #convert update to a list of ANF<int> objects:
         self.fn_list = fn_list
         self.size = len(fn_list)
         self._compiled = None
-        self._compiled_inplace = None
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
         """Create a copy which shares no mutable state with the original.
@@ -41,9 +31,9 @@ class FeedbackFunction(Serializable):
         Every attribute is deep-copied through the shared `memo`, so anything
         reachable twice -- a node referenced by several bits, or an attribute
         pointing into `fn_list` -- is copied once and stays shared in the copy.
-        The compiled functions are the exception: they are immutable numba
-        dispatchers generated from `fn_list`, which the copy reproduces
-        exactly, so the copy shares them and runs compiled without recompiling.
+        The compiled update is the exception: it is immutable machine code
+        generated from `fn_list`, which the copy reproduces exactly, so the
+        copy shares it and runs compiled without recompiling.
 
         :param memo: The `copy.deepcopy` memo, mapping `id` of an original to its copy.
         :type memo: dict[int, Any]
@@ -53,7 +43,7 @@ class FeedbackFunction(Serializable):
         new_obj = object.__new__(type(self))
         memo[id(self)] = new_obj
         for name, value in self.__dict__.items():
-            if name in ('_compiled', '_compiled_inplace'):
+            if name == '_compiled':
                 new_obj.__dict__[name] = value
             else:
                 new_obj.__dict__[name] = deepcopy(value, memo)
@@ -181,9 +171,9 @@ class FeedbackFunction(Serializable):
         to implement JSON serialization for a custom object.
 
         For `FeedbackFunction` specifically, the `fn_list` attribute is stored as a list of ids,
-        each pointing to a previously stored `BooleanFunction`. The `_compiled` and `_compiled_inplace`
-        functions are hard to store (and easy to regenerate with `.compile()`), and so they are
-        simply not stored, and are viewed as an acceptable loss. The rest of the attributes in 
+        each pointing to a previously stored `BooleanFunction`. The compiled update, `_compiled`,
+        is machine code in this process (and easy to regenerate with `.compile()`), and so it is
+        simply not stored, and is viewed as an acceptable loss. The rest of the attributes in 
         `__dict__` are copied with no change. 
 
         :param node_ids: A dictionary which maps each object to a unique id.
@@ -199,8 +189,6 @@ class FeedbackFunction(Serializable):
                 # ignore the compiled version (not serializable)
         if '_compiled' in JSON_data:
             del JSON_data['_compiled']
-        if '_compiled_inplace' in JSON_data:
-            del JSON_data['_compiled_inplace']
 
         # cached_property results are stored in __dict__ alongside real
         # attributes, and several are ndarrays or other non-JSON types
@@ -224,9 +212,9 @@ class FeedbackFunction(Serializable):
         and is decided by the class implementer.
 
         For `FeedbackFunction` specifically, the `fn_list` attribute is stored as a list of ids,
-        each pointing to a previously stored `BooleanFunction`. The `_compiled` and `_compiled_inplace`
-        functions are hard to store (and easy to regenerate with `.compile()`), and so they are
-        simply not stored, and are viewed as an acceptable loss. The rest of the attributes in 
+        each pointing to a previously stored `BooleanFunction`. The compiled update, `_compiled`,
+        is machine code in this process (and easy to regenerate with `.compile()`), and so it is
+        simply not stored, and is viewed as an acceptable loss. The rest of the attributes in 
         `__dict__` are copied with no change. 
 
         :param object_data: A dictionary which contains the fields and data of the
@@ -466,7 +454,7 @@ end run;
         The statements read the current state from the array `array_name` and
         write bit i of the next state to `output_name[i]`, highest bit first.
         They use only `^`, `&`, `|` and `1 - x`, so they are valid numba code
-        over integer bits; `compile` is built on this. The two arrays must be
+        over integer bits; `compile` falls back on this. The two arrays must be
         distinct, since bits are written before all of them have been read.
 
         :param output_name: The name of the array the next state is written to.
@@ -510,44 +498,50 @@ end run;
                     overrides[node] = f"fn_{i}_{j+1}"
         return lines
 
-    def compile(self, optimize: bool = True):
-        """Compile the update with numba, and return the compiled function.
+    def compile(self,
+        optimize: bool = True,
+        backend: str = "llvm",
+        opt_level: int | None = None
+    ) -> CompiledUpdate:
+        """Compile the update to machine code, and return the compiled update.
 
-        Two functions are built and stored: `_compiled(state)` returns the next
-        state as a new array, and `_compiled_inplace(state, buffer)` writes it
-        into `buffer`, which is what `FeedbackRegister` clocks with. Both are
-        the statements of `generate_python`, wrapped in a function.
+        The result is a `CompiledUpdate`, stored as `_compiled`, which
+        `FeedbackRegister` clocks, runs and finds periods with. Called on a
+        state, a one-dimensional `uint8` array, it returns the next state;
+        called on an array with one state per row, it returns the next state
+        of each row; `out=` writes the result into a given array instead.
+        Changes to `fn_list` take effect at the next `compile()`.
 
-        :param optimize: Passed to `generate_python`. True (the default)
-            compiles the optimized form of the update when it saves operations:
-            updates with shared or redundant logic then clock faster, and
-            compile faster too, there being less code to compile, while an
-            update the optimizer cannot improve is compiled exactly as written.
-            False always compiles each bit's function as written.
+        The update is lowered gate by gate to LLVM IR and compiled for this
+        processor (docs/architecture/compilation/Compilation Design.md).
+        An update holding a node class other than the built-in gates, `VAR`
+        and a 0/1 `CONST` is compiled from `generate_python` with numba
+        instead, as every update was before.
+
+        :param optimize: True (the default) compiles the optimized form of the
+            update when it saves operations (see `generate_python`): updates
+            with shared or redundant logic then clock faster, and compile
+            faster too, while an update the optimizer cannot improve is
+            compiled exactly as written. False always compiles each bit's
+            function as written.
         :type optimize: bool
-        :return: The compiled `_compiled` function.
-        :rtype: Callable
+        :param backend: "llvm" (the default), or "numba" to compile the
+            statements of `generate_python` with numba.
+        :type backend: str
+        :param opt_level: LLVM's optimization level, 0 to 3. None (the
+            default) chooses 3, or 0 for an update so large that optimizing it
+            would take longer than it saves; 0 compiles fastest.
+        :type opt_level: int | None
+        :return: The compiled update.
+        :rtype: CompiledUpdate
         """
-        exec_locals = {}
-        for name, signature, setup, output_name, result in (
-            ("_compiled", "curr_state", "next_state = np.zeros_like(curr_state)", "next_state", "return next_state"),
-            ("_compiled_inplace", "curr_state,output_buffer", "", "output_buffer", "return"),
-        ):
-            lines = self.generate_python(output_name, "curr_state", optimize=optimize)
-            lines = ([setup] if setup else []) + lines + [result]
-            exec_str = f"def {name}({signature}):\n" + "".join(f"    {line}\n" for line in lines)
-            exec(exec_str, globals(), exec_locals)
-
-        # u8[:](u8[:])
-        self._compiled = numba.njit()(
-            exec_locals["_compiled"]
+        self._compiled = compile_update(
+            self.fn_list,
+            lambda: self.generate_python("next_state", "curr_state", optimize=optimize),
+            optimize=optimize,
+            backend=backend,
+            opt_level=opt_level,
         )
-
-        # void(u8[:],u8[:])
-        self._compiled_inplace = numba.njit()(
-            exec_locals["_compiled_inplace"]
-        )
-
         return self._compiled
 
     # Function unrolling (possibly remove)

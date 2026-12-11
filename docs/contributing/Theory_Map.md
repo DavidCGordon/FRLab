@@ -64,7 +64,16 @@ FeedbackFunctions/MPR.py        → theory/conventions/Polynomial Conventions.md
 FeedbackFunctions/CMPR.py       → theory/conventions/Notation and Terminology.md, theory/linear-complexity/Root Expressions and LC Estimation.md, theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md, architecture/root-counting/Mesh Optimization.md
 FeedbackFunctions/TFunction.py  → architecture/registers/TFunctions.md, theory/conventions/Notation and Terminology.md (CMPR Block Ordering and T-Functions section), theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md
 FeedbackFunctions/CrossJoin.py  → theory/conventions/Notation and Terminology.md, theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md
-FeedbackFunctions/FeedbackFunction.py (generate_python, compile) → architecture/registers/Compiled Evaluation.md, architecture/boolean-logic/Logic Optimization.md §6, architecture/compilation/Compilation Design.md (the planned replacement of compile)
+FeedbackFunctions/FeedbackFunction.py (generate_python, compile) → architecture/registers/Compiled Evaluation.md, architecture/boolean-logic/Logic Optimization.md §6, architecture/compilation/Compilation Design.md (what compile builds, and the work still to come)
+```
+
+## Compilation
+
+```text
+Compilation/*                   → architecture/compilation/Compilation Design.md and its parts (layouts, the observation rule, handles and their calls by array shape), architecture/registers/Compiled Evaluation.md
+Compilation/Lowering.py         → architecture/boolean-logic/Logic Optimization.md §1 and §6 (which node classes have a known meaning on bits; when the optimized form is used)
+Compilation/Backends/LLVM.py    → architecture/compilation/compilation-design/Layouts and Observation.md (byte and bit-sliced layouts; NOT as XOR with all ones)
+Compilation/Drivers.py          → architecture/registers/Compiled Evaluation.md §3 (the compiled loops and why the update is not inlined into them)
 ```
 
 ## BooleanLogic
