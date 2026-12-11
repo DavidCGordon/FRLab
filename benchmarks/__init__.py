@@ -3,11 +3,13 @@
 Run from the repository root, with FRLab installed::
 
     python -m benchmarks list                       # what there is
-    python -m benchmarks run --budget 5             # a quick local pass
+    python -m benchmarks run --budget 5             # 5 s of repetitions each: ~3 min
     python -m benchmarks run --out results.json --markdown results.md
     python -m benchmarks compare old.json new.json  # one run against another
 
 Publish runs them for every release and attaches ``benchmarks.json`` and
 ``benchmarks.md`` to its GitHub Release, compared with the release before; see
-docs/contributing/Benchmarks.md. They are not part of the package.
+docs/contributing/Benchmarks.md. The benchmarks themselves are in suites/, one
+file per group; the registers they share are in targets.py. None of this is
+part of the package.
 """

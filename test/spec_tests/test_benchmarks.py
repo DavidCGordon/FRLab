@@ -30,11 +30,13 @@ def test_every_benchmark_runs_and_checks_its_result(name):
     run()
 
 
-def test_every_benchmark_is_named_for_its_group_and_says_what_it_measures():
+def test_every_benchmark_is_named_for_its_suite_and_says_what_it_measures():
     assert len(BENCHMARKS) >= 10
     for name, bench in BENCHMARKS.items():
         assert name == bench.name
         assert name.startswith(bench.group + "."), name
+        # The group is the suite: the file in benchmarks/suites/ it is defined in.
+        assert bench.setup.__module__ == f"benchmarks.suites.{bench.group}", name
         assert bench.description.endswith("."), name
 
 

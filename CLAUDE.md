@@ -99,11 +99,11 @@ CI runs this same suite on every PR, delta tests included: it calls `pytest` wit
 
 ## Benchmarks
 
-`benchmarks/` (repository root, not part of the package) times the library's main workloads: registers, compilation, Boolean functions, synthesis, root counting, serialization and the attacks. Publish runs them for every release (about 16 minutes), compares them with the release before, and attaches `benchmarks.json` and `benchmarks.md` to the GitHub Release. Each benchmark runs in a fresh process, with the import and the first call (numba compilation) reported apart from the median of its repetitions.
+`benchmarks/` (repository root, not part of the package) times the library's main workloads: registers, compilation, Boolean functions, synthesis, root counting, serialization and the attacks. Publish runs them for every release (about 16 minutes), compares them with the release before, and attaches `benchmarks.json` and `benchmarks.md` to the GitHub Release. The benchmarks are in `benchmarks/suites/`, one file per group (the file name is the group and the first part of each benchmark's name); shared registers are in `benchmarks/targets.py`. Each benchmark runs in a fresh process, with the import and the first call (numba compilation) reported apart from the median of its repetitions. The *budget* (`--budget`, 45 s in Publish) is the seconds each benchmark spends on repetitions after its first call; it sets how many repetitions each gets, not a limit on one repetition or on the run (that is `--deadline`).
 
 ```bash
 python -m benchmarks list
-python -m benchmarks run --budget 5                  # quick local pass
+python -m benchmarks run --budget 5                  # quick local pass, ~3 min
 python -m benchmarks compare old.json new.json
 ```
 

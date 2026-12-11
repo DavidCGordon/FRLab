@@ -16,10 +16,11 @@ from pathlib import Path
 
 from benchmarks import harness
 
-# The run Publish makes: 17 benchmarks at 45 s each, plus each one's start-up
-# and first call, is about 16 minutes, inside the job's 30-minute limit with
-# room for a slower runner. The deadline stops the run before that limit, so
-# that what was measured is still reported.
+# The run Publish makes: 17 benchmarks, each spending a 45 s budget on its
+# repetitions plus about 5 s on its start-up and first call, is about 16
+# minutes, inside the job's 30-minute limit with room for a slower runner. The
+# deadline stops the run before that limit, so that what was measured is still
+# reported.
 BUDGET = 45.0
 DEADLINE = 24 * 60.0
 
@@ -36,7 +37,9 @@ def main(argv: list[str] | None = None) -> int:
                      help="run only the benchmarks whose names match one of these globs, "
                           "such as 'attacks.*'")
     run.add_argument("--budget", type=float, default=BUDGET,
-                     help=f"seconds of repetitions for each benchmark (default {BUDGET:g})")
+                     help=f"seconds each benchmark spends repeating, after its setup and first "
+                          f"call; the same for every benchmark, so it sets how many repetitions "
+                          f"each gets, not how long one may take (default {BUDGET:g})")
     run.add_argument("--min-reps", type=int, default=harness.MIN_REPS,
                      help=f"repetitions each benchmark runs, unless they pass twice its budget (default {harness.MIN_REPS})")
     run.add_argument("--deadline", type=float, default=DEADLINE,

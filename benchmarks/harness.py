@@ -12,10 +12,16 @@ process reports four separate times:
 - the repetitions after it, the steady state, which is what a benchmark's
   headline number (the median) describes.
 
-Repetitions run until the time budget is spent, and at least ``min_reps``
-times, so a fast benchmark gathers thousands of samples and a slow one a
-handful. Startup costs therefore cannot dominate the headline numbers, and are
-still reported, because a user pays them too.
+The budget is the seconds each benchmark spends on its repetitions, counted
+from the end of the first call, with the garbage collection between
+repetitions included. Repetitions start while the budget lasts, and at least
+``min_reps`` run, unless that would pass a ceiling of twice the budget (or
+`MIN_CEILING`, if more). The budget is the same for every benchmark, so a
+fast one gathers thousands of samples and a slow one a handful; it limits
+neither one repetition nor the whole run, which the deadline in `run` does.
+Startup costs therefore cannot dominate the headline numbers, and are still
+reported, because a user pays them too. docs/contributing/Benchmarks.md
+("The budget") gives worked numbers.
 """
 import gc
 import json
@@ -73,9 +79,15 @@ class Benchmark:
 REGISTRY: dict[str, Benchmark] = {}
 
 
-def benchmark(group: str, description: str, *, slow: bool = False):
-    """Register the decorated setup function as the benchmark ``group.name``."""
+def benchmark(description: str, *, slow: bool = False):
+    """Register the decorated setup function as the benchmark ``suite.name``.
+
+    The suite, which is also the benchmark's group, is the module it is
+    defined in: ``registers.lfsr_period_compiled`` is ``lfsr_period_compiled``
+    in ``benchmarks/suites/registers.py``.
+    """
     def register(setup: Callable[[], Callable[[], None]]):
+        group = setup.__module__.rsplit(".", 1)[-1]
         name = f"{group}.{setup.__name__}"
         if name in REGISTRY:
             raise ValueError(f"benchmark {name} is defined twice")
@@ -85,8 +97,8 @@ def benchmark(group: str, description: str, *, slow: bool = False):
 
 
 def load() -> dict[str, Benchmark]:
-    """Every benchmark, in the order the run measures them."""
-    from benchmarks import workloads  # noqa: F401  (registers the benchmarks)
+    """Every benchmark, suite by suite in the order the run measures them."""
+    import benchmarks.suites  # noqa: F401  (importing the suites registers them)
     return REGISTRY
 
 
