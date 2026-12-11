@@ -66,7 +66,9 @@ Changelog = "https://github.com/DavidCGordon/FRLab/releases"
 dev = ["pytest>=9.2", "pytest-xdist>=3.8"]
 # The documentation site: `sphinx-build -b html docs docs/_build/html`.
 # myst-parser reads the Markdown in docs/; furo is the theme.
-docs = ["sphinx>=9.2", "myst-parser>=5.2", "furo>=2025.12.19"]
+# Every floor here must install on the oldest supported Python (requires-python):
+# Sphinx 9.2 needs Python 3.13, so the floor is 9.1, the newest for 3.12.
+docs = ["sphinx>=9.1", "myst-parser>=5.2", "furo>=2025.12.19"]
 # Advisory only -- the CI job that uses these never blocks a merge.
 #
 # Both are pinned exactly. The job reports counts rather than findings, on the
