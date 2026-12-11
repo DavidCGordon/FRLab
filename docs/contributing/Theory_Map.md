@@ -10,7 +10,7 @@ Paths are relative to `docs/`.
 - **`theory/`** — Pure mathematical foundations, in six groups read in this order: `boolean-functions/` (ANF, Möbius inversion, division property), `foundations/` (roots and the algebraic closure, polynomial types), `sequence-operations/` (decimation and expansion, interleaving), `linear-complexity/` (registers as linear systems, root expressions, root multiplicities and Jordan decomposition, monomial profiles, resolvents), `2-adic-sequences/` (2-adic integers, rational sequences, FCSRs and algebraic feedback shift registers) and `attacks/` (algebraic attacks, cube equation generation). After them come `theory/conventions/` and the bibliography.
 - **`theory/conventions/`** — The appendix of conventions the other pages rely on: notation, matrix indexing, bit ordering, coefficient representation, vocabulary, polynomial conventions, coset region diagrams.
 - **`theory/Bibliography.md`** — Every paper and book the docs and code cite, written by `theory/make_bibliography.py` from `theory/bibliography.bib`.
-- **`architecture/`** — Library structure and implementation details, in four groups: `registers/` (compiled evaluation, FCSR implementation, T-functions, bijective register synthesis), `root-counting/` (mesh optimization), `boolean-logic/` (traversal and code generation, logic optimization, SAT encoding) and `cryptanalysis/` (component interactions, store/solver/generator compatibility)
+- **`architecture/`** — Library structure and implementation details, in five groups: `registers/` (compiled evaluation, FCSR implementation, T-functions, bijective register synthesis), `root-counting/` (mesh optimization), `boolean-logic/` (traversal and code generation, logic optimization, SAT encoding), `compilation/` (the design of the 0.2.0 compiler, not yet implemented) and `cryptanalysis/` (component interactions, store/solver/generator compatibility)
 - **`getting-started/`** — The tutorial series: `basics/` rebuilds the library's core by hand, one level of abstraction at a time, each version built from the pieces earlier pages introduced, and `cryptanalysis/` builds on it. Every code block is run in order by the series' test, so rerun it when the API the pages use changes.
 - **`contributing/`** — The branch and release policy, one page per task, the writing standards, and this map.
 
@@ -64,7 +64,7 @@ FeedbackFunctions/MPR.py        → theory/conventions/Polynomial Conventions.md
 FeedbackFunctions/CMPR.py       → theory/conventions/Notation and Terminology.md, theory/linear-complexity/Root Expressions and LC Estimation.md, theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md, architecture/root-counting/Mesh Optimization.md
 FeedbackFunctions/TFunction.py  → architecture/registers/TFunctions.md, theory/conventions/Notation and Terminology.md (CMPR Block Ordering and T-Functions section), theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md
 FeedbackFunctions/CrossJoin.py  → theory/conventions/Notation and Terminology.md, theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md
-FeedbackFunctions/FeedbackFunction.py (generate_python, compile) → architecture/registers/Compiled Evaluation.md, architecture/boolean-logic/Logic Optimization.md §6
+FeedbackFunctions/FeedbackFunction.py (generate_python, compile) → architecture/registers/Compiled Evaluation.md, architecture/boolean-logic/Logic Optimization.md §6, architecture/compilation/Compilation Design.md (the planned replacement of compile)
 ```
 
 ## BooleanLogic
