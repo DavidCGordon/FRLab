@@ -112,8 +112,14 @@ class FeedbackRegister(Serializable):
         else:
             raise ValueError(f'Unexpected state type {type(state)}')
 
-    # key forwards to the state array, so a slice is valid and yields an ndarray
-    def __getitem__(self, key: int | slice) -> Any: return self._state[key].copy()
+    # key forwards to the state array, so a slice is valid and yields an ndarray,
+    # copied so that it does not change with the register. A cell is a numpy
+    # scalar, already a copy: copying it again cost five times the read.
+    def __getitem__(self, key: int | slice) -> Any:
+        value = self._state[key]
+        if isinstance(value, np.ndarray):
+            return value.copy()
+        return value
     def __setitem__(self, key: int, val: int): self._state[key] = val
 
     #ITERATION THROUGH REGISTER BITS:

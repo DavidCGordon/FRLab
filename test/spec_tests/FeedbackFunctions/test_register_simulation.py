@@ -284,3 +284,16 @@ def test_period_variants_agree_where_the_unsafe_search_is_valid(name, fn, _seed,
         assert unsafe_compiled == (period, preperiod), (
             f"{name}/{seed_kind}: unsafe {unsafe_compiled} != safe {safe_compiled}"
         )
+
+
+def test_indexing_reads_cells_and_copies_slices():
+    reg = FeedbackRegister([1, 0, 1, 1, 0], Fibonacci(5, [1, 0, 1, 0, 0, 1]))
+
+    # a cell is a uint8 scalar; a slice is an array that does not follow the register
+    assert reg[0] == 1
+    assert isinstance(reg[0], np.uint8)
+    cells = reg[1:4]
+    assert list(cells) == [0, 1, 1]
+    reg[2] = 0
+    assert list(cells) == [0, 1, 1]
+    assert reg[2] == 0
