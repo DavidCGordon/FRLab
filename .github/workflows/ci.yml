@@ -162,7 +162,8 @@ jobs:
       # library itself is the benchmarks' job (Publish, benchmarks/).
       #
       # The tests run across the runner's cores (pytest-xdist; four on GitHub's
-      # runners), which takes the suite from about 200 s to about 70 s. They
+      # runners), which should take the suite from about 200 s to about 70 s
+      # (four workers took it from 576 s to 196 s on a desktop). They
       # are the same tests either way: every test seeds its own randomness and
       # builds its own files, so none depends on another's order or process.
       # worksteal hands queued tests to idle workers, which matters here
