@@ -520,7 +520,8 @@ class FeedbackRegister(Serializable):
         """The compiled, unsafe branch of the period function
 
         This branch runs a compiled loop (`Compilation.Drivers.period_unsafe`)
-        calling the compiled update, and implements a naive loop, searching for
+        calling the compiled update, or the same loop on the packed layout
+        when the family reported facts about its update (`Compilation.Packed`), and implements a naive loop, searching for
         repeated states. If the feedback is non-bijective, it may fail and falsly
         report None, even if the limit is much higher than the actual period.
 
@@ -532,6 +533,8 @@ class FeedbackRegister(Serializable):
         :rtype: tuple[int,int] | None
         """
         compiled_update = self.fn._compiled
+        if compiled_update.packed is not None:
+            return compiled_update.packed.period(self._state, limit, safe=False)
         return Drivers.period_unsafe(np.ascontiguousarray(self._state), compiled_update._address,
                                      compiled_update.size, limit)
 
@@ -539,7 +542,8 @@ class FeedbackRegister(Serializable):
         """The compiled, safe branch of the period function
 
         This branch runs a compiled loop (`Compilation.Drivers.period_safe`)
-        calling the compiled update, and implements Brent's cycle-finding algorithm.
+        calling the compiled update, or the same loop on the packed layout
+        when the family reported facts about its update (`Compilation.Packed`), and implements Brent's cycle-finding algorithm.
         This safely handles non-bijective, feedback, and will simply report the preperiod
         in addition to the period. This is the default branch for `period`.
 
@@ -550,6 +554,8 @@ class FeedbackRegister(Serializable):
         :rtype: tuple[int,int] | None
         """
         compiled_update = self.fn._compiled
+        if compiled_update.packed is not None:
+            return compiled_update.packed.period(self._state, limit, safe=True)
         return Drivers.period_safe(np.ascontiguousarray(self._state), compiled_update._address,
                                    compiled_update.size, limit)
 

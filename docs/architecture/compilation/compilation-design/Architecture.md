@@ -27,17 +27,26 @@ strategy parts. The package layout and the dependency order below are
 
 ## Facts from the register families
 
-A family class does not generate code. It reports facts about its update in a
-neutral form defined in Compilation's IR module: an MPR reports "multiply by
-$`U`$ modulo $`P`$ over these bits", from the polynomials it already stores; a
-Galois LFSR, its shift and tap word; a Fibonacci LFSR, its shift and the set of
-bits its top bit XORs; a `TFunction`, "add 1 modulo $`2^n`$ to the bit-reversed
-word"; an FCSR, its connection integer, its number of value cells and whether
-its loop is closed; a CMPR, one MPR fact per block and the remaining chaining.
-Only Compilation knows what CLMUL is, so no technique lives in two places, and
-Compilation never imports `FeedbackFunctions`. Each fact is checked against
-`fn_list` before use
-([Strategies for Linear Registers](Strategies%20for%20Linear%20Registers.md#facts-and-the-check-against-the-update)).
+A family class does not generate code. It reports facts about blocks of its
+update, by overriding `FeedbackFunction.compilation_facts`, with the fact
+classes of `Compilation/Facts.py`: an MPR reports `Product` ("multiply by $`U`$
+modulo $`P`$ over these bits"), from the polynomials it already stores; a
+Galois LFSR, a `Shift` with its tap word; a Fibonacci LFSR and a CrossJoin, a
+`Shift` with the bits its top bit XORs; a `TFunction`, an `Increment` with the
+top bit least significant; a CMPR, one `Product` per MPR block. An FCSR reports
+nothing yet. Compilation never imports `FeedbackFunctions`, and a family is an
+extension of it rather than a part: the families import the fact classes, as a
+family outside the library would.
+
+A fact computes its block's next value with a few word operators (`^ & | + -`,
+shifts, `parity`, `reverse`, `highest_bit`; `Facts.Word`), which the LLVM
+backend writes as instructions and `Facts.PythonWords` computes on Python
+integers. A new kind of fact is therefore a class with a `step` written in
+those operators, and an ANF where it is not linear; no backend changes. The
+instructions themselves (when a product becomes CLMUL, a parity `POPCNT`) are
+the backend's choice. Nothing a fact says is trusted: whatever its ANF does not
+account for in `fn_list` is compiled beside it, gate by gate, as a residue
+([Strategies for Linear Registers](Strategies%20for%20Linear%20Registers.md#facts-and-the-residue)).
 
 **Node classes beyond the basic gates.** The logic optimizer carries a node it
 does not recognize through unchanged as an *atom*
@@ -181,7 +190,9 @@ uses AVX-512 to a processor without it.
 ```text
 src/FRLab/Compilation/
 ├── __init__.py          # public surface: compile_update(), compile_function(), the handles
-├── IR.py                # mid-level IR: operations, lane types, the facts families report
+├── IR.py                # mid-level IR: operations, lane types
+├── Facts.py             # the facts families report, and the word operators they compute with
+├── Packed.py            # facts plus a residue of gates: the packed strategy (implemented)
 ├── Lowering.py          # DAG -> IR (the generic strategy)
 ├── Structure.py         # detection on generic DAGs: shift runs, linear part, polynomial multiply
 ├── Strategies/          # one module per family strategy: Packed, CLMUL, Arithmetic, Split

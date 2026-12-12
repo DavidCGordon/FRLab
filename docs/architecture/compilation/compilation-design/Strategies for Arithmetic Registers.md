@@ -9,8 +9,9 @@ apply here as well: each identity is written down, each strategy gets a spec
 test against the uncompiled evaluation on random states, the author reviews
 the mathematics, and the facts a strategy relies on are checked against
 `fn_list` when `compile()` runs
-([Facts, and the check against the update](Strategies%20for%20Linear%20Registers.md#facts-and-the-check-against-the-update)).
-Nothing here is implemented or timed.
+([Facts, and the residue](Strategies%20for%20Linear%20Registers.md#facts-and-the-residue)).
+The TFunction counter is implemented (`Facts.Increment`); the FCSR strategy is
+not.
 
 ## TFunction: the counter as one addition
 
@@ -51,16 +52,32 @@ $`\operatorname{rev}_n`$ only when converting to and from `_state`. Either way
 the strategy is cell-exact, since $`\operatorname{rev}_n`$ is a bijection. For
 $`n > 64`$ the addition carries across words.
 
+**As implemented**, neither: a bit reversal has no instruction on x86, and two
+per clock made the counter's period search take 4.1 ns a clock. Adding 1 with
+bit $`n-1`$ least significant turns the run of ones at the top of $`w`$ to zeros
+and the highest zero below them to one, so every bit from the highest zero of
+$`w`$ up flips. With $`z = (\lnot w \wedge (2^n - 1)) \vee 1`$ and $`h`$ the
+highest set bit of $`z`$ (a count of leading zeros and a shift),
+
+```math
+w' = w \oplus \bigl(-h \wedge (2^n - 1)\bigr),
+```
+
+$`-h`$ having every bit from $`h`$'s up set. The $`\vee 1`$ changes $`h`$ only
+when $`w`$ is all ones, which must flip every bit (to 0), or when its only zero
+is bit 0, which flips every bit too. This took 1.1 ns a clock
+([Measurements](Measurements.md#the-period-on-the-packed-layout)).
+
 **Example.** $`n = 3`$ and state `[0,1,1]`: $`w = 110_2`$, $`N = \operatorname{rev}_3(w) = 011_2 = 3`$,
 $`N + 1 = 4 = 100_2`$, and $`w' = \operatorname{rev}_3(100_2) = 001_2`$, the state
 `[1,0,0]`, which is the step from `[0,1,1]` that
 [T-Functions](../../registers/TFunctions.md#the-default-construction) works
 through by the bit rules.
 
-**The fact and its check.** A `TFunction` can receive chaining after
+**The fact and its residue.** A `TFunction` can receive chaining after
 construction, or become a component of a larger `CMPR`, and then it is no longer
-the counter. The check against `fn_list` compares each bit's ANF with the two
-terms above.
+the counter. The ANF of each bit is compared with the two terms above, and the
+difference is compiled beside the counter as a residue.
 
 **General T-functions.** T-functions in the sense of Klimov and Shamir
 ([KlimovShamir2002](../../../theory/Bibliography.md#klimovshamir2002)) are often

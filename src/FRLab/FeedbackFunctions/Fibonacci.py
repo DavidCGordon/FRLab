@@ -5,6 +5,8 @@ import numpy as np
 
 from FRLab.BooleanLogic import VAR, BooleanANF, BooleanFunction
 
+from FRLab.Compilation.Facts import Fact, Shift
+
 from FRLab.FeedbackFunctions import FeedbackFunction
 
 from FRLab.Tools.RegisterSynthesis.lfsrSynthesis import berlekamp_massey
@@ -12,6 +14,23 @@ from FRLab.Tools.RegisterSynthesis.nlfsrSynthesis import BM_NL
 
 if TYPE_CHECKING:
     from FRLab.FeedbackRegister import FeedbackRegister
+
+def feedback_word(size: int, polynomial: list[int]) -> int:
+    """The bits whose XOR `_from_poly` feeds into the top bit, as a word.
+
+    Each coefficient `idx` with `polynomial[idx] = 1` taps bit `size - idx`,
+    except the lowest such `idx`, which is the bit being computed.
+
+    :param size: The number of bits in the register.
+    :type size: int
+    :param polynomial: The coefficient list, lowest degree first.
+    :type polynomial: list[int]
+    :return: The word with those bits set.
+    :rtype: int
+    """
+    taps = [size - idx for idx, t in enumerate(polynomial) if t == 1][1:]
+    return sum(1 << bit for bit in taps)
+
 
 class Fibonacci(FeedbackFunction):
     """A linear (or nonlinear) feedback shift register in Fibonacci configuration.
@@ -128,6 +147,16 @@ class Fibonacci(FeedbackFunction):
         self.is_inverted = False
 
         self.fn_list = self._from_poly(size,primitive_polynomial)
+
+    def compilation_facts(self) -> list[Fact]:
+        """The forward clock as a shift toward bit 0, the top bit the parity of the tapped bits.
+
+        :return: A `Shift` over the whole state, or none for the inverted register.
+        :rtype: list[Fact]
+        """
+        if self.is_inverted:
+            return []
+        return [Shift(0, self.size, feedback=feedback_word(self.size, self.primitive_polynomial))]
 
     def _inverse_feedback(self) -> list[BooleanFunction]:
         """Build the feedback list realizing the inverse of the current map.

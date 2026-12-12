@@ -24,6 +24,8 @@ from typing import Any
 import llvmlite.binding as llvm
 
 from FRLab.Compilation import IR
+from FRLab.Compilation.Facts import Word
+from FRLab.Compilation.Packed import PackedProgram
 
 _state: dict[str, Any] = {}
 
@@ -176,6 +178,238 @@ def sliced_ir(program: IR.Program, name: str, words: int) -> str:
         lines.append(f"  store {lane} {value}, ptr %o{j}, align 8")
     return (f"define void @{name}(ptr noalias nocapture readonly %in, ptr noalias nocapture %out) {{\n"
             + "\n".join(lines) + "\n  ret void\n}\n")
+
+
+class _LLVMWords:
+    """A builder that writes a fact's word program as LLVM instructions on `i{bits}`."""
+
+    def __init__(self, bits: int, lines: list[str], intrinsics: set[str], prefix: str) -> None:
+        self.bits = bits
+        self.type = f"i{bits}"
+        self.lines = lines
+        self.intrinsics = intrinsics
+        self._prefix = prefix
+        self._count = 0
+
+    def _name(self) -> str:
+        self._count += 1
+        return f"%{self._prefix}{self._count}"
+
+    def literal(self, value: int) -> str:
+        """`value` modulo 2^bits as an LLVM integer literal, negative from 2^(bits-1) up."""
+        value &= (1 << self.bits) - 1
+        return str(value - (1 << self.bits) if value >> (self.bits - 1) else value)
+
+    def constant(self, value: int) -> Word:
+        return Word(self, self.literal(value))
+
+    def binary(self, op: str, a: Word, b: Word) -> Word:
+        name = self._name()
+        self.lines.append(f"  {name} = {op} {self.type} {a.value}, {b.value}")
+        return Word(self, name)
+
+    def shift(self, op: str, a: Word, places: int) -> Word:
+        if places >= self.bits:
+            return self.constant(0)
+        if places == 0:
+            return a
+        name = self._name()
+        self.lines.append(f"  {name} = {op} {self.type} {a.value}, {places}")
+        return Word(self, name)
+
+    def _intrinsic(self, kind: str, a: Word) -> Word:
+        function = f"llvm.{kind}.{self.type}"
+        self.intrinsics.add(f"declare {self.type} @{function}({self.type})")
+        name = self._name()
+        self.lines.append(f"  {name} = call {self.type} @{function}({self.type} {a.value})")
+        return Word(self, name)
+
+    def parity(self, a: Word) -> Word:
+        return self._intrinsic("ctpop", a) & 1
+
+    def reverse(self, a: Word, width: int) -> Word:
+        return self._intrinsic("bitreverse", a) >> (self.bits - width)
+
+    def highest_bit(self, a: Word) -> Word:
+        function = f"llvm.ctlz.{self.type}"
+        self.intrinsics.add(f"declare {self.type} @{function}({self.type}, i1)")
+        zeros, place, name = self._name(), self._name(), self._name()
+        # the word is nonzero, so its count of leading zeros is below `bits`
+        self.lines.append(f"  {zeros} = call {self.type} @{function}({self.type} {a.value}, i1 true)")
+        self.lines.append(f"  {place} = sub {self.type} {self.bits - 1}, {zeros}")
+        self.lines.append(f"  {name} = shl {self.type} 1, {place}")
+        return Word(self, name)
+
+
+# A packed update with more residue gates than this is not forced inline into
+# the drivers: the period search calls it from five places, and compiling five
+# copies of a large residue took 100 ms for cmpr_61 against 16 ms for one.
+INLINE_RESIDUE_GATES = 16
+
+
+def _packed_update(packed: PackedProgram, name: str, intrinsics: set[str]) -> str:
+    """`i{bits} name(i{bits} state)`: one clock on the packed layout, for inlining into the drivers.
+
+    Each fact reads its block from the state and its result is placed back at
+    the block's position; each residue output is computed on single bits
+    (`i1`) read out of the state and XORed into its bit.
+    """
+    lines: list[str] = []
+    words = _LLVMWords(packed.bits, lines, intrinsics, "w")
+    state = Word(words, "%state")
+    result = words.constant(0)
+    for fact in packed.facts:
+        mask = (1 << fact.width) - 1
+        block = (state >> fact.low) & mask
+        result = result ^ ((fact.step(block) & mask) << fact.low)
+
+    # the residue's gates, one bit each
+    kind = words.type
+    bits: list[str] = []
+    for i, op in enumerate(packed.residue.operations):
+        value = f"%r{i}"
+        if op[0] == IR.INPUT:
+            shifted = (state >> op[1]).value
+            lines.append(f"  {value} = trunc {kind} {shifted} to i1")
+        elif op[0] == IR.CONST:
+            value = "true" if op[1] else "false"
+        elif op[0] == IR.NOT:
+            lines.append(f"  {value} = xor i1 {bits[op[1]]}, true")
+        else:
+            lines.append(f"  {value} = {op[0]} i1 {bits[op[1]]}, {bits[op[2]]}")
+        bits.append(value)
+    for j, bit in enumerate(packed.residue_bits):
+        extended = f"%e{j}"
+        lines.append(f"  {extended} = zext i1 {bits[packed.residue.outputs[j]]} to {kind}")
+        result = result ^ (Word(words, extended) << bit)
+
+    inline = "alwaysinline" if packed.residue.gate_count <= INLINE_RESIDUE_GATES else ""
+    return (f"define internal {kind} @{name}({kind} %state) {inline} {{\n"
+            + "\n".join(lines) + f"\n  ret {kind} {result.value}\n}}\n")
+
+
+def packed_ir(packed: PackedProgram) -> str:
+    """LLVM IR for the packed kernel and the drivers that inline it.
+
+    A state is `words` 64-bit words in memory, cell `i` at bit `i mod 64` of
+    word `i // 64`, loaded as one integer of `bits` bits (the bits past the
+    state's are zero). The functions:
+
+    - `void packed_step(const u64 *in, u64 *out)`: one clock;
+    - `u64 packed_period_unsafe(const u64 *in, u64 limit)`: the first count of
+      clocks, up to `limit`, after which the state is the starting one again,
+      or 0;
+    - `u8 packed_period_safe(const u64 *in, u64 limit, u64 *out)`: Brent's
+      cycle detection, as `Drivers.period_safe`, writing the period and the
+      preperiod to `out[0]` and `out[1]` and returning 1, or returning 0 when
+      no repeat is found within `limit` clocks of the first phase.
+
+    :param packed: The update.
+    :type packed: PackedProgram
+    :return: The IR text.
+    :rtype: str
+    """
+    intrinsics: set[str] = set()
+    update = _packed_update(packed, "packed_update", intrinsics)
+    t = f"i{packed.bits}"
+    storage = f"i{64 * packed.words}"
+
+    def load(pointer: str, name: str) -> str:
+        if storage == t:
+            return f"  {name} = load {t}, ptr {pointer}, align 8"
+        return f"  {name}.s = load {storage}, ptr {pointer}, align 8\n  {name} = zext {storage} {name}.s to {t}"
+
+    def store(value: str, pointer: str) -> str:
+        if storage == t:
+            return f"  store {t} {value}, ptr {pointer}, align 8"
+        return f"  {value}.t = trunc {t} {value} to {storage}\n  store {storage} {value}.t, ptr {pointer}, align 8"
+
+    step = f"""define void @packed_step(ptr noalias nocapture readonly %in, ptr noalias nocapture %out) {{
+{load("%in", "%s")}
+  %t = call {t} @packed_update({t} %s)
+{store("%t", "%out")}
+  ret void
+}}
+"""
+    unsafe = f"""define i64 @packed_period_unsafe(ptr nocapture readonly %in, i64 %limit) {{
+entry:
+{load("%in", "%start")}
+  %first = call {t} @packed_update({t} %start)
+  br label %loop
+loop:
+  %count = phi i64 [1, %entry], [%next_count, %clock]
+  %state = phi {t} [%first, %entry], [%next, %clock]
+  %over = icmp ugt i64 %count, %limit
+  br i1 %over, label %fail, label %compare
+compare:
+  %same = icmp eq {t} %state, %start
+  br i1 %same, label %found, label %clock
+clock:
+  %next = call {t} @packed_update({t} %state)
+  %next_count = add i64 %count, 1
+  br label %loop
+found:
+  ret i64 %count
+fail:
+  ret i64 0
+}}
+"""
+    safe = f"""define i8 @packed_period_safe(ptr nocapture readonly %in, i64 %limit, ptr nocapture %out) {{
+entry:
+{load("%in", "%start")}
+  %first = call {t} @packed_update({t} %start)
+  br label %search
+search:
+  %slow = phi {t} [%start, %entry], [%slow_next, %advance]
+  %fast = phi {t} [%first, %entry], [%fast_next, %advance]
+  %period = phi i64 [1, %entry], [%period_next, %advance]
+  %power = phi i64 [1, %entry], [%power_next, %advance]
+  %met = icmp eq {t} %slow, %fast
+  br i1 %met, label %rewind, label %restart
+restart:
+  %new_power = icmp eq i64 %power, %period
+  %slow_next = select i1 %new_power, {t} %fast, {t} %slow
+  %period_base = select i1 %new_power, i64 0, i64 %period
+  %power_doubled = shl i64 %power, 1
+  %power_next = select i1 %new_power, i64 %power_doubled, i64 %power
+  br label %advance
+advance:
+  %fast_next = call {t} @packed_update({t} %fast)
+  %period_next = add i64 %period_base, 1
+  %over = icmp ugt i64 %period_next, %limit
+  br i1 %over, label %fail, label %search
+rewind:
+  br label %ahead
+ahead:
+  %ahead_count = phi i64 [0, %rewind], [%ahead_count_next, %ahead_step]
+  %ahead_state = phi {t} [%start, %rewind], [%ahead_state_next, %ahead_step]
+  %ahead_done = icmp eq i64 %ahead_count, %period
+  br i1 %ahead_done, label %together, label %ahead_step
+ahead_step:
+  %ahead_state_next = call {t} @packed_update({t} %ahead_state)
+  %ahead_count_next = add i64 %ahead_count, 1
+  br label %ahead
+together:
+  %lead = phi {t} [%ahead_state, %ahead], [%lead_next, %together_step]
+  %trail = phi {t} [%start, %ahead], [%trail_next, %together_step]
+  %preperiod = phi i64 [0, %ahead], [%preperiod_next, %together_step]
+  %joined = icmp eq {t} %lead, %trail
+  br i1 %joined, label %found, label %together_step
+together_step:
+  %lead_next = call {t} @packed_update({t} %lead)
+  %trail_next = call {t} @packed_update({t} %trail)
+  %preperiod_next = add i64 %preperiod, 1
+  br label %together
+found:
+  store i64 %period, ptr %out, align 8
+  %out_pre = getelementptr i64, ptr %out, i64 1
+  store i64 %preperiod, ptr %out_pre, align 8
+  ret i8 1
+fail:
+  ret i8 0
+}}
+"""
+    return "\n".join(sorted(intrinsics)) + "\n" + update + step + unsafe + safe
 
 
 def compile_ir(functions_ir: list[str], names: list[str], opt_level: int) -> tuple[Any, dict[str, int]]:

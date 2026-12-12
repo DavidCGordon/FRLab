@@ -4,7 +4,7 @@ import logging
 import math
 import time
 from functools import cached_property
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import galois as gl
 import numpy as np
@@ -14,6 +14,7 @@ from FRLab.Reporting import format_duration, get_logger
 from FRLab.BooleanLogic import CONST, VAR, XOR
 
 from FRLab.FeedbackFunctions import MPR, FeedbackFunction
+from FRLab.FeedbackFunctions.MPR import _product_facts
 
 import FRLab.Tools.RootCounting.MeshOptimization as mesh_optimization
 from FRLab.Tools import ResolventSolving
@@ -26,6 +27,9 @@ from FRLab.Tools.MersenneTools import (
 from FRLab.Tools.RootCounting.JordanSet import JordanSet
 from FRLab.Tools.RootCounting.MonomialProfile import MonomialProfile, TermSet
 from FRLab.Tools.RootCounting.RootExpression import RootExpression
+
+if TYPE_CHECKING:
+    from FRLab.Compilation.Facts import Fact
 
 log = get_logger(__name__)
 
@@ -183,6 +187,18 @@ class CMPR(FeedbackFunction):
 
         # the cached matrices and the compiled update describe the old update
         self._invalidate()
+
+    def compilation_facts(self) -> list[Fact]:
+        """Each MPR block as a product; the chaining is compiled beside them.
+
+        :return: A `Product` for each block that is an MPR.
+        :rtype: list[Fact]
+        """
+        facts: list[Fact] = []
+        for bits, update, modulus in zip(self.blocks, self.update_polynomials, self.primitive_polynomials):
+            if update is not None and modulus is not None:
+                facts += _product_facts(bits[0], len(bits), update, modulus)
+        return facts
 
     @property
     def has_chaining(self) -> list[int]:

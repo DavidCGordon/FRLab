@@ -91,6 +91,35 @@ def _call_value(typingctx, address, source):
     return signature, codegen
 
 
+@intrinsic
+def _call_packed_unsafe(typingctx, address, words, limit):
+    """Call a packed kernel's `u64 packed_period_unsafe(const u64 *in, u64 limit)` (`Backends.LLVM.packed_ir`)."""
+    signature = u64(address, words, limit)
+
+    def codegen(context, builder, sig, args):
+        data = context.make_array(sig.args[1])(context, builder, value=args[1]).data
+        function_type = ir.FunctionType(ir.IntType(64), [data.type, ir.IntType(64)])
+        function = builder.inttoptr(args[0], function_type.as_pointer())
+        return builder.call(function, [data, args[2]])
+
+    return signature, codegen
+
+
+@intrinsic
+def _call_packed_safe(typingctx, address, words, limit, out):
+    """Call a packed kernel's `u8 packed_period_safe(const u64 *in, u64 limit, u64 *out)`."""
+    signature = u8(address, words, limit, out)
+
+    def codegen(context, builder, sig, args):
+        data = context.make_array(sig.args[1])(context, builder, value=args[1]).data
+        out_data = context.make_array(sig.args[3])(context, builder, value=args[3]).data
+        function_type = ir.FunctionType(ir.IntType(8), [data.type, ir.IntType(64), out_data.type])
+        function = builder.inttoptr(args[0], function_type.as_pointer())
+        return builder.call(function, [data, args[2], out_data])
+
+    return signature, codegen
+
+
 @njit(types.void(intp, intp, u8[::1], u8[::1]), cache=True)
 def step(address, size, state, out):
     """Write the successor of `state` into `out`, which must be a different array."""
@@ -304,6 +333,34 @@ def period_safe(state, address, size, limit):
         preperiod += 1
 
     return (np.uint64(period), np.uint64(preperiod))
+
+
+@njit(_period_result(u8[::1], intp, intp, intp, u64, types.boolean), cache=True)
+def period_packed(state, address, size, words, limit, safe):
+    """The period from `state` on the packed layout, by the search the kernel at `address` inlines.
+
+    The state, one cell per byte, is packed into `words` 64-bit words, cell
+    `i` at bit `i mod 64` of word `i // 64`, and the search of
+    `Backends.LLVM.packed_ir` runs on it: Brent's when `safe`, which gives
+    `(period, preperiod)`, or the search for the first return, which gives
+    `(period, 0)`. None if it gave up at `limit`, as `period_safe` and
+    `period_unsafe` do.
+    """
+    if state.shape[0] != size or words * 64 < size:
+        raise ValueError("the state's length is not the size the update was compiled for")
+    packed = np.zeros(words, np.uint64)
+    for i in range(size):
+        if state[i]:
+            packed[i >> 6] |= np.uint64(1) << np.uint64(i & 63)
+    if not safe:
+        count = _call_packed_unsafe(address, packed, limit)
+        if count == 0:
+            return None
+        return (count, np.uint64(0))
+    out = np.zeros(2, np.uint64)
+    if _call_packed_safe(address, packed, limit, out) == 0:
+        return None
+    return (out[0], out[1])
 
 
 # ── Periods of a batch held bit-sliced ──────────────────────────────────────

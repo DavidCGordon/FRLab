@@ -193,13 +193,14 @@ These are decided.
 - **Helpers callable from numba**: field multiplication, parity, the
   bit-slicing transposes, cube sums and keystream drivers
   ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#helpers-callable-from-numba)).
-- **Two safeguards added in writing the design up**, not yet discussed with the
-  author: each fact a register family reports is checked against `fn_list`
-  before a strategy uses it
-  ([Strategies for Linear Registers](compilation-design/Strategies%20for%20Linear%20Registers.md#facts-and-the-check-against-the-update)),
-  and the disk cache's key includes the target processor, the optimization
+- **A safeguard added in writing the design up**, not yet discussed with the
+  author: the disk cache's key includes the target processor, the optimization
   level and the LLVM version as well as the IR
-  ([Architecture](compilation-design/Architecture.md#the-cache)).
+  ([Architecture](compilation-design/Architecture.md#the-cache)). The other
+  safeguard proposed with it, that each fact a family reports be checked
+  against `fn_list`, is implemented in a stronger form: what a fact does not
+  account for is compiled beside it as a residue, so no fact is relied on
+  ([Strategies for Linear Registers](compilation-design/Strategies%20for%20Linear%20Registers.md#facts-and-the-residue)).
 
 ## Order of work
 
@@ -232,6 +233,16 @@ address as an integer (`Compilation/Drivers.py`). Against the numba path, on
 the targeted benchmarks of 2026-12-11: `period()` 30 to 70% faster,
 `compile()` 74 to 99% faster, cube equation generation 75% faster and the
 fast algebraic attack 82% faster, with `clock()` and `run()` level within 12%.
+
+Step 3 is under way: the families report facts (`Compilation/Facts.py`), the
+packed strategy compiles them with a residue of gates for whatever they leave
+out (`Compilation/Packed.py`), and `period()` runs on it, 84 to 89% faster
+than on the byte layout for the LFSRs, the MPR and the counter, and 40 to 51%
+for the CMPR and the CrossJoin
+([Measurements](compilation-design/Measurements.md#the-period-on-the-packed-layout)).
+CLMUL and the FCSR's numerator are not implemented. Step 2's batch register,
+its batch-wide period, and its use inside a user's numba code are
+implemented.
 
 Alongside these, hand-optimized reference implementations (a packed Galois
 LFSR, an MPR by carry-less multiplication, a bit-sliced batch, and the FCSR
@@ -280,10 +291,17 @@ uncompiled evaluation; and changing what one does means renaming it
   ([Interface Changes](compilation-design/Interface%20Changes.md)).
 - **A strategy that is wrong is silently wrong.** A family strategy replaces the
   gate-by-gate evaluation with an identity; an identity applied in the wrong bit
-  order produces plausible states. Each strategy gets a spec test against the
-  uncompiled evaluation, and the facts it relies on are checked against
-  `fn_list` before use
-  ([Strategies for Linear Registers](compilation-design/Strategies%20for%20Linear%20Registers.md#facts-and-the-check-against-the-update)).
+  order produces plausible states. A fact whose ANF is wrong is made exact by
+  its residue, but a fact whose word program does not compute its own ANF is
+  not, and the residue cannot see it. A linear fact reads its ANF from its
+  program, so the two agree on Python integers; a nonlinear one is compared
+  with its ANF on 64 fixed samples of its block when it is planned, and
+  rejected if they differ. Each fact also gets a spec test
+  comparing its program with its ANF on every value of a block
+  (`test_a_facts_anf_is_its_step`), the backend one comparing every word
+  operator with Python's (`test_every_word_operation_means_the_same_in_llvm_and_python`),
+  and each family one against the uncompiled evaluation
+  ([Strategies for Linear Registers](compilation-design/Strategies%20for%20Linear%20Registers.md#facts-and-the-residue)).
 
 ## Parts
 

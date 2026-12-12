@@ -2,6 +2,8 @@
 
 from FRLab.BooleanLogic import AND, CONST, VAR
 
+from FRLab.Compilation.Facts import Fact, Increment
+
 from FRLab.FeedbackFunctions import CMPR, MPR
 
 from FRLab.Tools.RootCounting.Combinatorics import powerset
@@ -60,6 +62,14 @@ class TFunction(CMPR):
 
         self.fn_list[-1].add_arguments(CONST(True))
         self.induction_order = list(range(self.size-1,-1,-1))
+
+    def compilation_facts(self) -> list[Fact]:
+        """The counter as one addition, bit n-1 its least significant digit; chaining is compiled beside it.
+
+        :return: An `Increment` over the whole state.
+        :rtype: list[Fact]
+        """
+        return [Increment(0, self.size, reversed=True)]
 
     def monomial_profiles(self, force_default: bool = False) -> list[MonomialProfile]:
         mps = []

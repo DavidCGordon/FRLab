@@ -4,6 +4,8 @@ from FRLab import FeedbackRegister
 
 from FRLab.BooleanLogic import BooleanANF
 
+from FRLab.Compilation.Facts import Fact, Product, polynomial_word
+
 from FRLab.FeedbackFunctions import FeedbackFunction
 
 from FRLab.Tools.RegisterSynthesis.lfsrSynthesis import berlekamp_massey
@@ -133,6 +135,14 @@ class MPR(FeedbackFunction):
         # convert to boolean functions and return the right subset
         self.fn_list = [fn.to_BooleanFunction() for fn in functions[:size]]
 
+    def compilation_facts(self) -> list[Fact]:
+        """The clock as one product: the state times U modulo P.
+
+        :return: A `Product` over the whole state.
+        :rtype: list[Fact]
+        """
+        return _product_facts(0, self.size, self.update_polynomial, self.primitive_polynomial)
+
     @cached_property
     def minimal_polynomial(self) -> list[int]:
         """The minimal polynomial of the bit-0 output sequence.
@@ -162,3 +172,11 @@ class MPR(FeedbackFunction):
             seq.append(state[0])
         _, m = berlekamp_massey(seq)
         return [int(x) for x in m]
+
+
+def _product_facts(low: int, width: int, update: list[int], modulus: list[int]) -> list[Fact]:
+    """A `Product` for a block multiplied by `update` modulo `modulus`, or none if they do not fit the block."""
+    try:
+        return [Product(low, width, polynomial_word(update), polynomial_word(modulus))]
+    except ValueError:
+        return []

@@ -4,16 +4,22 @@ This part of [Compilation Design](../Compilation%20Design.md) states the
 identities behind the strategies for Galois and Fibonacci LFSRs, MPRs and
 CMPRs, each against the bit order FRLab's constructors use, and the hardware
 instructions they map to. The packed and bit-sliced layouts are those of
-[Layouts and Observation](Layouts%20and%20Observation.md). Nothing here is
-implemented, and no strategy here was timed; the prototype of
-[Measurements](Measurements.md) used only the generic strategy, gate by gate.
+[Layouts and Observation](Layouts%20and%20Observation.md).
+
+**Status.** The packed Galois and Fibonacci LFSRs, the MPR product (by shifts
+and folding, or by columns; not yet by CLMUL) and the CMPR split are
+implemented, as facts the families report (`src/FRLab/Compilation/Facts.py`)
+compiled with a residue (`src/FRLab/Compilation/Packed.py`), and `period()`
+runs on them
+([Measurements](Measurements.md#the-period-on-the-packed-layout)). Jump-ahead,
+many output bits per step and the GFNI forms are not implemented.
 
 Every strategy follows three rules. Its identity is written down here. It gets
 a spec test comparing it with the uncompiled evaluation, `fn_list[i].eval`, on
 random states. And the author reviews its mathematics before it is merged,
 since it is algorithm logic in the sense of `CLAUDE.md`.
 
-## Facts, and the check against the update
+## Facts, and the residue
 
 A family strategy uses facts about the update that the DAG does not state
 directly: an MPR's polynomials $`U`$ and $`P`$, a Galois LFSR's polynomial.
@@ -23,11 +29,35 @@ The family class reports them, in a form defined by
 functions, `CMPR.generate_chaining`, `CMPR.update_MPR`,
 `FeedbackFunction.__setitem__`, `flip`, and `invert` all replace or extend it.
 A fact is therefore a claim about `fn_list` as it is when `compile()` runs, and
-a strategy uses it only after checking it against `fn_list`, falling back to
-the generic strategy when the check fails. For the linear facts on this page the
-check can be exact: compute each bit's ANF, as `FeedbackFunction.is_linear`
-does, read off the matrix over $`\mathbb{F}_2`$ that the ANFs define, and compare
-it with the matrix the fact implies.
+nothing is compiled on its word alone.
+
+A fact on the block of bits $`[\ell, \ell + w)`$ gives, besides the word program
+that computes the block's next value, the ANF $`a_i`$ that this program gives
+each bit $`i`$ of the block. `Packed.plan` computes the ANF $`f_i`$ of each bit's
+function in `fn_list` and compiles
+
+```math
+v_i' = \underbrace{a_i(v)}_{\text{the fact's word program}} \oplus \underbrace{(f_i \oplus a_i)(v)}_{\text{the residue, gate by gate}} ,
+```
+
+with $`a_i = 0`$ for a bit no fact covers. Since $`a_i \oplus (f_i \oplus a_i) = f_i`$
+in $`\mathbb{F}_2[v]/(v_j^2 - v_j)`$, and a Boolean function has one ANF, the
+kernel computes $`f_i`$ exactly, whatever the fact claims. A fact that does not
+match costs gates in the residue, and the plan is dropped when the residue
+costs more than the byte kernel (its gate count plus one per cell, for the
+loads and stores the packed layout saves), never correctness. When the fact
+matches exactly, the residue of every bit it covers is empty, and a test
+(`test_a_family_without_chaining_is_its_facts_alone`) checks that the
+library's unchained families are their facts alone.
+
+The residue serves on purpose where a family knows only part of its update: a
+CMPR reports a product per MPR block, and its chaining is the residue; a
+CrossJoin reports the Fibonacci LFSR it starts from, and its nonlinear terms
+are the residue; a Fibonacci register whose top function was replaced keeps
+its shift as a fact and its new top function as the residue. The ANF of a
+linear fact is read from its columns, by running the word program on Python
+integers (`Facts.PythonWords`) for each unit vector; a nonlinear fact, such as
+the counter, states its ANF itself.
 
 ## The packed word as a polynomial
 
@@ -186,6 +216,16 @@ w' = (w \otimes U) \bmod P .
 
 For $`n \le 64`$ the product $`A = w \otimes U`$ is one CLMUL. The rest of this
 section reduces $`A`$ modulo $`P`$. Larger $`n`$ is not designed here.
+
+**As implemented** (`Facts.Product`), no CLMUL is used yet. The product by the
+fixed $`U`$ is the XOR of $`w \ll j`$ over the bits $`j`$ of $`U`$, on words wide
+enough for any $`n`$ (LLVM legalizes `i128` and wider integers into 64-bit
+operations), and it is reduced by folding (below), a high part of one bit
+being added as $`P' \wedge -h`$. When the folds would take more than $`4n`$
+operations, as for a dense $`U`$ and a dense $`P`$, the map is applied by its
+columns instead: $`w' = \bigoplus_j \bigl(C_j \wedge -((w \gg j) \wedge 1)\bigr)`$,
+$`C_j = x^j U \bmod P`$, three operations a column. The default $`U = x`$
+costs one shift and one masked XOR.
 
 ### Reduction by a precomputed quotient
 
@@ -434,6 +474,14 @@ $`x s_b = \sum_i v_{\ell+i} x^{i+1}`$, and its one term of degree $`n_b`$ is
 $`v_{\ell + n_b - 1} x^{n_b} \equiv v_{\ell + n_b - 1} P_b'`$, so the block clocks by a
 shift and an XOR of $`P_b'`$ selected by its top bit, as the Galois LFSR does in
 the other direction. CLMUL buys nothing there. Its advantage is for dense
-$`U_b`$, where its cost stays fixed and the gate program's grows. Whether the
-packed split beats the gate kernel for the CMPRs the library generates was not
-measured.
+$`U_b`$, where its cost stays fixed and the gate program's grows.
+
+**As implemented**, `CMPR.compilation_facts` reports a `Product` for each MPR
+block, and the chaining is the residue of [Facts, and the residue](#facts-and-the-residue),
+computed gate by gate on bits read out of the packed word. The split needs no
+assumption about where the chaining was added, so a T-function's carry
+products inside $`c_i`$, or chaining added by any other means, are residue as
+well. On `cmpr_23` the period search on the packed layout took about half the
+time of the gate kernel's
+([Measurements](Measurements.md#the-period-on-the-packed-layout)); the residue's
+gates, each on a bit extracted from the word, are most of its cost.

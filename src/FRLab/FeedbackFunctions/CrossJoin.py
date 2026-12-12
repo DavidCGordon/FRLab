@@ -5,7 +5,10 @@ import numpy as np
 
 from FRLab.BooleanLogic import AND, CONST, VAR, XOR, BooleanANF, BooleanFunction
 
+from FRLab.Compilation.Facts import Fact, Shift
+
 from FRLab.FeedbackFunctions import FeedbackFunction, Fibonacci
+from FRLab.FeedbackFunctions.Fibonacci import feedback_word
 
 from FRLab.Tools.RootCounting.JordanSet import JordanSet
 from FRLab.Tools.RootCounting.MonomialProfile import MonomialProfile, TermSet
@@ -81,6 +84,14 @@ class CrossJoin(FeedbackFunction):
 
         self.size = size
         self.tau = self.size-1
+
+    def compilation_facts(self) -> list[Fact]:
+        """The Fibonacci LFSR the register starts from; the nonlinear terms are compiled beside it.
+
+        :return: A `Shift` over the whole state.
+        :rtype: list[Fact]
+        """
+        return [Shift(0, self.size, feedback=feedback_word(self.size, self.primitive_polynomial))]
 
     def shift_terms(self,
         terms: list[Any],

@@ -240,3 +240,46 @@ the njit loop, each equal to the uncompiled clock. Each figure is the minimum of
   through it measured 13.7 ns per clock
   ([User Code in Numba](User%20Code%20in%20Numba.md#handles-inside-numba)).
   No compile time is recorded for the wrapper.
+
+## The period on the packed layout
+
+Table 4 compares the period search on the packed layout
+([Facts, and the residue](Strategies%20for%20Linear%20Registers.md#facts-and-the-residue))
+with the same search on the byte layout, in the `registers.period_compiled`
+and `registers.period_compiled_unsafe` benchmarks, run on 2026-12-12 on the
+machine of [Conditions](#conditions), with a budget of 3 s each: the median of
+its repetitions. The byte-layout figures were taken the day before, at the
+commit before the packed form, by the same benchmarks with the same budget.
+Per clock is the unsafe search's time over its count of clocks, the period.
+
+**Table 4.** Period searches, packed against bytes.
+
+| Register | Facts and residue | Brent's search, bytes → packed | Unsafe search, bytes → packed | Per clock, packed |
+|---|---|---|---|---|
+| `fibonacci_23` | a `Shift`, no residue | 119.4 → 19.2 ms | 47.6 → 7.4 ms | 0.88 ns |
+| `galois_23` | a `Shift`, no residue | 119.6 → 13.7 ms | | |
+| `mpr_23` | a `Product`, no residue | 113.0 → 14.4 ms | | |
+| `tfunction_24` | an `Increment`, no residue | 415.2 → 53.8 ms | 138.6 → 17.8 ms | 1.06 ns |
+| `cmpr_23` | three `Product`s, 34 residue gates | 225.6 → 135.0 ms | 90.4 → 44.2 ms | 5.5 ns |
+| `crossjoin_23` | a `Shift`, 13 residue gates | 135.2 → 71.0 ms | | |
+| `fcsr_24` | none, so bytes in both | 378.2 → 386.8 ms | | |
+
+### What the table shows
+
+- **A register its facts describe exactly** finds its period 6 to 8 times
+  faster: the state stays in a machine register for the whole search, and a
+  clock is a few instructions. The Fibonacci LFSR's clock is a shift, an AND, a
+  parity and an OR, at 0.88 ns; the counter's is a count of leading zeros, a
+  shift, a negation and two logical operations, at 1.06 ns.
+- **A residue** costs about two instructions a gate beyond the gate itself, to
+  read its bits out of the word and put its result back, so the CMPR and the
+  CrossJoin gain 1.9 to 2 times. Their residues are compiled on single bits;
+  computing the chaining on whole words is not tried.
+- **Compiling the packed form** is left to the first `period()`: planning (the
+  ANF of every bit) took 1 to 3 ms for the registers above, and compiling the
+  kernel with its searches 15 ms for `mpr_61` and 16 ms for `cmpr_23`. Inlining
+  an update of more than 16 residue gates into the five calls of the searches
+  took 71 ms for `cmpr_23` and 102 ms for `cmpr_61`, against 16 and 23 ms
+  calling it, for a 5% slower search, so such updates are called
+  (`Backends.LLVM.INLINE_RESIDUE_GATES`).
+

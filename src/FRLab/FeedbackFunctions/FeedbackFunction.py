@@ -13,6 +13,7 @@ from FRLab.BooleanLogic.Optimization import operation_count
 from FRLab.BooleanLogic.Optimization import optimize as optimize_functions
 
 from FRLab.Compilation import CompiledUpdate, compile_update
+from FRLab.Compilation.Facts import Fact
 
 
 class _ListToken:
@@ -568,6 +569,23 @@ end run;
                     overrides[node] = f"fn_{i}_{j+1}"
         return lines
 
+    def compilation_facts(self) -> list[Fact]:
+        """What this family knows about blocks of its update, for the compiler.
+
+        Each fact (`FRLab.Compilation.Facts`) describes the next value of a
+        block of bits in a few word operations, such as a shift or a product
+        modulo a polynomial, and gives `compile()` a packed form of the update,
+        which `period()` runs on. A fact is checked against `fn_list` as it is
+        when `compile()` runs, and whatever it does not account for is compiled
+        gate by gate beside it, so a fact describes the family's construction
+        and need not follow later changes to `fn_list`. A family outside the
+        library reports facts by overriding this method.
+
+        :return: The facts, their blocks disjoint; none by default.
+        :rtype: list[Fact]
+        """
+        return []
+
     def compile(self,
         optimize: bool = True,
         backend: str = "llvm",
@@ -619,6 +637,7 @@ end run;
             optimize=optimize,
             backend=backend,
             opt_level=opt_level,
+            facts=self.compilation_facts() if backend == "llvm" else (),
         )
 
         # changing the list or any node in it now discards the compiled update;

@@ -20,6 +20,7 @@ same way, with no return to Python (`NumbaTypes`). Machine code belongs to
 the process that compiled it, so a pickled handle carries what it was compiled
 from instead, and unpickling it compiles that again.
 """
+import ctypes
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -29,9 +30,10 @@ from FRLab.Reporting import get_logger
 
 from FRLab.BooleanLogic import VAR, BooleanFunction
 
-from FRLab.Compilation import IR, Drivers, Lowering, Sliced
+from FRLab.Compilation import IR, Drivers, Lowering, Packed, Sliced
 from FRLab.Compilation.Backends import LLVM
 from FRLab.Compilation.Backends import Numba as NumbaBackend
+from FRLab.Compilation.Facts import Fact
 from FRLab.Compilation.Sliced import SlicedStates
 
 log = get_logger(__name__)
@@ -88,6 +90,85 @@ class _Sliced:
         self._engine, addresses = LLVM.compile_ir(
             [LLVM.sliced_ir(program, "sliced", self.words)], ["sliced"], opt_level)
         self.address = addresses["sliced"]
+
+
+_STEP = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+
+
+class PackedKernel:
+    """The packed form of an update (`Packed`), compiled with the drivers that inline it.
+
+    The period searches are called through `Drivers.period_packed`, which
+    packs the state and calls the search by address; one clock, which only
+    tests use, through ctypes.
+
+    :ivar program: What was compiled.
+    :vartype program: Packed.PackedProgram
+    """
+
+    def __init__(self, program: Packed.PackedProgram):
+        self.program = program
+        names = ["packed_step", "packed_period_unsafe", "packed_period_safe"]
+        self._engine, addresses = LLVM.compile_ir([LLVM.packed_ir(program)], names, 3)
+        self._step = _STEP(addresses["packed_step"])
+        self._period_unsafe = addresses["packed_period_unsafe"]
+        self._period_safe = addresses["packed_period_safe"]
+
+    def pack(self, state: np.ndarray) -> np.ndarray:
+        """A state of bytes as the words of the packed layout: cell `i` at bit `i mod 64` of word `i // 64`.
+
+        :param state: One cell per byte, 0 or 1.
+        :type state: np.ndarray
+        :return: The words.
+        :rtype: np.ndarray
+        """
+        size = self.program.size
+        if state.shape != (size,):
+            raise ValueError(f"a state of {size} bits was expected, not one of shape {state.shape}")
+        words = np.zeros(8 * self.program.words, dtype=np.uint8)
+        packed = np.packbits(state.astype(np.bool_), bitorder="little")
+        words[:packed.size] = packed
+        return words.view("<u8")
+
+    def unpack(self, words: np.ndarray) -> np.ndarray:
+        """The inverse of `pack`.
+
+        :param words: A state in the packed layout.
+        :type words: np.ndarray
+        :return: One cell per byte.
+        :rtype: np.ndarray
+        """
+        return np.unpackbits(words.view(np.uint8), bitorder="little")[:self.program.size].copy()
+
+    def step(self, state: np.ndarray) -> np.ndarray:
+        """The next state, computed on the packed layout.
+
+        :param state: One cell per byte.
+        :type state: np.ndarray
+        :return: The next state, one cell per byte.
+        :rtype: np.ndarray
+        """
+        words = self.pack(state)
+        out = np.empty_like(words)
+        self._step(words.ctypes.data, out.ctypes.data)
+        return self.unpack(out)
+
+    def period(self, state: np.ndarray, limit: int, safe: bool) -> tuple[int, int] | None:
+        """The period from `state`, as `Drivers.period_safe` and `period_unsafe` find it.
+
+        :param state: The starting state, one cell per byte.
+        :type state: np.ndarray
+        :param limit: The most clocks to search.
+        :type limit: int
+        :param safe: Brent's search, which finds the preperiod too, or the
+            search for the starting state's first return.
+        :type safe: bool
+        :return: `(period, preperiod)`, or None if the search gave up.
+        :rtype: tuple[int, int] | None
+        """
+        address = self._period_safe if safe else self._period_unsafe
+        return Drivers.period_packed(np.ascontiguousarray(state), address, self.program.size,
+                                     self.program.words, limit, safe)
 
 
 class _Compiled:
@@ -149,16 +230,51 @@ class CompiledUpdate(_Compiled):
     """
 
     def __init__(self, size: int, program: IR.Program | None, backend: str, opt_level: int,
-                 keep_alive: Any, address: int, python_lines: list[str] | None = None):
+                 keep_alive: Any, address: int, python_lines: list[str] | None = None,
+                 plan: Callable[[], Packed.PackedProgram | None] | None = None):
         super().__init__(program, backend, opt_level, keep_alive, address, python_lines)
         self.size = size
+        self._plan = plan
+        self._packed_program: Packed.PackedProgram | None = None
+        self._packed: PackedKernel | None = None
+
+    @property
+    def packed_program(self) -> Packed.PackedProgram | None:
+        """The update on the packed layout, planned from the facts its family reported (`Facts`, `Packed`).
+
+        Planned the first time it is asked for, from the functions and facts as
+        they were when the update was compiled: only the period search uses
+        it, and planning computes the ANF of every bit.
+
+        :return: The program, or None when there were no facts or the packed
+            form would not be faster.
+        :rtype: Packed.PackedProgram | None
+        """
+        if self._plan is not None:
+            self._packed_program = self._plan()
+            self._plan = None
+        return self._packed_program
+
+    @property
+    def packed(self) -> PackedKernel | None:
+        """The packed kernel `period()` runs on, compiled the first time it is asked for.
+
+        Compiling it costs about as much as the update itself, and only the
+        period search uses it, so it is left to the first search.
+
+        :return: The kernel, or None when there is no packed form.
+        :rtype: PackedKernel | None
+        """
+        if self._packed is None and self.packed_program is not None:
+            self._packed = PackedKernel(self.packed_program)
+        return self._packed
 
     def __repr__(self) -> str:
         return f"<CompiledUpdate of {self.size} bits, {self.backend} backend>"
 
     def __reduce__(self) -> tuple[Callable, tuple]:
         if self.program is not None:
-            return (_llvm_update, (self.size, self.program, self.opt_level))
+            return (_llvm_update, (self.size, self.program, self.opt_level, self.packed_program))
         return (_numba_update, (self.size, self._python_lines))
 
     def __call__(self, state: Any, out: np.ndarray | None = None) -> np.ndarray:
@@ -335,6 +451,7 @@ def compile_update(
     optimize: bool = True,
     backend: str = "llvm",
     opt_level: int | None = None,
+    facts: Sequence[Fact] = (),
 ) -> CompiledUpdate:
     """Compile an update, one function per bit, into a `CompiledUpdate`.
 
@@ -352,6 +469,11 @@ def compile_update(
     :param opt_level: LLVM's optimization level, 0 to 3; None chooses 3, or 0
         for an update of more than `FAST_COMPILE_ABOVE` gates.
     :type opt_level: int | None
+    :param facts: What the update's family reports about blocks of its bits;
+        with the LLVM backend they give the packed form `period()` uses
+        (`Packed.plan`). They are checked against the functions, so a wrong
+        fact costs only speed.
+    :type facts: Sequence[Fact]
     :return: The handle.
     :rtype: CompiledUpdate
     """
@@ -365,7 +487,13 @@ def compile_update(
         else:
             if program.width != size:
                 raise ValueError(f"the update reads bit {program.width - 1} of a {size}-bit state")
-            return _llvm_update(size, program, _opt_level(program, opt_level))
+            compiled = _llvm_update(size, program, _opt_level(program, opt_level))
+            if facts:
+                functions, facts = tuple(functions), tuple(facts)
+                # the byte kernel also loads and stores every cell, which the packed one does not
+                budget = program.gate_count + size
+                compiled._plan = lambda: Packed.plan(functions, facts, budget)
+            return compiled
     return _numba_update(size, python_lines())
 
 
@@ -409,9 +537,12 @@ def compile_function(
 
 # The last step of each compile, which unpickling a handle repeats.
 
-def _llvm_update(size: int, program: IR.Program, opt_level: int) -> CompiledUpdate:
+def _llvm_update(size: int, program: IR.Program, opt_level: int,
+                 packed: Packed.PackedProgram | None = None) -> CompiledUpdate:
     engine, addresses = LLVM.compile_ir([LLVM.update_ir(program, "update")], ["update"], opt_level)
-    return CompiledUpdate(size, program, "llvm", opt_level, engine, addresses["update"])
+    compiled = CompiledUpdate(size, program, "llvm", opt_level, engine, addresses["update"])
+    compiled._packed_program = packed
+    return compiled
 
 
 def _numba_update(size: int, lines: list[str]) -> CompiledUpdate:

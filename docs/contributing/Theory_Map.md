@@ -76,6 +76,8 @@ Compilation/Backends/LLVM.py    → architecture/compilation/compilation-design/
 Compilation/Drivers.py          → architecture/registers/Compiled Evaluation.md §2–3 (the length checks before a kernel runs, the compiled loops and why the update is not inlined into them)
 Compilation/NumbaTypes.py       → architecture/compilation/compilation-design/User Code in Numba.md (the handles inside numba, what a call costs, and why the call on one state is emitted into the caller)
 Compilation/NumbaRegister.py    → architecture/compilation/compilation-design/User Code in Numba.md "Registers inside numba" (the flag, the swap on return, why run yields a view)
+Compilation/Facts.py            → architecture/compilation/compilation-design/Strategies for Linear Registers.md (each fact's identity, bit order and ANF; "Facts, and the residue"), Strategies for Arithmetic Registers.md "TFunction" (the counter by its highest zero)
+Compilation/Packed.py           → architecture/compilation/compilation-design/Strategies for Linear Registers.md "Facts, and the residue" (why fact plus residue is exact whatever the fact claims), Layouts and Observation.md (the packed layout is cell-exact)
 Compilation/Sliced.py           → architecture/compilation/compilation-design/Layouts and Observation.md "Conversions" (the bit-sliced layout's groups and padding, what conversion costs); Interface Changes.md "A register holding a batch" (what SlicedStates reads as)
 ```
 
