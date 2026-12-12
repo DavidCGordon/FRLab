@@ -115,6 +115,53 @@ def test_reduction_cancels_the_leading_monomial_by_the_first_divisor():
 
 
 @pytest.mark.parametrize("words", [1, 3])
+def test_reduction_matches_reducing_one_step_at_a_time(words):
+    # reduce_by keeps its remainder in reused buffers; it must give what the
+    # definition gives, step by step: while some leading monomial l_i divides
+    # the leading monomial m, take the first such i and add (m / l_i) g_i
+    rng = random.Random(20 + words)
+    top = 64 * words - 40  # with 3 words, the variables reach the third word
+    cases = []
+    for _ in range(60):
+        pool = rng.sample(range(64 * words), 10)
+        basis = []
+        while len(basis) < rng.randint(2, 6):
+            g = GradedANF([rng.sample(pool, rng.randint(0, 4)) for _ in range(rng.randint(1, 60))], words)
+            if g.degree() >= 1:
+                basis.append(g)
+        cases.append((basis, GradedANF([rng.sample(pool, rng.randint(0, 5)) for _ in range(rng.randint(0, 40))], words)))
+    # Rows below a leading monomial have lower degree, so random reducers stay
+    # short. This one has lead x0 x1 x2 over all 79 monomials of degree <= 2 in
+    # 12 more variables; a quotient with 4 of those variables meets 42 rows,
+    # past the 32 the kernel sorts by insertion, and quotients in variables of
+    # their own meet none and add 79 new rows a step, outgrowing the buffers.
+    low = [top + i for i in range(12)]
+    rows_below = [[]] + [[v] for v in low] + [[u, v] for u in low for v in low if u < v]
+    long_reducer = GradedANF([[0, 1, 2]] + rows_below, words)
+    fresh = [top + 12 + i for i in range(20)]
+    poly = GradedANF([[0, 1, 2, *low[:4]]] + [[0, 1, 2, *fresh[4 * k:4 * k + 4]] for k in range(5)], words)
+    cases.append(([long_reducer], poly))
+
+    for basis, poly in cases:
+        expected = poly
+        while expected.degree() >= 1:
+            m = expected.terms[-1]
+            divisors = [g for g in basis if not np.any(g.terms[-1] & ~m)]
+            if not divisors:
+                break
+            q = m & ~divisors[0].terms[-1]
+            quotient = GradedANF([[64 * w + b for w in range(words) for b in range(64) if int(q[w]) >> b & 1]], words)
+            expected = expected + quotient * divisors[0]
+
+        rows = np.concatenate([g.terms for g in basis])
+        offsets = np.cumsum([0] + [len(g) for g in basis])
+        leads = np.array([g.terms[-1] for g in basis])
+        remainder = GradedANF.from_arrays(*reduce_by(poly.terms, poly.starts, rows, offsets, leads))
+        assert remainder == expected
+        assert np.array_equal(remainder.starts, expected.starts)
+
+
+@pytest.mark.parametrize("words", [1, 3])
 def test_products_small_and_large_match_sorting_every_pair(words):
     # multiply inserts each pair's OR into a sorted array while the product is
     # small and sorts them all at once above INSERT_PAIR_WORDS; both must give

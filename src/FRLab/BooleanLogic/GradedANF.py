@@ -499,6 +499,85 @@ def assign_each(rows, offsets, zeros, ones):
 
 
 @njit(inline="always")
+def _merge_graded(a, a_degrees, n_a, b, b_degrees, n_b, out, out_degrees):
+    """Merge the first `n_a` rows of `a` and the first `n_b` of `b`, each in
+    graded order with their degrees beside them, into `out`, equal rows
+    cancelling; the number of rows written.
+
+    The degrees are compared here rather than in a helper: an inlined helper
+    comparing degree and row made this merge 14 times slower (Graded ANF.md §2).
+    """
+    i = j = k = 0
+    while i < n_a and j < n_b:
+        if a_degrees[i] != b_degrees[j]:
+            c = -1 if a_degrees[i] < b_degrees[j] else 1
+        else:
+            c = compare_rows(a, i, b, j)
+        if c < 0:
+            copy_row(out, k, a, i)
+            out_degrees[k] = a_degrees[i]
+            i += 1
+            k += 1
+        elif c > 0:
+            copy_row(out, k, b, j)
+            out_degrees[k] = b_degrees[j]
+            j += 1
+            k += 1
+        else:
+            i += 1
+            j += 1
+    while i < n_a:
+        copy_row(out, k, a, i)
+        out_degrees[k] = a_degrees[i]
+        i += 1
+        k += 1
+    while j < n_b:
+        copy_row(out, k, b, j)
+        out_degrees[k] = b_degrees[j]
+        j += 1
+        k += 1
+    return k
+
+
+@njit(cache=True)
+def _sort_graded(rows, degrees, count):
+    """Put the first `count` rows in graded order in place, each run of equal
+    rows kept once if its length is odd; the number of rows left.
+
+    These are the rows of a product with one monomial that meet it, usually a
+    few, where an insertion sort, swapping rows word by word, beats any sort
+    with setup; more than 32 rows go through `normalize`.
+    """
+    if count > 32:
+        terms, starts = normalize(rows[:count].copy())
+        for d in range(starts.shape[0] - 1):
+            for i in range(starts[d], starts[d + 1]):
+                copy_row(rows, i, terms, i)
+                degrees[i] = d
+        return terms.shape[0]
+    for i in range(1, count):
+        j = i
+        while j > 0 and (degrees[j] < degrees[j - 1] or (degrees[j] == degrees[j - 1]
+                                                       and compare_rows(rows, j, rows, j - 1) < 0)):
+            for w in range(rows.shape[1]):
+                rows[j, w], rows[j - 1, w] = rows[j - 1, w], rows[j, w]
+            degrees[j], degrees[j - 1] = degrees[j - 1], degrees[j]
+            j -= 1
+    kept = 0
+    i = 0
+    while i < count:
+        run = i + 1
+        while run < count and degrees[run] == degrees[i] and compare_rows(rows, run, rows, i) == 0:
+            run += 1
+        if (run - i) % 2 == 1:
+            copy_row(rows, kept, rows, i)
+            degrees[kept] = degrees[i]
+            kept += 1
+        i = run
+    return kept
+
+
+@njit(inline="always")
 def divides(a, i, b, j):
     """Whether monomial `i` of `a` divides monomial `j` of `b`: every variable of the first is in the second."""
     for w in range(a.shape[1]):
@@ -526,24 +605,80 @@ def reduce_by(terms, starts, basis_rows, basis_offsets, leads):
     :param basis_offsets: Reducer `i` is rows `basis_offsets[i]` to `basis_offsets[i + 1] - 1`.
     :param leads: Row `i` is the leading monomial of reducer `i`.
     :return: `(terms, starts)` of the remainder.
+
+    The remainder lives in one of two buffers, its rows in graded order with
+    each row's degree beside them; each step forms its product in scratch
+    buffers and merges it with the remainder into the other buffer, so a step
+    allocates nothing unless the remainder outgrows the buffers.
     """
-    width = terms.shape[1]
-    quotient = np.empty(width, np.uint64)
-    while terms.shape[0] > 0 and starts.shape[0] > 2:
-        top = terms.shape[0] - 1
+    count, width = terms.shape
+    longest = 0
+    for i in range(basis_offsets.shape[0] - 1):
+        longest = max(longest, basis_offsets[i + 1] - basis_offsets[i])
+    lead_degrees = np.empty(leads.shape[0], np.int64)
+    for i in range(leads.shape[0]):
+        lead_degrees[i] = row_degree(leads, i)
+
+    capacity = 2 * (count + longest) + 16
+    rows, degrees = np.empty((capacity, width), np.uint64), np.empty(capacity, np.int64)
+    spare, spare_degrees = np.empty((capacity, width), np.uint64), np.empty(capacity, np.int64)
+    for d in range(starts.shape[0] - 1):
+        for i in range(starts[d], starts[d + 1]):
+            copy_row(rows, i, terms, i)
+            degrees[i] = d
+    kept, kept_degrees = np.empty((longest, width), np.uint64), np.empty(longest, np.int64)
+    met, met_degrees = np.empty((longest, width), np.uint64), np.empty(longest, np.int64)
+    product, product_degrees = np.empty((longest, width), np.uint64), np.empty(longest, np.int64)
+    quotient = np.empty((1, width), np.uint64)
+
+    while count > 0 and degrees[count - 1] > 0:
+        top = count - 1
         selected = -1
         for i in range(leads.shape[0]):
-            if divides(leads, i, terms, top):
+            if lead_degrees[i] <= degrees[top] and divides(leads, i, rows, top):
                 selected = i
                 break
         if selected < 0:
             break
+        quotient_degree = degrees[top] - lead_degrees[selected]
         for w in range(width):
-            quotient[w] = terms[top, w] & ~leads[selected, w]
-        reducer = basis_rows[basis_offsets[selected]:basis_offsets[selected + 1]]
-        product, product_starts = multiply_monomial(reducer, quotient)
-        terms, starts = add(terms, starts, product, product_starts)
-    return terms, starts
+            quotient[0, w] = rows[top, w] & ~leads[selected, w]
+
+        # The product q g: the rows of g disjoint from q keep their order when
+        # ORed with q (see multiply_monomial); the rest are sorted, then merged in.
+        n_kept = n_met = 0
+        for r in range(basis_offsets[selected], basis_offsets[selected + 1]):
+            meets = False
+            for w in range(width):
+                if basis_rows[r, w] & quotient[0, w]:
+                    meets = True
+            if meets:
+                degree = 0
+                for w in range(width):
+                    met[n_met, w] = basis_rows[r, w] | quotient[0, w]
+                    degree += popcount(met[n_met, w])
+                met_degrees[n_met] = degree
+                n_met += 1
+            else:
+                for w in range(width):
+                    kept[n_kept, w] = basis_rows[r, w] | quotient[0, w]
+                kept_degrees[n_kept] = row_degree(basis_rows, r) + quotient_degree
+                n_kept += 1
+        n_met = _sort_graded(met, met_degrees, n_met)
+        n_product = _merge_graded(kept, kept_degrees, n_kept, met, met_degrees, n_met, product, product_degrees)
+
+        if count + n_product > rows.shape[0]:
+            capacity = 2 * (count + n_product)
+            grown, grown_degrees = np.empty((capacity, width), np.uint64), np.empty(capacity, np.int64)
+            for i in range(count):
+                copy_row(grown, i, rows, i)
+                grown_degrees[i] = degrees[i]
+            rows, degrees = grown, grown_degrees
+            spare, spare_degrees = np.empty((capacity, width), np.uint64), np.empty(capacity, np.int64)
+        count = _merge_graded(rows, degrees, count, product, product_degrees, n_product, spare, spare_degrees)
+        rows, spare = spare, rows
+        degrees, spare_degrees = spare_degrees, degrees
+    return rows[:count].copy(), _starts_of(degrees, count)
 
 
 # ── The variable map ─────────────────────────────────────────────────────────

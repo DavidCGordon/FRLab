@@ -222,6 +222,26 @@ $`l_i`$ divides $`m`$, or when the polynomial is 0 or 1.
 A constant is not reduced: the store reads a remainder of 1 as an
 inconsistency.
 
+**A reduction allocates once.** The polynomials a reduction works on are
+small: in the 8-bit CMPR's Gröbner benchmark, 286,671 steps over 5,684 calls,
+the remainder has a median of 38 rows and at most 107, and the product added
+at a step a median of 5. Merging 38 rows takes tens of nanoseconds, so a step
+was spent on fixed costs: the three to four arrays that `multiply_monomial`
+and `add` allocate. `reduce_by` therefore keeps the remainder in one of two
+buffers, its rows in graded order with each row's degree beside them, forms
+each step's product in scratch buffers (the rows disjoint from $`q`$ in place,
+the rest sorted, as in `multiply_monomial`), and merges product and remainder
+into the other buffer. A step allocates only when the remainder outgrows the
+buffers, which then double. On those calls the reduction took 101 ms, where
+allocating each step took 218 ms. Finding the divisor is a scan of the leading
+monomials, about 100 of them there, and costs 1.5 ms of the 101, so the scan
+has no index.
+
+The merges compare degree and row in the loop itself. Written as a helper
+inlined into the merge, the same comparison made it 14 times slower
+(1,510 ns against 110 ns to merge 40 rows with 12), though `compare_rows`
+inlined into `add` costs nothing extra; the cause was not found.
+
 ## 3. `BooleanANF` on bitsets
 
 **Two tiers, chosen by size.** A compiled kernel costs about 0.9 µs to call
@@ -387,6 +407,51 @@ every step. No benchmark of the 29 compared was slower.
 | `attacks.raa[split_groebner]` | 361.0 ms | 344.9 ms | −4% |
 | `boolean.anf_arithmetic` | 2.7 ms | 2.5 ms | −6% |
 | `boolean.annihilator_pairs[majority_7_gaussian]` | 53.8 ms | 50.6 ms | −6% |
+
+**A reduction in reused buffers** (§2), against `257fcdb`, the commit before
+it. No other benchmark of the 14 compared moved by more than 2%.
+
+| Benchmark | Before | After | Change |
+|---|---|---|---|
+| `equations.insert_equations[groebner_cmpr_8]` | 284.5 ms | 166.5 ms | −41% |
+| `equations.reduce_nonlinear[groebner]` | 285.3 ms | 166.2 ms | −42% |
+| `attacks.raa[groebner]` | 302.6 ms | 283.9 ms | −6% |
+| `attacks.raa[split_groebner]` | 345.9 ms | 325.4 ms | −6% |
+
+**Growing sums.** A sum $`s = p_1 + \dots + p_K`$ formed one term at a time
+re-merges all of $`s`$ at every step with `add`. Four ways of holding $`s`$
+were compared, each computing the whole sum in one compiled call and reading
+it back as sorted arrays (one word, monomials of degree 1 to 4, times in ms):
+
+- *arrays*: `add` at every step, as now;
+- *persistent treap*: a treap per degree, with priorities a hash of the
+  monomial; inserting or cancelling a monomial copies the nodes on its path
+  and shares the rest with the previous version, so every version stays
+  valid;
+- *mutable treap*: the same, changed in place, which no value type can do,
+  as a bound;
+- *runs*: immutable sorted runs; a new version shares its predecessor's runs
+  and merges the last two while the last is at least half the one before,
+  so each row is merged $`O(\log n)`$ times.
+
+| Sums | Rows each | Rows in $`s`$ | Arrays | Persistent treap | Mutable treap | Runs |
+|---|---|---|---|---|---|---|
+| 2,000 | 1 | 1,404 | 2.33 | 0.97 | 0.86 | 2.47 |
+| 20,000 | 1 | 10,534 | 142.9 | 13.5 | 10.9 | 28.5 |
+| 5,000 | 8 | 18,580 | 78.0 | 25.2 | 21.8 | 8.7 |
+| 2,000 | 32 | 27,932 | 52.8 | 41.5 | 36.2 | 5.7 |
+| 60 | 1,000 | 26,268 | 1.88 | 32.7 | 28.5 | 1.38 |
+| 2 | 50,000 | 39,674 | 0.23 | 32.8 | 28.5 | 0.30 |
+
+A treap costs 300 to 700 ns a monomial, a pointer followed at each of its
+$`O(\log n)`$ levels, against a few nanoseconds a row for a merge: it wins
+only when each term adds a single monomial, and is 17 to 140 times slower
+than arrays when terms are large. Persistence adds 13 to 24% to it. Runs are
+never more than about a third slower than arrays; over thousands of terms of
+8 or 32 rows they are 9 times faster than arrays and 3 to 7 times faster than
+the treap, and over a few large terms about as fast as arrays. At one row a
+term their cost is the list of runs each version copies. None of these is the
+representation yet.
 
 **Inside `numba.njit`** (§3), the same loop run as Python and compiled, over
 random ANFs:
