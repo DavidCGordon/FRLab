@@ -24,18 +24,21 @@ linearization:
   stores use (`GrobnerEqStore.monomial_compare`); so the leading monomial is
   the last row, found in no time.
 - **No hashing.** A sum is a merge of two sorted arrays in which equal
-  monomials cancel; a product sorts the pairwise ORs and cancels repeats in
-  pairs; a membership test is a binary search inside one degree.
+  monomials cancel; a product forms the pairwise ORs and cancels repeats in
+  pairs, by sorting them or, when the operands use few variables, in a vector
+  of one bit per monomial over those variables; a membership test is a
+  binary search inside one degree.
 
 The arithmetic runs in compiled numba functions on the two arrays, and those
 functions are also callable from a user's own `numba.njit` code.
 """
+import platform
 from collections.abc import Hashable, Iterable, Iterator
 from importlib import import_module
 from typing import TYPE_CHECKING, Self
 
 import numpy as np
-from llvmlite import ir
+from llvmlite import binding, ir
 from numba import njit, types
 from numba.core import cgutils
 from numba.extending import intrinsic
@@ -55,6 +58,73 @@ def popcount(typingctx, word):
         return builder.ctpop(args[0])
 
     return signature, codegen
+
+
+def _bmi2_instruction(name):
+    """A numba intrinsic for the BMI2 instruction `name`, of two 64-bit words."""
+
+    @intrinsic
+    def instruction(typingctx, word, mask):
+        signature = u64(u64, u64)
+
+        def codegen(context, builder, sig, args):
+            i64 = ir.IntType(64)
+            function = builder.module.declare_intrinsic(name, fnty=ir.FunctionType(i64, [i64, i64]))
+            return builder.call(function, args)
+
+        return signature, codegen
+
+    return instruction
+
+
+@njit(cache=True)
+def pext_portable(word, mask):
+    """The bits of `word` where `mask` has a 1, packed into the low bits in order: `pext`, one bit at a time."""
+    out = np.uint64(0)
+    bit = np.uint64(1)
+    while mask:
+        low = mask & (~mask + np.uint64(1))
+        if word & low:
+            out |= bit
+        bit <<= np.uint64(1)
+        mask ^= low
+    return out
+
+
+@njit(cache=True)
+def pdep_portable(word, mask):
+    """The low bits of `word`, in order, placed where `mask` has a 1: `pdep`, one bit at a time."""
+    out = np.uint64(0)
+    bit = np.uint64(1)
+    while mask:
+        low = mask & (~mask + np.uint64(1))
+        if word & bit:
+            out |= low
+        bit <<= np.uint64(1)
+        mask ^= low
+    return out
+
+
+def _has_bmi2() -> bool:
+    """Whether this machine runs the BMI2 instructions `pext` and `pdep`."""
+    if platform.machine().lower() not in ("amd64", "x86_64"):
+        return False
+    try:
+        return bool(binding.get_host_cpu_features().get("bmi2", False))
+    except RuntimeError:
+        return False
+
+
+# `pext(m, mask)` packs the bits of m that lie in mask into the low bits, and
+# `pdep` puts them back: one instruction each where BMI2 runs, a loop over the
+# mask's bits elsewhere. The dense products call them once per monomial in and
+# out, never per pair.
+if _has_bmi2():
+    pext = _bmi2_instruction("llvm.x86.bmi.pext.64")
+    pdep = _bmi2_instruction("llvm.x86.bmi.pdep.64")
+else:
+    pext = pext_portable
+    pdep = pdep_portable
 
 
 def _byte_pointer(builder, data, index, size):
@@ -300,10 +370,14 @@ def add(a_terms, a_starts, b_terms, b_starts):
     return terms[:k].copy(), starts[:top + 1].copy()
 
 
-# A product of up to this many pairs, weighted by the row width plus one, is
-# built by inserting each pair's OR into a sorted array; a larger one sorts
-# all the ORs at once (docs/architecture/boolean-logic/Graded ANF.md §2).
+# A product of up to this many pairs, weighted by the row width plus one, may
+# be built by inserting each pair's OR into a sorted array
+# (docs/architecture/boolean-logic/Graded ANF.md §2).
 INSERT_PAIR_WORDS = 768
+
+# A product whose operands use at most this many variables in all may be built
+# in a vector of one bit per monomial over them: 2^24 bits are 2 MB.
+DENSE_VARIABLES = 24
 
 
 @njit(cache=True)
@@ -344,24 +418,208 @@ def _multiply_by_insertion(a_terms, b_terms):
 
 
 @njit(cache=True)
-def multiply(a_terms, b_terms):
-    """The product of two polynomials: every pair of monomials ORed, and the ORs put in order.
+def _variable_masks(a_terms, b_terms):
+    """The variables two polynomials use, as one mask per word, and the number
+    of them in the words below each word (`offsets`, with the total last).
 
-    Small products insert each OR into a sorted array as it is formed; larger
-    ones collect them all and `normalize` them, where moving rows to insert
-    would cost more than sorting.
+    Over these `v` variables a monomial $`m`$ has the index
+    $`\\sum_w \\mathrm{pext}(m_w, \\mu_w) \\cdot 2^{o_w}`$, a number below $`2^v`$
+    whose bits are its variables in order; the map keeps the graded order's
+    comparison within a degree, and the degree of $`m`$ is the popcount of
+    its index.
     """
     width = a_terms.shape[1]
-    if a_terms.shape[0] * b_terms.shape[0] * (width + 1) <= INSERT_PAIR_WORDS:
-        return _multiply_by_insertion(a_terms, b_terms)
-    rows = np.empty((a_terms.shape[0] * b_terms.shape[0], width), np.uint64)
-    k = 0
+    masks = np.zeros(width, np.uint64)
     for i in range(a_terms.shape[0]):
-        for j in range(b_terms.shape[0]):
+        for w in range(width):
+            masks[w] |= a_terms[i, w]
+    for i in range(b_terms.shape[0]):
+        for w in range(width):
+            masks[w] |= b_terms[i, w]
+    offsets = np.zeros(width + 1, np.int64)
+    for w in range(width):
+        offsets[w + 1] = offsets[w] + popcount(masks[w])
+    return masks, offsets
+
+
+@njit(cache=True)
+def _indices(terms, masks, offsets):
+    """Each monomial's index over the variables of `masks` (see `_variable_masks`)."""
+    out = np.empty(terms.shape[0], np.uint64)
+    for i in range(terms.shape[0]):
+        k = np.uint64(0)
+        for w in range(terms.shape[1]):
+            k |= pext(terms[i, w], masks[w]) << np.uint64(offsets[w])
+        out[i] = k
+    return out
+
+
+@njit(cache=True)
+def _from_bits(bits, masks, offsets):
+    """The graded `(terms, starts)` of the monomials whose index bits are set in `bits`.
+
+    The indices are read in increasing order, and an index's monomial is
+    larger exactly when the index is, so each degree comes out sorted.
+    """
+    width = masks.shape[0]
+    variables = offsets[width]
+    counts = np.zeros(variables + 1, np.int64)
+    for word in range(bits.shape[0]):
+        x = bits[word]
+        while x:
+            low = x & (~x + np.uint64(1))
+            counts[popcount(np.uint64(64 * word) | np.uint64(popcount(low - np.uint64(1))))] += 1
+            x ^= low
+    highest = -1
+    for d in range(variables + 1):
+        if counts[d]:
+            highest = d
+    starts = np.zeros(highest + 2, np.int64)
+    for d in range(highest + 1):
+        starts[d + 1] = starts[d] + counts[d]
+    terms = np.empty((starts[highest + 1], width), np.uint64)
+    fill = starts[:highest + 1].copy()
+    for word in range(bits.shape[0]):
+        x = bits[word]
+        while x:
+            low = x & (~x + np.uint64(1))
+            k = np.uint64(64 * word) | np.uint64(popcount(low - np.uint64(1)))
+            d = popcount(k)
             for w in range(width):
-                rows[k, w] = a_terms[i, w] | b_terms[j, w]
-            k += 1
-    return normalize(rows)
+                part = (k >> np.uint64(offsets[w])) & ((np.uint64(1) << np.uint64(offsets[w + 1] - offsets[w])) - np.uint64(1))
+                terms[fill[d], w] = pdep(part, masks[w])
+            fill[d] += 1
+            x ^= low
+    return terms, starts
+
+
+# Within a word, the bits whose index has bit i clear, for i = 0, ..., 5.
+_LOW_HALVES = np.array([0x5555555555555555, 0x3333333333333333, 0x0F0F0F0F0F0F0F0F,
+                        0x00FF00FF00FF00FF, 0x0000FFFF0000FFFF, 0x00000000FFFFFFFF], np.uint64)
+
+
+@njit(cache=True)
+def mobius(bits, variables):
+    """In place, the Möbius transform over GF(2) of a vector of $`2^v`$ bits.
+
+    Bit $`k`$ becomes $`\\sum_{j \\preccurlyeq k} b_j`$, the sum over the indices
+    whose bits are all set in $`k`$. On the coefficient vector of a polynomial
+    over $`v`$ variables this gives its truth table, and on the truth table the
+    coefficients, since the transform is its own inverse over GF(2)
+    (docs/theory/boolean-functions/Algebraic Normal Form.md). It is one pass
+    per variable $`i`$, adding bit $`k`$ into bit $`k + 2^i`$ for each $`k`$
+    without bit $`i`$: inside each word for $`i < 6`$, whole words apart above.
+
+    :param bits: The vector, bit $`k`$ at bit $`k \\bmod 64`$ of word $`\\lfloor k / 64 \\rfloor`$.
+    :type bits: numpy.ndarray
+    :param variables: $`v`$; the vector has $`\\max(1, 2^v / 64)`$ words.
+    :type variables: int
+    """
+    for i in range(min(variables, 6)):
+        shift = np.uint64(1 << i)
+        low = _LOW_HALVES[i]
+        for w in range(bits.shape[0]):
+            x = bits[w]
+            bits[w] = x ^ ((x & low) << shift)
+    stride = 1
+    for _ in range(6, variables):
+        for base in range(0, bits.shape[0], 2 * stride):
+            for w in range(base, base + stride):
+                bits[w + stride] ^= bits[w]
+        stride *= 2
+
+
+@njit(cache=True)
+def _multiply_dense(a_terms, b_terms, masks, offsets):
+    """The product in a vector of one bit per monomial over the operands' variables:
+    each pair's OR flips the bit at its index, which is the OR of the two indices."""
+    variables = offsets[a_terms.shape[1]]
+    a_indices = _indices(a_terms, masks, offsets)
+    b_indices = _indices(b_terms, masks, offsets)
+    bits = np.zeros(max(1, (1 << variables) >> 6), np.uint64)
+    one = np.uint64(1)
+    for i in range(a_indices.shape[0]):
+        x = a_indices[i]
+        for j in range(b_indices.shape[0]):
+            k = x | b_indices[j]
+            bits[k >> np.uint64(6)] ^= one << (k & np.uint64(63))
+    return _from_bits(bits, masks, offsets)
+
+
+@njit(cache=True)
+def _multiply_mobius(a_terms, b_terms, masks, offsets):
+    """The product by truth tables: $`c_{fg} = M(M c_f \\wedge M c_g)`$, since a
+    product of functions is pointwise and the Möbius transform $`M`$ is its own inverse."""
+    variables = offsets[a_terms.shape[1]]
+    count = max(1, (1 << variables) >> 6)
+    one = np.uint64(1)
+    a_bits = np.zeros(count, np.uint64)
+    for k in _indices(a_terms, masks, offsets):
+        a_bits[k >> np.uint64(6)] ^= one << (k & np.uint64(63))
+    b_bits = np.zeros(count, np.uint64)
+    for k in _indices(b_terms, masks, offsets):
+        b_bits[k >> np.uint64(6)] ^= one << (k & np.uint64(63))
+    mobius(a_bits, variables)
+    mobius(b_bits, variables)
+    for w in range(count):
+        a_bits[w] &= b_bits[w]
+    mobius(a_bits, variables)
+    return _from_bits(a_bits, masks, offsets)
+
+
+# The cost model `multiply` chooses by, in nanoseconds (Zen 5; fitted to the
+# products of docs/architecture/boolean-logic/Graded ANF.md §2): sorting the
+# ORs costs about 10 ns a pair while they fit in cache and 35 ns beyond; a
+# dense product 400 ns to set up, 1 ns a pair, and 1.5 ns for each word of its
+# vector; a Möbius product 500 ns to set up, a quarter of a nanosecond for each
+# word of each of its 3v passes, and the same 1.5 ns a word.
+SORT_NS_PER_PAIR, SORT_NS_PER_PAIR_BEYOND_CACHE, SORT_CACHED_PAIRS = 10.0, 35.0, 8192
+DENSE_SETUP_NS, DENSE_NS_PER_PAIR, DENSE_NS_PER_WORD = 400.0, 1.0, 1.5
+MOBIUS_SETUP_NS, MOBIUS_NS_PER_WORD_PASS = 500.0, 0.25
+
+
+@njit(cache=True)
+def multiply(a_terms, b_terms):
+    """The product of two polynomials, by whichever of four methods costs least.
+
+    Every method forms the product of each pair of monomials, their OR, and
+    cancels repeats in pairs; they differ in how:
+
+    - small products insert each OR into a sorted array as it is formed;
+    - others collect every OR and `normalize` them;
+    - when the operands use few variables, $`v`$ in all, a vector of $`2^v`$
+      bits holds the product, one bit per monomial, and each pair flips one;
+    - or the product is taken on truth tables, by three Möbius transforms,
+      at a cost that depends on $`v`$ and not on the number of pairs.
+
+    The choice estimates each method's time (the constants above), so every
+    method gives the same result and only the time differs.
+    """
+    width = a_terms.shape[1]
+    pairs = a_terms.shape[0] * b_terms.shape[0]
+    masks, offsets = _variable_masks(a_terms, b_terms)
+    variables = offsets[width]
+    sort_ns = pairs * (SORT_NS_PER_PAIR if pairs < SORT_CACHED_PAIRS else SORT_NS_PER_PAIR_BEYOND_CACHE)
+    dense_ns = sort_ns + 1.0
+    mobius_ns = sort_ns + 1.0
+    if variables <= DENSE_VARIABLES:
+        vector_words = max(1, (1 << variables) >> 6)
+        dense_ns = DENSE_SETUP_NS + pairs * DENSE_NS_PER_PAIR + vector_words * DENSE_NS_PER_WORD
+        mobius_ns = MOBIUS_SETUP_NS + vector_words * (3 * variables * MOBIUS_NS_PER_WORD_PASS + DENSE_NS_PER_WORD)
+    if sort_ns <= dense_ns and sort_ns <= mobius_ns:
+        if pairs * (width + 1) <= INSERT_PAIR_WORDS:
+            return _multiply_by_insertion(a_terms, b_terms)
+        rows = np.empty((pairs, width), np.uint64)
+        k = 0
+        for i in range(a_terms.shape[0]):
+            for j in range(b_terms.shape[0]):
+                for w in range(width):
+                    rows[k, w] = a_terms[i, w] | b_terms[j, w]
+                k += 1
+        return normalize(rows)
+    if dense_ns <= mobius_ns:
+        return _multiply_dense(a_terms, b_terms, masks, offsets)
+    return _multiply_mobius(a_terms, b_terms, masks, offsets)
 
 
 @njit(cache=True)

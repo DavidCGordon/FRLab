@@ -16,12 +16,21 @@ from FRLab.BooleanLogic.BooleanANF import BooleanANF
 from FRLab.BooleanLogic.GradedANF import (
     GradedANF,
     Variables,
+    _multiply_by_insertion,
+    _multiply_dense,
+    _multiply_mobius,
+    _variable_masks,
     add,
     assign_each,
     bitset,
+    mobius,
     multiply,
     multiply_monomial,
     normalize,
+    pdep,
+    pdep_portable,
+    pext,
+    pext_portable,
     reduce_by,
 )
 
@@ -159,6 +168,65 @@ def test_reduction_matches_reducing_one_step_at_a_time(words):
         remainder = GradedANF.from_arrays(*reduce_by(poly.terms, poly.starts, rows, offsets, leads))
         assert remainder == expected
         assert np.array_equal(remainder.starts, expected.starts)
+
+
+@pytest.mark.parametrize("words", [1, 3])
+def test_every_product_method_gives_the_product(words):
+    # multiply chooses among four methods by their estimated cost; each must
+    # give the normal form of the list of all pairwise ORs, which is the
+    # product by definition (x^2 = x, and equal monomials cancel in pairs)
+    rng = random.Random(30 + words)
+    for variables in (1, 5, 9, 14, 20):
+        for _ in range(12):
+            pool = rng.sample(range(64 * words), variables)
+            a, b = (GradedANF([rng.sample(pool, rng.randint(0, min(variables, 5))) for _ in range(rng.randint(0, 40))],
+                              words) for _ in range(2))
+            ors = (a.terms[:, None, :] | b.terms[None, :, :]).reshape(-1, words)
+            expected = GradedANF.from_arrays(*normalize(ors.copy()))
+            masks, offsets = _variable_masks(a.terms, b.terms)
+            for product in (multiply(a.terms, b.terms),
+                            _multiply_by_insertion(a.terms, b.terms),
+                            _multiply_dense(a.terms, b.terms, masks, offsets),
+                            _multiply_mobius(a.terms, b.terms, masks, offsets)):
+                assert GradedANF.from_arrays(*product) == expected
+                assert np.array_equal(product[1], expected.starts)
+
+
+def test_the_mobius_transform_turns_coefficients_into_the_truth_table():
+    # bit k of the coefficient vector is the monomial of the variables in k;
+    # the transform gives bit x = f(x), the parity of the monomials whose
+    # variables are all set in x, and applied again gives the coefficients back
+    rng = random.Random(4)
+    for variables in (0, 3, 6, 9):
+        size = 1 << variables
+        coefficients = [rng.randint(0, 1) for _ in range(size)]
+        bits = np.zeros(max(1, size // 64), np.uint64)
+        for k, c in enumerate(coefficients):
+            bits[k // 64] |= np.uint64(c << (k % 64))
+        mobius(bits, variables)
+        truth = [sum(coefficients[k] for k in range(size) if k & x == k) % 2 for x in range(size)]
+        assert [int(bits[x // 64]) >> (x % 64) & 1 for x in range(size)] == truth
+        mobius(bits, variables)
+        assert [int(bits[k // 64]) >> (k % 64) & 1 for k in range(size)] == coefficients
+
+
+def test_pext_and_pdep_pack_and_unpack_the_bits_of_a_mask():
+    # pext(x, mask): the bits of x where mask is 1, packed low in order;
+    # pdep puts the low bits back at the mask's positions. The portable loops
+    # and the instructions (where this machine has them) agree with that.
+    # Instructions run only in compiled code, so both pairs are called there.
+    @njit
+    def each(x, mask):
+        return pext(x, mask), pdep(x, mask), pext_portable(x, mask), pdep_portable(x, mask)
+
+    rng = random.Random(6)
+    for _ in range(300):
+        x, mask = rng.getrandbits(64), rng.getrandbits(64) & rng.getrandbits(64)
+        positions = [i for i in range(64) if mask >> i & 1]
+        packed = sum((x >> p & 1) << j for j, p in enumerate(positions))
+        spread = sum((x >> j & 1) << p for j, p in enumerate(positions))
+        results = [int(r) for r in each(np.uint64(x), np.uint64(mask))]
+        assert results == [packed, spread, packed, spread]
 
 
 @pytest.mark.parametrize("words", [1, 3])

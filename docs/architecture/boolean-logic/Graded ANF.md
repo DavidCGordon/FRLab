@@ -108,7 +108,8 @@ test `test_the_kernels_run_inside_a_users_numba_function` does it.
 |---|---|---|
 | `normalize(rows)` | The polynomial a list of monomials sums to: a counting sort by degree, a sort within each degree (below), then each run of equal rows kept once if its length is odd | $`O(n \log n)`$ row comparisons |
 | `add(a, a_starts, b, b_starts)` | The sum: each degree's rows merged, equal rows cancelling | $`O(\lvert a \rvert + \lvert b \rvert)`$ |
-| `multiply(a, b)` | The product: every pair ORed, each OR inserted into a sorted array while the product is small, and all of them `normalize`d at once above that (below) | $`O(\lvert a \rvert \lvert b \rvert \log)`$ |
+| `multiply(a, b)` | The product, by whichever of four methods it estimates cheapest (below): each pair's OR inserted into a sorted array; every OR `normalize`d; over the $`v`$ variables the operands use, one bit per monomial flipped by each pair; or the Möbius transform | the least of $`O(\lvert a \rvert \lvert b \rvert \log)`$, $`O(\lvert a \rvert \lvert b \rvert + 2^v)`$ and $`O(v \, 2^v)`$ |
+| `mobius(bits, v)` | In place, the Möbius transform over GF(2) of a vector of $`2^v`$ bits: coefficients to truth table, and back (below) | $`O(v \, 2^v / 64)`$ |
 | `multiply_monomial(terms, m)` | The product with one monomial: the rows disjoint from $`m`$ ORed with it in place, the rest ORed, `normalize`d and added (below) | $`O(n + k \log k)`$, $`k`$ rows meeting $`m`$ |
 | `find(terms, starts, m)` | The row of $`m`$, or $`-1`$: a binary search inside degree $`\deg m`$ only | $`O(\log n)`$ |
 | `evaluate(terms, point)` | The value where the variables in the bitset `point` are 1: the parity of the rows with no bit outside `point` | $`O(n)`$ |
@@ -198,7 +199,8 @@ sort does. Its layout is also larger than the rows themselves: for one word,
 about 3 times faster than sorting when the result is under a tenth of the
 pairs, as products over few variables are (an 8-bit register's equations are
 over 8 state bits); sorting is up to 2.6 times faster when most pairs
-survive. Neither is in `multiply` yet.
+survive. Neither is used: over the scenarios below, a dense method beat the
+hash table wherever the hash table beat sorting, and the treap never won.
 
 **Ordered structures, measured on one stream.** A product, and a sum read
 only at the end, both toggle a stream of monomials into an accumulator that
@@ -248,8 +250,61 @@ leaves out reading the rows back):
 
 The table holds $`2^v`$ bits or bytes whatever the polynomial, so this fits
 polynomials over a few dozen variables at most; the equations of a register
-attack are over its state bits, 8 for the 8-bit CMPR. None of this is in
-`multiply` yet.
+attack are over its state bits, 8 for the 8-bit CMPR. The transform and the
+proof that it is its own inverse are in
+[Algebraic Normal Form](../../theory/boolean-functions/Algebraic%20Normal%20Form.md).
+
+In the kernels, the vector holds bits, not bytes: `_variable_masks` finds the
+variables (one mask per word, so the indices work at any width),
+`_multiply_dense` flips the bit at `ka | kb` for each pair, since `pext` of an
+OR is the OR of the `pext`s, and `_multiply_mobius` runs `mobius` three times.
+Both read the result back by walking the set bits in increasing index, which
+is increasing order within each degree, and `pdep` each index to its
+monomial. `pext` and `pdep` are the BMI2 instructions where the processor has
+them, and loops over the mask's bits elsewhere (older x86, ARM); they run once
+per monomial in and out, never per pair.
+
+**How `multiply` chooses.** It estimates each method's time and runs the
+cheapest, in nanoseconds: sorting 10 a pair below 8,192 pairs and 35 above
+(insertion stands in for sorting below `INSERT_PAIR_WORDS`); the dense
+product 400 to set up, 1 a pair, and 1.5 for each word of its vector of
+$`2^v`$ bits; the Möbius product 500 to set up, 0.25 for each word in each of
+its $`3v`$ passes, and the same 1.5 a word. The dense methods are considered
+only up to `DENSE_VARIABLES` = 24 variables, a vector of 2 MB. Every method was
+raced over 44 products (µs a product; Zen 5; best in bold):
+
+| Scenario | Words | $`v`$ | Pairs | Rows in the result | Insert | Sort | Hash | Dense | Möbius | Best tree | `multiply` |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| few vars, deg<=v/2 | 1 | 6 | 16 | 12 | **0.9** | 1.2 | 1.6 | 1.1 | 1.1 | 1.5 | 1.0 |
+| few vars, deg<=v/2 | 1 | 8 | 1,088 | 122 | 12.9 | 10.7 | 6.8 | 2.0 | **1.4** | 23.6 | 1.4 |
+| few vars, deg<=v/2 | 1 | 12 | 81,224 | 2,068 | 10,563 | 2,258 | 2,870 | 35.7 | **6.3** | 3,895 | 5.2 |
+| few vars, deg<=v/2 | 1 | 16 | 3,248 | 2,016 | 266 | 32.5 | 45.0 | **6.0** | 14.0 | 114 | 5.3 |
+| few vars, deg<=v/2 | 1 | 16 | 5,574,296 | 32,772 | – | 199,681 | 312,478 | 1,893 | **81.0** | 309,877 | 64.4 |
+| few vars, deg<=v/2 | 1 | 20 | 3,248 | 2,638 | 289 | 33.9 | 53.7 | **13.5** | 206 | 130 | 13.0 |
+| few vars, deg<=v/2 | 1 | 20 | 8,761,344 | 511,574 | – | 386,035 | 317,306 | 4,001 | **1,741** | 664,103 | 1,481 |
+| few vars, deg<=v/2 | 1 | 24 | 196,248 | 136,384 | – | 7,821 | 11,761 | **2,164** | 6,188 | 14,624 | 2,072 |
+| few vars, deg<=v/2 | 1 | 24 | 10,594,496 | 3,470,644 | – | 522,894 | 659,957 | 17,181 | **15,320** | 1,001,500 | 13,060 |
+| many vars, deg 1-4 | 1 | 40 | 154,980 | 130,672 | – | **5,767** | 12,613 | – | – | 11,156 | 5,821 |
+| many vars, deg 1-4 | 1 | 64 | 2,085,132 | 1,852,780 | – | **84,640** | 183,636 | – | – | 172,883 | 85,154 |
+| many vars, deg 1-4 | 3 | 130 | 2,474,320 | 2,389,534 | – | **219,526** | 987,186 | – | – | – | 221,662 |
+| lopsided | 1 | 16 | 1,038 | 910 | 16.5 | 12.0 | 16.0 | **4.6** | 13.5 | 38.3 | 4.1 |
+| lopsided | 1 | 16 | 4,016 | 2,006 | 281 | 40.4 | 66.2 | **7.5** | 15.4 | 136 | 6.5 |
+| lopsided | 1 | 64 | 5,608 | 5,452 | 522 | **68.1** | 296 | – | – | 255 | 68.6 |
+| linear x linear | 1 | 38 | 480 | 450 | **8.3** | 10.4 | 15.2 | – | – | 21.5 | 10.5 |
+| linear x linear | 3 | 76 | 2,208 | 1,902 | 241 | **63.0** | 212 | – | – | – | 63.8 |
+| dense random | 1 | 12 | 729,172 | 2,068 | – | 18,363 | 6,121 | 338 | **7.9** | 27,521 | 6.5 |
+| few vars, 3 words | 3 | 12 | 25,564 | 1,984 | 5,279 | 1,671 | 1,813 | 15.6 | **7.4** | – | 7.6 |
+| few vars, 3 words | 3 | 20 | 434,232 | 165,044 | – | 40,730 | 36,366 | **1,066** | 1,147 | – | 1,101 |
+
+"Few vars" products have monomials of degree up to $`v/2`$, "many vars" of
+degree 1 to 4, "lopsided" a factor of 1 to 28 terms against thousands, and
+"dense random" about half of all $`2^v`$ monomials in each factor; the
+variables of "3 words" products are spread over three words. "Best tree" is
+the fastest of the treap, the AVL tree and the two B+ trees, one word only.
+Insertion runs only where its moves stay affordable, the dense methods up to
+28 variables; a dash marks the rest. Over all 44 products, `multiply` was at
+most 1.27 times the fastest method and 1.03 times it on geometric average;
+the tree and the hash table were fastest in none.
 
 **A product with one monomial keeps most of the order.** Let $`m`$ be the
 monomial. For rows $`t`$ and $`t'`$ disjoint from $`m`$,
@@ -540,6 +595,17 @@ term is about as large as $`s`$, copying both once is cheaper than inserting
 one at a time. Of the three that keep every version valid, the persistent
 treap is fastest up to 8 rows a term, runs from 32 rows, and with a few very
 large terms arrays and runs. None of these is the representation yet.
+
+**Dense products in `multiply`** (§2), against `875056d`, the commit before
+them. Of the 54 benchmarks compared, three moved by more than 2%:
+
+| Benchmark | Before | After | Change |
+|---|---|---|---|
+| `boolean.anf_arithmetic` | 2.5 ms | 561 µs | −78% |
+| `boolean.graded_anf_arithmetic` | 2.5 ms | 487 µs | −80% |
+| `boolean.translate_anf[majority_11]` | 66.4 ms | 60.9 ms | −8% |
+
+The other 51 moved by 2% or less.
 
 **Inside `numba.njit`** (§3), the same loop run as Python and compiled, over
 random ANFs:
