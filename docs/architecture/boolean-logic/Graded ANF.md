@@ -165,8 +165,40 @@ The crossover is near 450 pairs at one or two words and near 350 at three.
 
 So `multiply` inserts while $`p \cdot (\text{words} + 1) \le`$
 `INSERT_PAIR_WORDS` = 768, that is up to 384, 256 and 192 pairs at one, two
-and three words, below the crossover at every width, and sorts above it. A treap held in arrays, which inserts with no moves at all, and a
-tree of sorted blocks were both slower than sorting at every size measured.
+and three words, below the crossover at every width, and sorts above it. A tree of sorted blocks was slower than sorting at every size
+measured.
+
+**Building the product as it is formed.** A product is a stream of
+single-monomial additions into the result, so the result can be a structure
+that takes them one at a time, with a sort only of what survives. Two were
+measured against sorting every OR (Zen 5; ns per pair; monomials of degree up
+to 6):
+
+- a mutable treap per degree, iterative, with 32-bit links and a free list
+  that reuses the nodes of cancelled monomials, so it leaves nothing behind;
+- an open-addressing hash table holding each distinct OR once with a parity
+  bit, at most half full, whose odd entries are sorted at the end.
+
+| Variables | Pairs | Rows in the result | Treap | Hash table | Sort every OR |
+|---|---|---|---|---|---|
+| 8 | 3,360 | 128 | 20.4 | 3.2 | 8.6 |
+| 12 | 34,944 | 2,054 | 55.7 | 8.8 | 27.9 |
+| 16 | 41,664 | 15,680 | 80.5 | 29.4 | 32.6 |
+| 16 | 349,160 | 31,420 | 93.1 | 12.3 | 37.8 |
+| 64 | 54,208 | 51,358 | 96.3 | 63.2 | 30.0 |
+| 64 | 541,680 | 509,150 | 138.6 | 73.8 | 38.9 |
+| 192 | 64,008 | 63,416 | 115.7 | 129.0 | 49.0 |
+
+The treap is the slowest at every size, even with 128 rows that stay in L1:
+each insertion descends about $`\log_2 r`$ levels of a result of $`r`$ rows,
+each level a load that depends on the comparison before it and a branch the
+processor cannot predict, and none of it vectorizes, where the OR loop of the
+sort does. Its layout is also larger than the rows themselves: for one word,
+20 bytes a monomial against 8. The hash table takes one probe a pair, and is
+about 3 times faster than sorting when the result is under a tenth of the
+pairs, as products over few variables are (an 8-bit register's equations are
+over 8 state bits); sorting is up to 2.6 times faster when most pairs
+survive. Neither is in `multiply` yet.
 
 **A product with one monomial keeps most of the order.** Let $`m`$ be the
 monomial. For rows $`t`$ and $`t'`$ disjoint from $`m`$,
