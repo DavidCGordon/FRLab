@@ -1,11 +1,39 @@
-import bisect
+"""Gröbner basis equation store over GF(2), on graded bitset polynomials.
+
+The store runs Buchberger's algorithm with a priority queue of polynomials,
+smallest leading monomial first: each popped polynomial is top-reduced against
+the basis, a nonzero remainder joins it, and its S-polynomials with every
+basis element whose leading monomial shares a variable with its own are
+queued. Variables driven to a constant are propagated by `_simplify`.
+
+Polynomials are held as `GradedANF`s, with the store's variables (state bit
+indices) as the bitset indices themselves, and leading monomials as Python
+integers holding the same bitset. A monomial $`m`$ divides $`m'`$ when
+$`m \\wedge m' = m`$, and the monomial order, by degree and then by the
+variables sorted in decreasing order compared lexicographically, is
+`(m.bit_count(), m)` on those integers (`BooleanLogic/GradedANF.py`). The
+order of the basis, and so which element reduces a monomial first, is
+exactly the order this store kept when it held `BooleanANF`s; the public
+`equations` and `lead_terms` still read as `BooleanANF`s and frozensets.
+
+Every polynomial in the store has the same width, the words that hold the
+highest variable seen, and the basis is mirrored in three arrays (its
+polynomials' rows one after another, where each begins, and the leading
+monomials), so that a whole top-reduction runs in one compiled call
+(`GradedANF.reduce_by`): a reduction takes hundreds of small steps, which cost
+microseconds each from Python. The mirror is rebuilt, lazily, when the basis
+changes.
+"""
 import heapq
 from functools import cmp_to_key
+
+import numpy as np
 
 from FRLab.Reporting import get_logger
 
 from FRLab.BooleanLogic.BooleanANF import BooleanANF
 from FRLab.BooleanLogic.FunctionInputs import CONST
+from FRLab.BooleanLogic.GradedANF import GradedANF, assign_each, reduce_by
 
 from FRLab.Cryptanalysis.Components.EquationStores.FilteringEqStore import (
     FilteringEqStore,
@@ -43,22 +71,6 @@ def monomial_compare(term_1,term_2):
         return -1
 monomial_order = cmp_to_key(monomial_compare)
 
-class PQNode:
-    def __init__(self,lead_monomial,poly):
-        self.poly = poly
-        self.lead_term = lead_monomial
-
-    # since we dont care in the equality case, we can use leq
-    # but heapq checks for __lt__, so thats what we call it
-    def __lt__(self,other):
-        if len(self.lead_term) < len(other.lead_term):
-            return True
-        if len(self.lead_term) > len(other.lead_term):
-            return False
-        return (
-            sorted(self.lead_term, reverse=True) <=
-            sorted(other.lead_term, reverse=True)
-        )
 
 def lead_term(f) -> frozenset[int] | None:
     """
@@ -69,9 +81,76 @@ def lead_term(f) -> frozenset[int] | None:
     else:
         return None
 
+
+# ── monomials as integers ────────────────────────────────────────────────────
+
+def _lead(poly: GradedANF) -> int | None:
+    """The leading monomial as an integer bitset; None for the zero polynomial, 0 for a constant."""
+    if not poly:
+        return None
+    return int.from_bytes(poly.terms[-1].tobytes(), "little")
+
+
+def _bits(monomial: int, words: int) -> np.ndarray:
+    """An integer bitset as the words of a `GradedANF` monomial."""
+    words = max(words, -(-monomial.bit_length() // 64), 1)
+    return np.frombuffer(monomial.to_bytes(8 * words, "little"), dtype="<u8").astype(np.uint64)
+
+
+def _linear(variable: int, value: int, words: int) -> GradedANF:
+    """The polynomial $`x_v + c`$, which says variable $`v`$ is the constant $`c`$."""
+    terms = np.zeros((1 + value, words), np.uint64)
+    terms[value, variable >> 6] = np.uint64(1) << np.uint64(variable & 63)
+    return GradedANF.from_arrays(terms, np.array([0, value, 1 + value], np.int64))
+
+
+def _variables(monomial: int) -> frozenset[int]:
+    """The variables of an integer bitset."""
+    variables = []
+    while monomial:
+        low = monomial & -monomial
+        variables.append(low.bit_length() - 1)
+        monomial ^= low
+    return frozenset(variables)
+
+
+def _bisect(leads: list[int], lead: int) -> int:
+    """Where `bisect.bisect` puts `lead` in `leads` when both hold frozensets.
+
+    Frozensets compare by inclusion, `a < b` when `a` is a proper subset of
+    `b`, so the search is not one in a sorted list; it is repeated here
+    exactly, on bitsets, so that the basis keeps the order it always had.
+    """
+    low, high = 0, len(leads)
+    while low < high:
+        middle = (low + high) // 2
+        other = leads[middle]
+        if lead & other == lead and lead != other:
+            high = middle
+        else:
+            low = middle + 1
+    return low
+
+
+class PQNode:
+    """A queued polynomial, ordered by its leading monomial, smallest first.
+
+    Equal leading monomials compare as less, as the store's queue always has.
+    """
+    __slots__ = ("lead_term", "poly")
+
+    def __init__(self, lead_monomial: int, poly: GradedANF):
+        self.poly = poly
+        self.lead_term = lead_monomial
+
+    def __lt__(self, other: "PQNode") -> bool:
+        mine, theirs = self.lead_term.bit_count(), other.lead_term.bit_count()
+        if mine != theirs:
+            return mine < theirs
+        return self.lead_term <= other.lead_term
+
+
 class GroebnerEqStore(FilteringEqStore):
-    lead_terms: list[frozenset[int]]
-    equations: list[BooleanANF]
 
     def __init__(self, simplify_mode):
         super().__init__(consistent=False)
@@ -86,39 +165,90 @@ class GroebnerEqStore(FilteringEqStore):
         self.num_vars = 0
         self.num_eqs = 0
 
-        self.seen = set()
-        self.queue = []
-        self.equations = []
-        self.lead_terms = []
+        self.seen: set[GradedANF] = set()
+        self.queue: list[PQNode] = []
+        self._polys: list[GradedANF] = []
+        self._leads: list[int] = []
+        self._width = 1
+        self._basis = None
+        self._solved_polys: dict[int, GradedANF] = {}
 
         self.unknown_vars = set()
         self.solved_vars = {}
 
+    @property
+    def equations(self) -> list[BooleanANF]:
+        """The basis, as `BooleanANF`s."""
+        return [poly.to_anf() for poly in self._polys]
+
+    @property
+    def lead_terms(self) -> list[frozenset[int]]:
+        """The basis' leading monomials, as sets of variables."""
+        return [_variables(lead) for lead in self._leads]
+
+    def _mirror(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The basis as `reduce_by` takes it: rows, offsets and leading monomials, built when first needed."""
+        if self._basis is None:
+            empty = np.empty((0, self._width), np.uint64)
+            rows = np.concatenate([poly.terms for poly in self._polys] or [empty])
+            offsets = np.zeros(len(self._polys) + 1, np.int64)
+            np.cumsum([len(poly) for poly in self._polys], out=offsets[1:])
+            leads = np.array([poly.terms[-1] for poly in self._polys], np.uint64).reshape(-1, self._width)
+            self._basis = (rows, offsets, leads)
+        return self._basis
+
+    def _widen_to(self, words: int) -> None:
+        """Give every polynomial in the store `words` words, if it has fewer."""
+        if words <= self._width:
+            return
+        self._width = words
+        self._polys = [poly.widened(words) for poly in self._polys]
+        self._solved_polys = {v: poly.widened(words) for v, poly in self._solved_polys.items()}
+        self._basis = None
+
+    def _insert(self, index: int, poly: GradedANF, lead: int) -> None:
+        self._leads.insert(index, lead)
+        self._polys.insert(index, poly)
+        self.num_eqs += 1
+        if self._basis is not None:
+            # splice the polynomial into the mirror rather than rebuilding it
+            rows, offsets, leads = self._basis
+            at = offsets[index]
+            rows = np.concatenate((rows[:at], poly.terms, rows[at:]))
+            offsets = np.concatenate((offsets[:index + 1], offsets[index:] + len(poly)))
+            leads = np.concatenate((leads[:index], poly.terms[-1:], leads[index:]))
+            self._basis = (rows, offsets, leads)
+
+    def _words(self) -> int:
+        """The words a bitset needs to hold every variable the store has seen, solved or not."""
+        highest = max(max(self.unknown_vars, default=0), max(self.solved_vars, default=0))
+        return max(1, -(-(highest + 1) // 64))
+
+    def _reduce(self, poly: GradedANF) -> GradedANF:
+        poly = poly.widened(self._width)
+        return GradedANF.from_arrays(*reduce_by(poly.terms, poly.starts, *self._mirror()))
+
     def reduce(self, poly):
-        curr_lead = lead_term(poly)
+        """Top-reduce a polynomial against the basis.
 
-        while curr_lead:
-            selected = next(
-                (i for i in range(self.num_eqs) if self.lead_terms[i] <= curr_lead),
-                None # default to value to return for empty polynomials
-            )
+        :param poly: The polynomial.
+        :type poly: BooleanANF | GradedANF
+        :return: The remainder, of the type given.
+        :rtype: BooleanANF | GradedANF
+        """
+        if isinstance(poly, GradedANF):
+            return self._reduce(poly)
+        return self._reduce(GradedANF.from_anf(poly)).to_anf()
 
-            if selected == None:
-                return poly
+    def _syzygy(self, i: int, j: int) -> GradedANF:
+        lead_i, lead_j = self._leads[i], self._leads[j]
+        words = max(self._polys[i].words, self._polys[j].words)
+        return (self._polys[i].times_monomial(_bits(lead_j & ~lead_i, words))
+                + self._polys[j].times_monomial(_bits(lead_i & ~lead_j, words)))
 
-            poly += (
-                BooleanANF([curr_lead - self.lead_terms[selected]]) *
-                self.equations[selected]
-            )
-
-            curr_lead = lead_term(poly)
-        return poly
-
-    def syzygy(self,i,j):
-        return (
-            self.equations[i] * BooleanANF([self.lead_terms[j]-self.lead_terms[i]]) +
-            self.equations[j] * BooleanANF([self.lead_terms[i]-self.lead_terms[j]])
-        )
+    def syzygy(self, i, j):
+        """The S-polynomial of basis elements `i` and `j`, as a `BooleanANF`."""
+        return self._syzygy(i, j).to_anf()
 
     def insert_equation(self, equation, identifier=None, translate_ANF = True):
         self.enqueue_equation(equation)
@@ -156,11 +286,12 @@ class GroebnerEqStore(FilteringEqStore):
         prev_unknown = len(self.unknown_vars)
         self.unknown_vars |= set(equation.idxs_used())
         self.num_vars += len(self.unknown_vars) - prev_unknown
+        self._widen_to(self._words())
 
-        equation = BooleanANF.from_BooleanFunction(equation)
+        equation = GradedANF.from_anf(BooleanANF.from_BooleanFunction(equation)).widened(self._width)
 
-        if equation.terms and equation not in self.seen:
-            heapq.heappush(self.queue, PQNode(lead_term(equation), equation))
+        if equation and equation not in self.seen:
+            heapq.heappush(self.queue, PQNode(_lead(equation), equation))
             self.seen.add(equation)
 
     def process_pending(self, *, batch_size=None):
@@ -188,41 +319,44 @@ class GroebnerEqStore(FilteringEqStore):
             consumed += 1
 
             # reduce candidate:
-            reduced = self.reduce(candidate)
-            reduced_lead = lead_term(reduced)
+            reduced = self._reduce(candidate)
+            reduced_lead = _lead(reduced)
 
             # don't process 0 equations
-            if reduced_lead == None:
+            if reduced_lead is None:
                 if progress is not None and progress.shown:
                     progress.update_to(consumed)
                     progress.set_status(self._status())
                 continue
 
             # raise error for contradictions:
-            if reduced.terms == frozenset([frozenset()]):
+            if reduced.is_one():
                 if progress is not None:
                     progress.close(quiet=True)
                 log.debug("Contradiction found after %d processed (%s)", consumed, self._status())
                 raise ValueError("Inconsistent")
 
             # add in new eq:
-            insert_idx = bisect.bisect(self.lead_terms,reduced_lead)
-            self.lead_terms.insert(insert_idx, reduced_lead)
-            self.equations.insert(insert_idx, reduced)
-            self.num_eqs += 1
+            insert_idx = _bisect(self._leads, reduced_lead)
+            self._insert(insert_idx, reduced, reduced_lead)
 
             # unit-propagate solved variables:
-            if len(reduced_lead) <= 1:
+            if reduced_lead.bit_count() <= 1:
                 finished = False
                 while not finished:
+                    # a variable reduces only by a basis element whose leading
+                    # monomial is that variable alone; any other stays as it is
+                    linear = set(self._leads)
                     new_vars = []
                     for v in self.unknown_vars:
-                        reduced = self.reduce(BooleanANF([[v]]))
+                        if 1 << v not in linear:
+                            continue
+                        reduced = self._reduce(GradedANF.monomial(_bits(1 << v, self._width)))
 
-                        if reduced == BooleanANF([True]):
+                        if reduced.is_one():
                             self.solved_vars[v] = 1
                             new_vars.append(v)
-                        elif reduced == BooleanANF([]):
+                        elif not reduced:
                             self.solved_vars[v] = 0
                             new_vars.append(v)
 
@@ -244,7 +378,7 @@ class GroebnerEqStore(FilteringEqStore):
                         # _simplify rebuilds the equation/lead_term lists;
                         # relocate insert_idx in the newly filtered basis.
                         try:
-                            insert_idx = self.lead_terms.index(reduced_lead)
+                            insert_idx = self._leads.index(reduced_lead)
                         except ValueError:
                             insert_idx = None
                     else:
@@ -258,12 +392,12 @@ class GroebnerEqStore(FilteringEqStore):
                         continue
 
                     # coprime lead terms won't lead to good sysygies
-                    if not (self.lead_terms[insert_idx] & self.lead_terms[eq_idx]):
+                    if not (self._leads[insert_idx] & self._leads[eq_idx]):
                         continue
 
-                    s_poly = self.syzygy(insert_idx, eq_idx)
-                    if s_poly.terms and s_poly not in self.seen:
-                        heapq.heappush(self.queue, PQNode(lead_term(s_poly), s_poly))
+                    s_poly = self._syzygy(insert_idx, eq_idx)
+                    if s_poly and s_poly not in self.seen:
+                        heapq.heappush(self.queue, PQNode(_lead(s_poly), s_poly))
                         self.seen.add(s_poly)
                         count += 1
 
@@ -282,73 +416,38 @@ class GroebnerEqStore(FilteringEqStore):
         seen_set = set()
         new_eqs = []
 
-        zero_set = frozenset([v for v,val in self.solved_vars.items() if val == 0])
-        ones_set = frozenset([v for v,val in self.solved_vars.items() if val == 1])
+        zero_mask = sum(1 << v for v, val in self.solved_vars.items() if val == 0)
+        ones_mask = sum(1 << v for v, val in self.solved_vars.items() if val == 1)
 
-        # REDUCE EQUATIONS:
-        for equation in self.equations:
-            reduced_terms = [
-                term-ones_set for term in equation.terms
-                if not (term & zero_set)
-            ]
-
-            filtered_terms = set()
-            for term in reduced_terms:
-                if term not in filtered_terms:
-                    filtered_terms.add(term)
-                else:
-                    filtered_terms.remove(term)
-
-            new_equation = BooleanANF(frozenset(filtered_terms),fast_init=True)
-            if new_equation.terms == frozenset([frozenset()]):
+        # REDUCE EQUATIONS: substitute the solved variables' values, in every
+        # polynomial of the basis at once
+        zeros, ones = _bits(zero_mask, self._width), _bits(ones_mask, self._width)
+        mirror_rows, mirror_offsets, _ = self._mirror()
+        rows, offsets, starts, start_offsets = assign_each(mirror_rows, mirror_offsets, zeros, ones)
+        for i in range(len(self._polys)):
+            new_equation = GradedANF.from_arrays(rows[offsets[i]:offsets[i + 1]],
+                                                 starts[start_offsets[i]:start_offsets[i + 1]])
+            if new_equation.is_one():
                 raise ValueError("Inconsistent")
 
-            if new_equation.terms and new_equation not in seen_set:
+            if new_equation and new_equation not in seen_set:
                 seen_set.add(new_equation)
                 new_eqs.append(new_equation)
 
         # May need to add in a way to filter old eqs!!
         # ADD IN LINEAR EQs:
-        prefix = [BooleanANF([[v],val]) for v,val in self.solved_vars.items()]
-        self.equations = prefix + new_eqs
-        self.num_eqs = len(self.equations)
-        self.lead_terms = []
-        for eq in self.equations:
-            lt = lead_term(eq)
+        for v, val in self.solved_vars.items():
+            if v not in self._solved_polys:
+                self._solved_polys[v] = _linear(v, val, self._width)
+        prefix = [self._solved_polys[v] for v in self.solved_vars]
+        self._polys = prefix + new_eqs
+        self.num_eqs = len(self._polys)
+        self._leads = []
+        for eq in self._polys:
+            lt = _lead(eq)
             if lt:
-                self.lead_terms.append(lt)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+                self._leads.append(lt)
+        self._basis = None
 
 
 # class GroebnerEquation():

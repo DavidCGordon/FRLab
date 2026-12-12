@@ -12,6 +12,7 @@ from FRLab.BooleanLogic.ChainingGeneration.Templates import (
     arman_template,
     fast_template,
 )
+from FRLab.BooleanLogic.GradedANF import GradedANF
 from FRLab.BooleanLogic.Optimization import operation_count, optimize
 
 from FRLab.FeedbackFunctions import CMPR, FeedbackFunction
@@ -174,6 +175,28 @@ def anf_arithmetic():
 
     def poly():
         return BooleanANF([sorted(rng.sample(range(20), rng.randint(1, 2))) for _ in range(12)])
+
+    factors = [poly() for _ in range(5)]
+    extras = [poly() for _ in range(8)]
+
+    def compute():
+        product = factors[0]
+        for factor in factors[1:]:
+            product = product * factor
+        for extra in extras:
+            product = product + extra
+        assert product.degree() <= 10
+        return len(product)
+    return same_every_time(compute)
+
+
+@benchmark("The same arithmetic as anf_arithmetic, on GradedANF: the product of 5 seeded random sums of 12 monomials of degree "
+           "up to 2 over 20 variables, then its sum with 8 more.")
+def graded_anf_arithmetic():
+    rng = random.Random(6)
+
+    def poly():
+        return GradedANF([sorted(rng.sample(range(20), rng.randint(1, 2))) for _ in range(12)])
 
     factors = [poly() for _ in range(5)]
     extras = [poly() for _ in range(8)]

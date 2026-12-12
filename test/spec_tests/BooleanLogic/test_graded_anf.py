@@ -1,0 +1,140 @@
+"""Tests for GradedANF: the graded bitset form of a polynomial over GF(2).
+
+A `GradedANF` must be the same polynomial as the `BooleanANF` it came from,
+under every operation, since both are the unique ANF of one Boolean
+function; and its monomials must sit in the graded order, degree first and
+then the bitset as an integer, because the Gröbner store reads the leading
+monomial off the last row.
+"""
+import random
+
+import numpy as np
+import pytest
+from numba import njit
+
+from FRLab.BooleanLogic.BooleanANF import BooleanANF
+from FRLab.BooleanLogic.GradedANF import (
+    GradedANF,
+    Variables,
+    add,
+    assign_each,
+    bitset,
+    multiply,
+    reduce_by,
+)
+
+from FRLab.Cryptanalysis.Components.EquationStores.GrobnerEqStore import lead_term
+
+
+@pytest.mark.parametrize("variables", [10, 70, 130])
+def test_operations_match_boolean_anf(variables):
+    # 70 and 130 variables need bitsets of two and three words
+    rng = random.Random(variables)
+    for _ in range(40):
+        a, b = (BooleanANF([rng.sample(range(variables), rng.randint(0, 4)) for _ in range(rng.randint(0, 25))])
+                for _ in range(2))
+        graded_a, graded_b = GradedANF.from_anf(a), GradedANF.from_anf(b)
+        assert graded_a.to_anf() == a
+        assert (graded_a + graded_b).to_anf() == a + b
+        assert (graded_a * graded_b).to_anf() == a * b
+        assert (~graded_a).to_anf() == ~a
+        assert graded_a.degree() == a.degree()
+        assert len(graded_a) == len(a)
+        for term in a.terms:
+            assert sorted(term) in graded_a
+        point = [rng.randint(0, 1) for _ in range(variables)]
+        # an ANF's value: the parity of the monomials whose variables are all 1
+        assert graded_a(point) == sum(all(point[v] for v in term) for term in a.terms) % 2
+        # assigning values: a monomial with a variable at 0 vanishes, a variable
+        # at 1 drops out, and monomials made equal cancel in pairs
+        zeros, ones = (set(rng.sample(range(variables), 3)) for _ in range(2))
+        ones -= zeros
+        assigned = BooleanANF([term - ones for term in a.terms if not term & zeros])
+        # the bitsets may be wider than the polynomial, which ignores the extra words
+        words = -(-variables // 64)
+        assert graded_a.assign(bitset(zeros, words), bitset(ones, words)).to_anf() == assigned
+
+
+def test_monomials_are_in_the_graded_order():
+    rng = random.Random(1)
+    anf = BooleanANF([rng.sample(range(90), rng.randint(0, 5)) for _ in range(60)])
+    graded = GradedANF.from_anf(anf)
+    # each row as (degree, the bitset as an integer) must increase strictly
+    keys = [(len(m), sum(1 << v for v in m)) for m in graded.monomials()]
+    assert keys == sorted(keys)
+    assert len(set(keys)) == len(keys)
+    for d in range(graded.degree() + 1):
+        assert all(len(m) == d for m in list(graded.monomials())[graded.starts[d]:graded.starts[d + 1]])
+    # the last row is the leading monomial the Gröbner store's order chooses
+    assert frozenset(list(graded.monomials())[-1]) == lead_term(anf)
+
+
+def test_repeated_monomials_cancel():
+    assert not GradedANF([[1, 2], [2, 1]])
+    assert GradedANF([[3], [], [3]]).is_one()
+    assert GradedANF([[0], [0], [0]]) == GradedANF([[0]])
+    x = GradedANF([[5]])
+    assert not (x + x)
+    assert x * x == x  # x^2 = x in the Boolean ring
+
+
+def test_polynomials_of_different_widths_are_equal_when_their_monomials_are():
+    narrow = GradedANF([[1, 3], [2]])
+    wide = GradedANF([[1, 3], [2]], words=3)
+    assert narrow == wide
+    assert hash(narrow) == hash(wide)
+    assert (narrow + GradedANF([[100]])).to_anf() == BooleanANF([[1, 3], [2], [100]])
+
+
+def test_variables_need_not_be_contiguous_ints():
+    variables = Variables()
+    anf = BooleanANF([["k", 1000], [("s", 3)], []])
+    graded = GradedANF.from_anf(anf, variables)
+    # three variables take indices 0, 1, 2, so one word holds them
+    assert len(variables) == 3
+    assert graded.words == 1
+    assert graded.to_anf(variables) == anf
+
+
+def test_reduction_cancels_the_leading_monomial_by_the_first_divisor():
+    # basis: x0 x1 + x2 and x1 + 1; reducing x0 x1 x3 uses the first,
+    # giving x2 x3, which no leading monomial divides
+    basis = [GradedANF([[0, 1], [2]]), GradedANF([[1], []])]
+    # the reducers' rows one after another; reducer i is rows offsets[i]:offsets[i + 1]
+    rows = np.concatenate([g.terms for g in basis])
+    offsets = np.cumsum([0] + [len(g) for g in basis])
+    leads = np.array([g.terms[-1] for g in basis])
+    poly = GradedANF([[0, 1, 3]])
+    remainder = GradedANF.from_arrays(*reduce_by(poly.terms, poly.starts, rows, offsets, leads))
+    assert remainder == GradedANF([[2, 3]])
+    # a constant is not reduced further
+    one = GradedANF.one()
+    assert GradedANF.from_arrays(*reduce_by(one.terms, one.starts, rows, offsets, leads)).is_one()
+
+
+def test_assigning_values_in_each_of_a_list_matches_assigning_one_at_a_time():
+    rng = random.Random(3)
+    polys = [GradedANF([rng.sample(range(100), rng.randint(0, 3)) for _ in range(rng.randint(0, 12))], 2)
+             for _ in range(20)]
+    # a list of polynomials as one array: polynomial i is rows offsets[i]:offsets[i + 1]
+    rows = np.concatenate([p.terms for p in polys])
+    offsets = np.cumsum([0] + [len(p) for p in polys])
+    zeros, ones = bitset(range(0, 100, 7), 2), bitset(range(3, 100, 5), 2)
+    out, out_offsets, starts, start_offsets = assign_each(rows, offsets, zeros, ones)
+    for i, p in enumerate(polys):
+        assigned = GradedANF.from_arrays(out[out_offsets[i]:out_offsets[i + 1]],
+                                         starts[start_offsets[i]:start_offsets[i + 1]])
+        expected = p.assign(zeros, ones)
+        assert assigned == expected
+        assert np.array_equal(assigned.starts, expected.starts)
+
+
+def test_the_kernels_run_inside_a_users_numba_function():
+    @njit
+    def square_plus(terms, starts):
+        product, product_starts = multiply(terms, terms)
+        return add(product, product_starts, terms, starts)
+
+    f = GradedANF([[0], [1, 2], []])
+    # in the Boolean ring f^2 = f, so f^2 + f = 0
+    assert not GradedANF.from_arrays(*square_plus(f.terms, f.starts))

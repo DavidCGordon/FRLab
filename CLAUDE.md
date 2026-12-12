@@ -174,13 +174,15 @@ All feedback functions hold a `fn_list: list[BooleanFunction]` and support `.com
 - Composition via gate nodes (`XOR`, `AND`, `OR`, `NOT` in `Gates.py`)
 - SAT solving integration (`SAT.py`)
 
+**`GradedANF`** (`src/FRLab/BooleanLogic/GradedANF.py`) — a polynomial in ANF as numpy arrays: bitset monomials sorted by degree and value, so the leading monomial is the last row, sums are merges and membership is a binary search, with no hashing. Its kernels are `numba.njit` functions, callable from a user's own njit code. `GroebnerEqStore` holds its basis in this form and reduces against it in one compiled call (`docs/architecture/boolean-logic/Graded ANF.md`).
+
 ### Module Map
 
 ```
 src/FRLab/
 ├── FeedbackRegister.py          # main simulation class
 ├── FeedbackFunctions/           # register update logic (MPR, CMPR, FCSR, etc.)
-├── BooleanLogic/                # boolean function DAG, ANF, gates, SAT
+├── BooleanLogic/                # boolean function DAG, ANF (BooleanANF; GradedANF, its bitset form), gates, SAT
 │   └── ChainingGeneration/      # templates for composing boolean functions
 ├── Cryptanalysis/
 │   ├── Attacks/                 # cube, algebraic (fast/naive/reduced) attacks

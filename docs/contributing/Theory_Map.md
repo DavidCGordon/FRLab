@@ -10,7 +10,7 @@ Paths are relative to `docs/`.
 - **`theory/`** — Pure mathematical foundations, in six groups read in this order: `boolean-functions/` (ANF, Möbius inversion, division property), `foundations/` (roots and the algebraic closure, polynomial types), `sequence-operations/` (decimation and expansion, interleaving), `linear-complexity/` (registers as linear systems, root expressions, root multiplicities and Jordan decomposition, monomial profiles, resolvents), `2-adic-sequences/` (2-adic integers, rational sequences, FCSRs and algebraic feedback shift registers) and `attacks/` (algebraic attacks, cube equation generation). After them come `theory/conventions/` and the bibliography.
 - **`theory/conventions/`** — The appendix of conventions the other pages rely on: notation, matrix indexing, bit ordering, coefficient representation, vocabulary, polynomial conventions, coset region diagrams.
 - **`theory/Bibliography.md`** — Every paper and book the docs and code cite, written by `theory/make_bibliography.py` from `theory/bibliography.bib`.
-- **`architecture/`** — Library structure and implementation details, in five groups: `registers/` (compiled evaluation, FCSR implementation, T-functions, bijective register synthesis), `root-counting/` (mesh optimization), `boolean-logic/` (traversal and code generation, logic optimization, SAT encoding), `compilation/` (the design of the 0.2.0 compiler, not yet implemented) and `cryptanalysis/` (component interactions, store/solver/generator compatibility)
+- **`architecture/`** — Library structure and implementation details, in five groups: `registers/` (compiled evaluation, FCSR implementation, T-functions, bijective register synthesis), `root-counting/` (mesh optimization), `boolean-logic/` (traversal and code generation, logic optimization, SAT encoding, graded ANFs), `compilation/` (the design of the 0.2.0 compiler, not yet implemented) and `cryptanalysis/` (component interactions, store/solver/generator compatibility)
 - **`getting-started/`** — The tutorial series: `basics/` rebuilds the library's core by hand, one level of abstraction at a time, each version built from the pieces earlier pages introduced, and `cryptanalysis/` builds on it. Every code block is run in order by the series' test, so rerun it when the API the pages use changes.
 - **`contributing/`** — The branch and release policy, one page per task, the writing standards, and this map.
 
@@ -35,6 +35,7 @@ Cryptanalysis/Components/Adapters/*            → architecture/cryptanalysis/Co
 Cryptanalysis/Components/EquationGenerators/*  → architecture/cryptanalysis/Components_Architecture.md §4, theory/attacks/Cube Equation Generation.md
 Cryptanalysis/Components/EquationSolving/*     → architecture/cryptanalysis/Components_Architecture.md §5
 Cryptanalysis/Components/EquationStores/*      → architecture/cryptanalysis/Components_Architecture.md §1
+Cryptanalysis/Components/EquationStores/GrobnerEqStore.py → architecture/boolean-logic/Graded ANF.md §3 (the basis order it must keep, the mirror, unit propagation)
 ```
 
 ## Tools
@@ -90,6 +91,7 @@ BooleanLogic/BooleanFunction.py → architecture/boolean-logic/BooleanFunction T
 BooleanLogic/Latex.py           → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md §4
 BooleanLogic/Dependents.py      → architecture/registers/Compiled Evaluation.md §1 "Changing a compiled update discards it" (what is recorded, which changes are seen)
 BooleanLogic/Optimization.py    → architecture/boolean-logic/Logic Optimization.md (network, passes and their sources, guarantees)
+BooleanLogic/GradedANF.py       → architecture/boolean-logic/Graded ANF.md (layout, order and invariants every kernel relies on, top reduction)
 BooleanLogic/Gates.py, BooleanLogic/FunctionInputs.py → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md §2 (hooks a node class provides)
 ```
 

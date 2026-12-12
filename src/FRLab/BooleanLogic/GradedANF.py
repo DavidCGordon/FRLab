@@ -1,0 +1,712 @@
+"""Polynomials over GF(2) in algebraic normal form, held as graded arrays of bitsets.
+
+A `BooleanANF` holds a frozenset of frozensets: every operation hashes every
+monomial, and finding a leading monomial sorts. `GradedANF` holds the same
+polynomial in a form built for the operations of Gröbner bases and
+linearization:
+
+- **Variables are contiguous indices.** A `Variables` map gives the variables
+  of a system the indices 0, 1, 2, ..., whatever they are (ints that are not
+  contiguous, strings, tuples), so a monomial is a **bitset** of `words` 64-bit
+  words, variable `i` at bit `i mod 64` of word `i // 64`. In the Boolean ring
+  $`x^2 = x`$, so a monomial is exactly its set of variables, the product of two
+  monomials is the OR of their bitsets, and $`m`$ divides $`m'`$ exactly when
+  $`m \\wedge \\lnot m' = 0`$.
+- **Monomials are sorted, by degree and then by value.** The monomials sit in
+  one array, `terms`, of shape `(count, words)`, ascending in the order
+  $`m < m'`$ when $`\\deg m < \\deg m'`$, or the degrees are equal and $`m`$'s
+  bitset is the smaller integer (word `words - 1` most significant). The
+  monomials of degree $`d`$ are the rows `starts[d]` to `starts[d + 1] - 1`:
+  the graded arrays, laid out one after another as one allocation. For sets of
+  one size, comparing bitsets as integers is comparing the variables sorted in
+  decreasing order lexicographically (the first variable where they differ is
+  the highest in their symmetric difference), which is the order the Gröbner
+  stores use (`GrobnerEqStore.monomial_compare`); so the leading monomial is
+  the last row, found in no time.
+- **No hashing.** A sum is a merge of two sorted arrays in which equal
+  monomials cancel; a product sorts the pairwise ORs and cancels repeats in
+  pairs; a membership test is a binary search inside one degree.
+
+The arithmetic runs in compiled numba functions on the two arrays, and those
+functions are also callable from a user's own `numba.njit` code.
+"""
+from collections.abc import Hashable, Iterable, Iterator
+from typing import Self
+
+import numpy as np
+from numba import njit, types
+from numba.extending import intrinsic
+
+from FRLab.BooleanLogic.BooleanANF import BooleanANF
+
+u64 = types.uint64
+
+
+@intrinsic
+def popcount(typingctx, word):
+    """The number of 1 bits of a 64-bit word: one `POPCNT` instruction."""
+    signature = u64(u64)
+
+    def codegen(context, builder, sig, args):
+        return builder.ctpop(args[0])
+
+    return signature, codegen
+
+
+# ── Kernels on the arrays ────────────────────────────────────────────────────
+#
+# Each takes and returns `terms` and `starts` as described in the module
+# docstring; `starts` has one entry per degree up to the highest plus one, so
+# the zero polynomial is `starts == [0]` and the degree of any other is
+# `len(starts) - 2`.
+
+
+@njit(inline="always")
+def row_degree(terms, i):
+    """The degree of monomial `i`: the number of variables in it."""
+    total = 0
+    for w in range(terms.shape[1]):
+        total += popcount(terms[i, w])
+    return total
+
+
+@njit(inline="always")
+def compare_rows(a, i, b, j):
+    """-1, 0 or 1 as row `i` of `a` is below, equal to or above row `j` of `b`, as integers."""
+    for w in range(a.shape[1] - 1, -1, -1):
+        x = a[i, w]
+        y = b[j, w]
+        if x != y:
+            return -1 if x < y else 1
+    return 0
+
+
+@njit(cache=True)
+def _starts_of(degrees, count):
+    """The `starts` of `count` rows sorted by degree, whose degrees are `degrees`."""
+    highest = -1
+    for i in range(count):
+        highest = max(highest, degrees[i])
+    starts = np.zeros(highest + 2, np.int64)
+    for i in range(count):
+        starts[degrees[i] + 1] += 1
+    for d in range(highest + 1):
+        starts[d + 1] += starts[d]
+    return starts
+
+
+@njit(cache=True)
+def normalize(rows):
+    """Sort monomials into the graded order, cancelling repeats in pairs.
+
+    :param rows: Monomials in any order, each possibly repeated.
+    :return: `(terms, starts)`: the polynomial they sum to.
+    """
+    count, width = rows.shape
+    degrees = np.empty(count, np.int64)
+    for i in range(count):
+        degrees[i] = row_degree(rows, i)
+    starts = _starts_of(degrees, count)
+
+    # counting sort by degree, then a merge sort of each degree's rows by value
+    order = np.empty(count, np.int64)
+    fill = starts[:-1].copy()
+    for i in range(count):
+        order[fill[degrees[i]]] = i
+        fill[degrees[i]] += 1
+    scratch = np.empty(count, np.int64)
+    for d in range(starts.shape[0] - 1):
+        low, high = starts[d], starts[d + 1]
+        size = 1
+        while size < high - low:
+            for left in range(low, high, 2 * size):
+                middle = min(left + size, high)
+                right = min(left + 2 * size, high)
+                a, b, k = left, middle, left
+                while a < middle and b < right:
+                    if compare_rows(rows, order[b], rows, order[a]) < 0:
+                        scratch[k] = order[b]
+                        b += 1
+                    else:
+                        scratch[k] = order[a]
+                        a += 1
+                    k += 1
+                while a < middle:
+                    scratch[k] = order[a]
+                    a += 1
+                    k += 1
+                while b < right:
+                    scratch[k] = order[b]
+                    b += 1
+                    k += 1
+            order[low:high] = scratch[low:high]
+            size *= 2
+
+    # keep each monomial that occurs an odd number of times
+    terms = np.empty((count, width), np.uint64)
+    kept_degrees = np.empty(count, np.int64)
+    kept = 0
+    i = 0
+    while i < count:
+        j = i + 1
+        while j < count and compare_rows(rows, order[i], rows, order[j]) == 0:
+            j += 1
+        if (j - i) % 2 == 1:
+            terms[kept] = rows[order[i]]
+            kept_degrees[kept] = degrees[order[i]]
+            kept += 1
+        i = j
+    return terms[:kept].copy(), _starts_of(kept_degrees, kept)
+
+
+@njit(cache=True)
+def add(a_terms, a_starts, b_terms, b_starts):
+    """The sum of two polynomials: each degree's rows merged, equal monomials cancelling."""
+    width = a_terms.shape[1]
+    degrees = max(a_starts.shape[0], b_starts.shape[0]) - 1
+    terms = np.empty((a_terms.shape[0] + b_terms.shape[0], width), np.uint64)
+    starts = np.zeros(degrees + 1, np.int64)
+    k = 0
+    for d in range(degrees):
+        i = a_starts[d] if d + 1 < a_starts.shape[0] else a_terms.shape[0]
+        i_end = a_starts[d + 1] if d + 1 < a_starts.shape[0] else a_terms.shape[0]
+        j = b_starts[d] if d + 1 < b_starts.shape[0] else b_terms.shape[0]
+        j_end = b_starts[d + 1] if d + 1 < b_starts.shape[0] else b_terms.shape[0]
+        while i < i_end and j < j_end:
+            order = compare_rows(a_terms, i, b_terms, j)
+            if order == 0:
+                i += 1
+                j += 1
+            elif order < 0:
+                terms[k] = a_terms[i]
+                i += 1
+                k += 1
+            else:
+                terms[k] = b_terms[j]
+                j += 1
+                k += 1
+        while i < i_end:
+            terms[k] = a_terms[i]
+            i += 1
+            k += 1
+        while j < j_end:
+            terms[k] = b_terms[j]
+            j += 1
+            k += 1
+        starts[d + 1] = k
+    # the highest degrees may have cancelled entirely
+    top = degrees
+    while top > 0 and starts[top] == starts[top - 1]:
+        top -= 1
+    return terms[:k].copy(), starts[:top + 1].copy()
+
+
+@njit(cache=True)
+def multiply(a_terms, b_terms):
+    """The product of two polynomials: every pair of monomials ORed, then normalized."""
+    width = a_terms.shape[1]
+    rows = np.empty((a_terms.shape[0] * b_terms.shape[0], width), np.uint64)
+    k = 0
+    for i in range(a_terms.shape[0]):
+        for j in range(b_terms.shape[0]):
+            for w in range(width):
+                rows[k, w] = a_terms[i, w] | b_terms[j, w]
+            k += 1
+    return normalize(rows)
+
+
+@njit(cache=True)
+def multiply_monomial(terms, monomial):
+    """The product of a polynomial and one monomial, a bitset of the same width."""
+    rows = terms.copy()
+    for i in range(rows.shape[0]):
+        for w in range(rows.shape[1]):
+            rows[i, w] |= monomial[w]
+    return normalize(rows)
+
+
+@njit(cache=True)
+def find(terms, starts, monomial):
+    """The row holding `monomial`, by binary search within its degree; -1 if it is absent."""
+    single = monomial.reshape(1, -1)
+    degree = row_degree(single, 0)
+    if degree + 1 >= starts.shape[0]:
+        return -1
+    low, high = starts[degree], starts[degree + 1]
+    while low < high:
+        middle = (low + high) // 2
+        order = compare_rows(terms, middle, single, 0)
+        if order == 0:
+            return middle
+        if order < 0:
+            low = middle + 1
+        else:
+            high = middle
+    return -1
+
+
+@njit(cache=True)
+def evaluate(terms, point):
+    """The polynomial's value where the variables set in the bitset `point` are 1 and the rest 0.
+
+    A monomial is 1 exactly when every variable in it is 1, that is when it
+    has no bit outside `point`.
+    """
+    value = 0
+    for i in range(terms.shape[0]):
+        inside = True
+        for w in range(terms.shape[1]):
+            if terms[i, w] & ~point[w]:
+                inside = False
+                break
+        if inside:
+            value ^= 1
+    return value
+
+
+@njit(cache=True)
+def assign(terms, zeros, ones):
+    """The polynomial with the variables in the bitset `zeros` set to 0 and those in `ones` set to 1.
+
+    A monomial with a variable set to 0 is 0, and a variable set to 1 drops
+    out of every monomial it is in; monomials that become equal then cancel
+    in pairs.
+    """
+    rows = np.empty_like(terms)
+    k = 0
+    for i in range(terms.shape[0]):
+        vanishes = False
+        for w in range(terms.shape[1]):
+            if terms[i, w] & zeros[w]:
+                vanishes = True
+                break
+        if not vanishes:
+            for w in range(terms.shape[1]):
+                rows[k, w] = terms[i, w] & ~ones[w]
+            k += 1
+    return normalize(rows[:k])
+
+
+@njit(cache=True)
+def assign_each(rows, offsets, zeros, ones):
+    """`assign` applied to each of a list of polynomials held as one array.
+
+    Polynomial `i` is rows `offsets[i]` to `offsets[i + 1] - 1` of `rows`, as
+    `reduce_by` takes a basis; the results are returned the same way, with
+    their degree starts concatenated likewise.
+
+    :return: `(rows, offsets, starts, start_offsets)`: result `i` has the rows
+        `rows[offsets[i]:offsets[i + 1]]` and the degree starts
+        `starts[start_offsets[i]:start_offsets[i + 1]]`.
+    """
+    count = offsets.shape[0] - 1
+    out_rows = np.empty_like(rows)
+    out_offsets = np.zeros(count + 1, np.int64)
+    start_offsets = np.zeros(count + 1, np.int64)
+    pieces = []
+    for i in range(count):
+        terms, starts = assign(rows[offsets[i]:offsets[i + 1]], zeros, ones)
+        out_offsets[i + 1] = out_offsets[i] + terms.shape[0]
+        out_rows[out_offsets[i]:out_offsets[i + 1]] = terms
+        start_offsets[i + 1] = start_offsets[i] + starts.shape[0]
+        pieces.append(starts)
+    all_starts = np.empty(start_offsets[count], np.int64)
+    for i in range(count):
+        all_starts[start_offsets[i]:start_offsets[i + 1]] = pieces[i]
+    return out_rows[:out_offsets[count]], out_offsets, all_starts, start_offsets
+
+
+@njit(inline="always")
+def divides(a, i, b, j):
+    """Whether monomial `i` of `a` divides monomial `j` of `b`: every variable of the first is in the second."""
+    for w in range(a.shape[1]):
+        if a[i, w] & ~b[j, w]:
+            return False
+    return True
+
+
+@njit(cache=True)
+def reduce_by(terms, starts, basis_rows, basis_offsets, leads):
+    """Top-reduce a polynomial by a list of polynomials, the first whose leading monomial divides first.
+
+    While the leading monomial $`m`$ of the polynomial is not constant and the
+    leading monomial $`l_i`$ of some reducer $`g_i`$ divides it, the first
+    such $`i`$ is taken and $`(m / l_i) \\cdot g_i`$ is added, which cancels
+    $`m`$ and adds only monomials below it. In the Boolean ring $`m / l_i`$ is
+    $`m \\wedge \\lnot l_i`$, the variables of $`m`$ not in $`l_i`$.
+
+    The reducers are held as one array, their `terms` one after another, so
+    that a basis is three arrays however many polynomials it holds.
+
+    :param terms: The polynomial's monomials; every array has the same width.
+    :param starts: The polynomial's degree starts.
+    :param basis_rows: The reducers' `terms`, concatenated.
+    :param basis_offsets: Reducer `i` is rows `basis_offsets[i]` to `basis_offsets[i + 1] - 1`.
+    :param leads: Row `i` is the leading monomial of reducer `i`.
+    :return: `(terms, starts)` of the remainder.
+    """
+    width = terms.shape[1]
+    quotient = np.empty(width, np.uint64)
+    while terms.shape[0] > 0 and starts.shape[0] > 2:
+        top = terms.shape[0] - 1
+        selected = -1
+        for i in range(leads.shape[0]):
+            if divides(leads, i, terms, top):
+                selected = i
+                break
+        if selected < 0:
+            break
+        for w in range(width):
+            quotient[w] = terms[top, w] & ~leads[selected, w]
+        reducer = basis_rows[basis_offsets[selected]:basis_offsets[selected + 1]]
+        product, product_starts = multiply_monomial(reducer, quotient)
+        terms, starts = add(terms, starts, product, product_starts)
+    return terms, starts
+
+
+# ── The variable map ─────────────────────────────────────────────────────────
+
+
+class Variables:
+    """A map from a system's variables to the contiguous indices its bitsets use.
+
+    Variables are indexed in the order they are first seen, unless the map is
+    built from a sorted list. The leading monomial of a polynomial depends on
+    the order of the indices, so a system that compares leading monomials with
+    another representation indexes its variables in that representation's
+    order.
+
+    :ivar names: The variable of each index.
+    :vartype names: list[Hashable]
+    """
+
+    def __init__(self, names: Iterable[Hashable] = ()) -> None:
+        self.names: list[Hashable] = []
+        self._index: dict[Hashable, int] = {}
+        for name in names:
+            self.index(name)
+
+    def __len__(self) -> int:
+        return len(self.names)
+
+    def __contains__(self, name: Hashable) -> bool:
+        return name in self._index
+
+    def index(self, name: Hashable) -> int:
+        """The index of a variable, given the next free index if it is new.
+
+        :param name: The variable.
+        :type name: Hashable
+        :return: Its index.
+        :rtype: int
+        """
+        if name not in self._index:
+            self._index[name] = len(self.names)
+            self.names.append(name)
+        return self._index[name]
+
+    @property
+    def words(self) -> int:
+        """The 64-bit words a monomial over these variables needs (at least 1)."""
+        return max(1, -(-len(self.names) // 64))
+
+    def monomial(self, names: Iterable[Hashable], words: int | None = None) -> np.ndarray:
+        """The bitset of the monomial that multiplies these variables.
+
+        :param names: The variables; none for the constant monomial 1.
+        :type names: Iterable[Hashable]
+        :param words: The width of the bitset; by default `words`.
+        :type words: int | None
+        :return: The bitset.
+        :rtype: np.ndarray
+        """
+        indices = [self.index(name) for name in names]
+        return bitset(indices, words if words is not None else self.words)
+
+
+def bitset(indices: Iterable[int], words: int) -> np.ndarray:
+    """The bitset with the given bits set: bit `i` at bit `i mod 64` of word `i // 64`.
+
+    :param indices: The bits.
+    :type indices: Iterable[int]
+    :param words: The number of 64-bit words.
+    :type words: int
+    :return: The words.
+    :rtype: np.ndarray
+    """
+    words_array = np.zeros(words, np.uint64)
+    for i in indices:
+        words_array[i >> 6] |= np.uint64(1) << np.uint64(i & 63)
+    return words_array
+
+
+def _bits_of(row: np.ndarray) -> list[int]:
+    """The indices set in one bitset, in increasing order."""
+    bits = []
+    for w, word in enumerate(row.tolist()):
+        while word:
+            low = word & -word
+            bits.append(64 * w + low.bit_length() - 1)
+            word ^= low
+    return bits
+
+
+def _widen(terms: np.ndarray, words: int) -> np.ndarray:
+    if terms.shape[1] == words:
+        return terms
+    wider = np.zeros((terms.shape[0], words), np.uint64)
+    wider[:, :terms.shape[1]] = terms
+    return wider
+
+
+# ── The polynomial ───────────────────────────────────────────────────────────
+
+
+class GradedANF:
+    """A polynomial over GF(2) in the Boolean ring, as graded arrays of bitset monomials.
+
+    Variables are indices (see `Variables` for other names). Polynomials of
+    different widths combine as if the narrower were padded with zero words.
+    Instances are immutable: every operation returns a new polynomial.
+
+    :ivar terms: The monomials, one bitset per row, in the graded order.
+    :vartype terms: np.ndarray
+    :ivar starts: The first row of each degree, and the row count at the end.
+    :vartype starts: np.ndarray
+    """
+    __slots__ = ("starts", "terms")
+
+    terms: np.ndarray
+    starts: np.ndarray
+
+    def __init__(self, monomials: Iterable[Iterable[int]] = (), words: int | None = None) -> None:
+        """The sum of the monomials, each given by its variables' indices.
+
+        A monomial given twice cancels, as in `BooleanANF`; the empty monomial is 1.
+
+        :param monomials: The monomials, each an iterable of variable indices.
+        :type monomials: Iterable[Iterable[int]]
+        :param words: The width of the bitsets; by default the least that holds every index.
+        :type words: int | None
+        """
+        # each monomial as one Python integer, then cut into words
+        integers = [sum(1 << i for i in set(m)) for m in monomials]
+        highest = max(integers, default=0).bit_length()
+        width = max(1, -(-highest // 64)) if words is None else words
+        mask = (1 << 64) - 1
+        rows = np.array([[(x >> (64 * w)) & mask for w in range(width)] for x in integers],
+                        np.uint64).reshape(len(integers), width)
+        self.terms, self.starts = normalize(rows)
+
+    @classmethod
+    def from_arrays(cls, terms: np.ndarray, starts: np.ndarray) -> Self:
+        """A polynomial from arrays already in the graded order, taken as they are.
+
+        :param terms: The monomials.
+        :type terms: np.ndarray
+        :param starts: The first row of each degree.
+        :type starts: np.ndarray
+        :return: The polynomial.
+        :rtype: Self
+        """
+        polynomial = cls.__new__(cls)
+        polynomial.terms = terms
+        polynomial.starts = starts
+        return polynomial
+
+    @classmethod
+    def zero(cls, words: int = 1) -> Self:
+        """The zero polynomial."""
+        return cls.from_arrays(np.zeros((0, words), np.uint64), np.zeros(1, np.int64))
+
+    @classmethod
+    def one(cls, words: int = 1) -> Self:
+        """The constant 1."""
+        return cls.from_arrays(np.zeros((1, words), np.uint64), np.array([0, 1], np.int64))
+
+    @classmethod
+    def monomial(cls, bits: np.ndarray) -> Self:
+        """The polynomial with one monomial, given as a bitset."""
+        terms = bits.reshape(1, -1).astype(np.uint64)
+        degree = sum(int(word).bit_count() for word in bits.tolist())
+        starts = np.zeros(degree + 2, np.int64)
+        starts[degree + 1] = 1
+        return cls.from_arrays(terms, starts)
+
+    @classmethod
+    def from_anf(cls, anf: BooleanANF, variables: Variables | None = None) -> Self:
+        """The same polynomial as a `BooleanANF`.
+
+        :param anf: The polynomial.
+        :type anf: BooleanANF
+        :param variables: The map from the ANF's variables to indices, extended
+            with any it does not have; None when the variables are already
+            non-negative ints, used as the indices themselves.
+        :type variables: Variables | None
+        :return: The polynomial.
+        :rtype: Self
+        """
+        if variables is None:
+            return cls(anf.terms)
+        indexed = [[variables.index(v) for v in term] for term in anf.terms]
+        return cls(indexed, variables.words)
+
+    def to_anf(self, variables: Variables | None = None) -> BooleanANF:
+        """The same polynomial as a `BooleanANF`.
+
+        :param variables: The map whose names to use; None for the indices themselves.
+        :type variables: Variables | None
+        :return: The polynomial.
+        :rtype: BooleanANF
+        """
+        names = variables.names if variables is not None else None
+        terms = frozenset(
+            frozenset(_bits_of(row) if names is None else (names[i] for i in _bits_of(row)))
+            for row in self.terms)
+        return BooleanANF(terms, fast_init=True)
+
+    # ── shape ──
+
+    @property
+    def words(self) -> int:
+        """The 64-bit words in each monomial's bitset."""
+        return self.terms.shape[1]
+
+    def __len__(self) -> int:
+        return self.terms.shape[0]
+
+    def __bool__(self) -> bool:
+        return self.terms.shape[0] > 0
+
+    def degree(self) -> int:
+        """The highest degree of a monomial; 0 for constants, as `BooleanANF.degree` gives it."""
+        return max(self.starts.shape[0] - 2, 0)
+
+    def lead(self) -> np.ndarray | None:
+        """The leading monomial's bitset: the highest in the graded order; None for 0."""
+        return self.terms[-1] if self.terms.shape[0] else None
+
+    def widened(self, words: int) -> "GradedANF":
+        """The same polynomial with bitsets of `words` words, no fewer than it has.
+
+        :param words: The width.
+        :type words: int
+        :return: The polynomial at that width.
+        :rtype: GradedANF
+        """
+        if words == self.words:
+            return self
+        if words < self.words:
+            raise ValueError(f"a polynomial of {self.words} words cannot be narrowed to {words}")
+        return GradedANF.from_arrays(_widen(self.terms, words), self.starts)
+
+    def is_one(self) -> bool:
+        """Whether the polynomial is the constant 1."""
+        return self.terms.shape[0] == 1 and self.starts.shape[0] == 2
+
+    def monomials(self) -> Iterator[tuple[int, ...]]:
+        """Each monomial as its variables' indices, in the graded order."""
+        for row in self.terms:
+            yield tuple(_bits_of(row))
+
+    # ── arithmetic ──
+
+    def _aligned(self, other: "GradedANF") -> tuple[np.ndarray, np.ndarray]:
+        words = max(self.words, other.words)
+        return _widen(self.terms, words), _widen(other.terms, words)
+
+    def __add__(self, other: "GradedANF") -> "GradedANF":
+        """The sum, which is the XOR of the two functions."""
+        mine, theirs = self._aligned(other)
+        return GradedANF.from_arrays(*add(mine, self.starts, theirs, other.starts))
+
+    __xor__ = __add__
+
+    def __mul__(self, other: "GradedANF") -> "GradedANF":
+        """The product, which is the AND of the two functions."""
+        mine, theirs = self._aligned(other)
+        if other.terms.shape[0] == 1:
+            return GradedANF.from_arrays(*multiply_monomial(mine, theirs[0]))
+        if self.terms.shape[0] == 1:
+            return GradedANF.from_arrays(*multiply_monomial(theirs, mine[0]))
+        return GradedANF.from_arrays(*multiply(mine, theirs))
+
+    __and__ = __mul__
+
+    def __invert__(self) -> "GradedANF":
+        """The complement: the sum with 1."""
+        return self + GradedANF.one(self.words)
+
+    def times_monomial(self, bits: np.ndarray) -> "GradedANF":
+        """The product with one monomial, given as a bitset.
+
+        :param bits: The monomial.
+        :type bits: np.ndarray
+        :return: The product.
+        :rtype: GradedANF
+        """
+        words = max(self.words, bits.shape[0])
+        monomial = np.zeros(words, np.uint64)
+        monomial[:bits.shape[0]] = bits
+        return GradedANF.from_arrays(*multiply_monomial(_widen(self.terms, words), monomial))
+
+    def assign(self, zeros: np.ndarray, ones: np.ndarray) -> "GradedANF":
+        """The polynomial with some variables given values.
+
+        :param zeros: The bitset of the variables set to 0, at least `words` words.
+        :type zeros: np.ndarray
+        :param ones: The bitset of the variables set to 1, at least `words` words.
+        :type ones: np.ndarray
+        :return: The polynomial in the remaining variables.
+        :rtype: GradedANF
+        """
+        words = self.words
+        return GradedANF.from_arrays(*assign(self.terms, zeros[:words], ones[:words]))
+
+    def __contains__(self, monomial: Iterable[int]) -> bool:
+        """Whether a monomial, given by its variables' indices, is a term."""
+        bits = bitset(monomial, self.words) if not isinstance(monomial, np.ndarray) else monomial
+        if bits.shape[0] > self.words:
+            if np.any(bits[self.words:]):
+                return False
+            bits = bits[:self.words]
+        return find(self.terms, self.starts, np.ascontiguousarray(bits, np.uint64)) >= 0
+
+    def __call__(self, point: Iterable[int]) -> int:
+        """The value at a point: `point[i]` is variable `i`'s value, 0 or 1.
+
+        :param point: The values.
+        :type point: Iterable[int]
+        :return: The polynomial's value, 0 or 1.
+        :rtype: int
+        """
+        values = np.asarray(list(point), dtype=np.uint8)
+        if values.shape[0] < 64 * self.words:
+            values = np.concatenate([values, np.zeros(64 * self.words - values.shape[0], np.uint8)])
+        bits = np.packbits(values[:64 * self.words], bitorder="little").view("<u8")
+        return int(evaluate(self.terms, bits.astype(np.uint64)))
+
+    # an operation never changes a polynomial's arrays, so a copy is the polynomial itself
+    def __copy__(self) -> Self:
+        return self
+
+    def __deepcopy__(self, memo: dict) -> Self:
+        return self
+
+    # ── comparison ──
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, GradedANF):
+            return NotImplemented
+        if self.terms.shape[0] != other.terms.shape[0]:
+            return False
+        mine, theirs = self._aligned(other)
+        return bool(np.array_equal(mine, theirs))
+
+    def __hash__(self) -> int:
+        # trailing zero words do not change the polynomial: read column by
+        # column, they are trailing zero bytes, and those are not hashed
+        return hash((self.terms.shape[0], self.terms.T.tobytes().rstrip(b"\0")))
+
+    def __repr__(self) -> str:
+        return f"GradedANF({[list(m) for m in self.monomials()]!r})"
