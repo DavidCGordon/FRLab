@@ -35,7 +35,7 @@ Cryptanalysis/Components/Adapters/*            → architecture/cryptanalysis/Co
 Cryptanalysis/Components/EquationGenerators/*  → architecture/cryptanalysis/Components_Architecture.md §4, theory/attacks/Cube Equation Generation.md
 Cryptanalysis/Components/EquationSolving/*     → architecture/cryptanalysis/Components_Architecture.md §5
 Cryptanalysis/Components/EquationStores/*      → architecture/cryptanalysis/Components_Architecture.md §1
-Cryptanalysis/Components/EquationStores/GrobnerEqStore.py → architecture/boolean-logic/Graded ANF.md §3 (the basis order it must keep, the mirror, unit propagation)
+Cryptanalysis/Components/EquationStores/GrobnerEqStore.py → architecture/boolean-logic/Graded ANF.md §4 (the basis order it must keep, the mirror, unit propagation)
 ```
 
 ## Tools
@@ -92,6 +92,8 @@ BooleanLogic/Latex.py           → architecture/boolean-logic/BooleanFunction T
 BooleanLogic/Dependents.py      → architecture/registers/Compiled Evaluation.md §1 "Changing a compiled update discards it" (what is recorded, which changes are seen)
 BooleanLogic/Optimization.py    → architecture/boolean-logic/Logic Optimization.md (network, passes and their sources, guarantees)
 BooleanLogic/GradedANF.py       → architecture/boolean-logic/Graded ANF.md (layout, order and invariants every kernel relies on, top reduction)
+BooleanLogic/BooleanANF.py      → architecture/boolean-logic/Graded ANF.md §3 (the two tiers, the two forms of variable, why each polynomial has one form)
+BooleanLogic/NumbaANF.py        → architecture/boolean-logic/Graded ANF.md §3 "Inside numba.njit" (what crosses the boundary, reference ownership)
 BooleanLogic/Gates.py, BooleanLogic/FunctionInputs.py → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md §2 (hooks a node class provides)
 ```
 

@@ -61,6 +61,8 @@ def lead_term(f) -> frozenset | None:
     """
     Get the lead term of a BooleanANF
     """
+    if isinstance(f, BooleanANF):
+        return f._lead_term()
     if f.terms:
         return max(f.terms, key=monomial_order)
     else:

@@ -1,7 +1,7 @@
 """Tests for BooleanANF: algebraic structure, identity elements, and round-trip conversion.
 
-BooleanANF represents functions in Algebraic Normal Form as a frozenset of
-frozensets (monomials).  Because ANF is a canonical form, equality of
+BooleanANF represents functions in Algebraic Normal Form, read as a frozenset
+of frozensets (monomials) and held as bitsets.  Because ANF is a canonical form, equality of
 BooleanANF objects implies functional equivalence.  The tests here check
 that the algebraic ring laws hold and that conversion to/from BooleanFunction
 preserves semantics.
@@ -360,3 +360,81 @@ def test_anf_membership_among_other_types():
     anf = BooleanANF([(0, 1)])
     assert anf not in [1, "x", None]
     assert anf in [1, BooleanANF([(0, 1)])]
+
+
+# ── The bitset backend ────────────────────────────────────────────────────────
+#
+# A BooleanANF holds its monomials as bitsets, as a frozenset of ints up to
+# SMALL_TERMS monomials and as graded arrays above it, and indexes variables
+# that are not non-negative ints in one process-wide map. None of that may
+# show: every operation must agree with the frozenset-of-frozensets model,
+# whatever tier and form its operands and result are in.
+
+@pytest.mark.parametrize("variables", [
+    list(range(12)),             # ints: the variables are their own bit indices
+    list(range(60, 140)),        # ints past one 64-bit word
+    ["a", "b", ("s", 1), None],  # any hashable: indexed in the shared map
+    [0, 1, 2, "k"],              # mixed: one non-int puts the whole ANF in the map
+])
+def test_operations_agree_with_the_set_model_across_both_tiers(variables):
+    from FRLab.BooleanLogic.BooleanANF import SMALL_TERMS
+
+    rng = random.Random(len(variables))
+
+    def model_product(a, b):
+        product = set()
+        for x in a:
+            for y in b:
+                product ^= {x | y}
+        return frozenset(product)
+
+    for _ in range(30):
+        # sizes from a few monomials to past the small tier's limit
+        a_terms, b_terms = ({frozenset(rng.sample(variables, rng.randint(0, 3)))
+                             for _ in range(rng.randint(0, 2 * SMALL_TERMS))} for _ in range(2))
+        a, b = BooleanANF(a_terms, fast_init=True), BooleanANF(b_terms, fast_init=True)
+        assert (a ^ b).terms == a.terms ^ b.terms
+        assert (a * b).terms == model_product(a.terms, b.terms)
+        assert (~a).terms == a.terms ^ {frozenset()}
+        assert len(a) == len(a_terms)
+        assert a.degree() == max((len(t) for t in a_terms), default=0)
+        for term in a_terms:
+            assert term in a
+        # equal polynomials reached by different routes are equal and hash equal
+        rebuilt = BooleanANF(list(a.terms))
+        assert rebuilt == a
+        assert hash(rebuilt) == hash(a)
+
+
+def test_a_result_over_int_variables_equals_one_built_from_ints():
+    # x0*k + k cancels "k" out of the sum's monomials only after an operation;
+    # the result must then be the same object as one built from ints alone
+    mixed = BooleanANF([[0, "k"], [1]]) + BooleanANF([[0, "k"]])
+    assert mixed == BooleanANF([[1]])
+    assert hash(mixed) == hash(BooleanANF([[1]]))
+
+
+def test_the_lead_term_is_the_largest_in_the_graded_order():
+    from FRLab.Cryptanalysis.Components.EquationStores.GrobnerEqStore import (
+        monomial_order,
+    )
+
+    rng = random.Random(9)
+    for size in (1, 5, 40, 200):   # both tiers
+        anf = BooleanANF([rng.sample(range(130), rng.randint(0, 4)) for _ in range(size)])
+        if anf.terms:
+            assert anf._lead_term() == max(anf.terms, key=monomial_order)
+    named = BooleanANF([["b", "a"], ["c"], ["a", "c"]])
+    assert named._lead_term() == max(named.terms, key=monomial_order)
+    assert BooleanANF()._lead_term() is None
+
+
+def test_anfs_pickle_and_copy_as_their_terms():
+    import copy
+    import pickle
+
+    for anf in (BooleanANF([[0, 1], [70], []]),
+                BooleanANF([[i, i + 1] for i in range(100)]),   # the graded tier
+                BooleanANF([["x", 3], [("t", 2)]])):
+        assert pickle.loads(pickle.dumps(anf)) == anf
+        assert copy.deepcopy(anf) == anf

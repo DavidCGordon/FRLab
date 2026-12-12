@@ -1,13 +1,40 @@
+"""Polynomials over GF(2) in algebraic normal form, over variables of any hashable type.
+
+A `BooleanANF` reads as a set of monomials, each a frozenset of variables
+(`terms`). It holds each monomial as a **bitset**, variable $`i`$ at bit $`i`$,
+so that the product of two monomials is their OR, in one of two tiers chosen by
+the number of monomials alone:
+
+- up to `SMALL_TERMS` monomials, a frozenset of Python ints, whose sums are
+  set operations in C: a compiled kernel costs about a microsecond to call
+  from Python, more than a whole operation on a few monomials;
+- above it, a `GradedANF` (`BooleanLogic/GradedANF.py`), graded arrays of
+  64-bit words whose arithmetic runs in compiled numba kernels.
+
+A bitset needs each variable to be an index, so:
+
+- an ANF whose variables are all non-negative ints (state bits, the common
+  case) uses them as the indices themselves;
+- any other ANF indexes its variables in `_NAMES`, one map shared by every such
+  ANF in the process, so that two of them are always over the same indices.
+
+Each polynomial therefore has exactly one form (an operation whose result has
+only non-negative int variables returns the first, and the tier follows from
+the size), so two ANFs are equal exactly when their forms are, with no
+conversion. `terms` is built from the bitsets the first time it is read.
+"""
 import json
 from collections.abc import Iterable, Iterator
-from itertools import product
 from typing import Any, Self
+
+import numpy as np
 
 from FRLab.JSON_Serialization import Serializable
 
 from FRLab.BooleanLogic.BooleanFunction import BooleanFunction
 from FRLab.BooleanLogic.FunctionInputs import CONST, VAR
 from FRLab.BooleanLogic.Gates import AND, XOR
+from FRLab.BooleanLogic.GradedANF import GradedANF, Variables
 
 
 def _encode_variable(variable: Any) -> Any:
@@ -39,10 +66,73 @@ def _decode_variable(value: Any) -> Any:
     return value
 
 
-# A container class which can hold an BooleanANF of any hashable type
-# Note that this class is unordered, because it uses sets.
+# Every variable of an ANF whose variables are not all non-negative ints, in
+# the order first seen; such ANFs all index their variables here.
+_NAMES = Variables()
+
+# The most monomials an ANF holds as a frozenset of ints, and the most pairs a
+# product of two such ANFs forms in Python; beyond either, the graded arrays
+# and their compiled kernels are faster (docs/architecture/boolean-logic/Graded ANF.md §3).
+SMALL_TERMS = 32
+SMALL_PAIRS = 128
+
+
+def _is_index(variable: Any) -> bool:
+    """Whether a variable is its own bitset index: a non-negative int."""
+    return isinstance(variable, (int, np.integer)) and variable >= 0
+
+
+class _NotAnIndex(Exception):
+    """A variable that is not a non-negative int, so the ANF indexes its variables in `_NAMES`."""
+
+
+def _index_bitset(term: Iterable[Any]) -> int:
+    """The bitset of a monomial whose variables are their own indices."""
+    monomial = 0
+    for v in term:
+        if type(v) is not int and not isinstance(v, np.integer):
+            raise _NotAnIndex
+        if v < 0:
+            raise _NotAnIndex
+        monomial |= 1 << int(v)
+    return monomial
+
+
+def _bits(monomial: int) -> list[int]:
+    """The indices set in a bitset, in increasing order."""
+    bits = []
+    while monomial:
+        low = monomial & -monomial
+        bits.append(low.bit_length() - 1)
+        monomial ^= low
+    return bits
+
+
+def _small_product(a: frozenset[int], b: frozenset[int]) -> frozenset[int]:
+    """The product of two sums of bitset monomials: each pair ORed, equal products cancelling in pairs."""
+    product = set()
+    for x in a:
+        for y in b:
+            monomial = x | y
+            if monomial in product:
+                product.remove(monomial)
+            else:
+                product.add(monomial)
+    return frozenset(product)
+
+
 class BooleanANF(Serializable):
-    terms: frozenset[frozenset[Any]]
+    """A polynomial over GF(2) in algebraic normal form: a sum of monomials, each a product of variables.
+
+    The variables may be any hashable objects. The monomials read as
+    `terms`, a frozenset of frozensets of variables, with the constant 1 the
+    empty frozenset; the polynomial is held as bitsets, as the module
+    docstring describes.
+    """
+    _named: bool
+    _small: frozenset[int] | None
+    _large: GradedANF | None
+    _terms: frozenset[frozenset[Any]] | None
 
     @classmethod
     def _convert_iterable_term(cls,
@@ -93,106 +183,176 @@ class BooleanANF(Serializable):
         nested_iterable: Any = None,
         fast_init: bool = False
     ):
-        # fast init allows you to skip extra input handling
+        """The sum of the given monomials; a monomial given twice cancels.
+
+        :param nested_iterable: The monomials, each an iterable of variables,
+            or True / 1 for the constant monomial (False / 0 are skipped);
+            None for the zero polynomial.
+        :type nested_iterable: Any
+        :param fast_init: Whether `nested_iterable` is already a set of
+            frozensets with no constant shortcuts, taken as it is.
+        :type fast_init: bool
+        """
         if fast_init:
-            self.terms = nested_iterable
-            return
+            terms = nested_iterable if isinstance(nested_iterable, frozenset) else frozenset(nested_iterable)
+        elif nested_iterable is None:
+            terms = frozenset()
+        else:
+            # convert any nested iterable to proper set/frozenset format:
+            collected = set()
+            for term in nested_iterable:
+                new_term = BooleanANF._convert_iterable_term(term)
+                if new_term is not None:
+                    collected ^= {new_term}
+            terms = frozenset(collected)
 
-        #if they want an empty BooleanANF object.
-        if nested_iterable == None:
-            self.terms = frozenset()
-            return
+        # distinct sets of variables are distinct bitsets, so nothing cancels here
+        try:
+            self._set(frozenset([_index_bitset(term) for term in terms]), named=False)
+        except _NotAnIndex:
+            self._set(frozenset([sum(1 << _NAMES.index(v) for v in term) for term in terms]), named=True)
+        self._terms = terms
 
-        #convert any nested iterable to proper set/frozenset format:
-        terms = set()
-        for term in nested_iterable:
-            new_term = BooleanANF._convert_iterable_term(term)
-            if not(new_term == None):
-                terms ^= {new_term}
+    def _set(self, monomials: frozenset[int] | GradedANF, named: bool) -> None:
+        """Hold `monomials` in the tier its size chooses."""
+        self._named = named
+        self._terms = None
+        if isinstance(monomials, GradedANF):
+            if len(monomials) <= SMALL_TERMS:
+                self._small, self._large = frozenset(monomials.integers()), None
+            else:
+                self._small, self._large = None, monomials
+        elif len(monomials) <= SMALL_TERMS:
+            self._small, self._large = monomials, None
+        else:
+            self._small, self._large = None, GradedANF.from_integers(monomials)
 
-        self.terms = frozenset(terms)
+    @classmethod
+    def _of(cls, monomials: frozenset[int] | GradedANF, named: bool = False) -> Self:
+        """The ANF of these bitset monomials, over the variables themselves or, if `named`, `_NAMES`' indices."""
+        anf = cls.__new__(cls)
+        if not named and type(monomials) is frozenset and len(monomials) <= SMALL_TERMS:
+            anf._named, anf._small, anf._large, anf._terms = False, monomials, None, None
+            return anf
+        anf._set(monomials, named)
+        if named:
+            # a result whose variables are all non-negative ints takes the
+            # other form, so that each polynomial has only one
+            used = 0
+            for monomial in anf._integers():
+                used |= monomial
+            names = _NAMES.names
+            if all(_is_index(names[i]) for i in _bits(used)):
+                anf._set(frozenset(sum(1 << int(names[i]) for i in _bits(m)) for m in anf._integers()),
+                         named=False)
+        return anf
+
+    def _integers(self) -> Iterable[int]:
+        """The monomials' bitsets."""
+        return self._small if self._small is not None else self._large.integers()
+
+    def _graded(self) -> GradedANF:
+        """The polynomial as graded arrays, whichever tier it is in."""
+        return self._large if self._large is not None else GradedANF.from_integers(self._small)
+
+    def _numba_parts(self) -> tuple[np.ndarray, np.ndarray, bool]:
+        """What a compiled function holds of the ANF (`BooleanLogic/NumbaANF.py`)."""
+        graded = self._graded()
+        return graded.terms, graded.starts, self._named
+
+    @classmethod
+    def _from_numba(cls, terms: np.ndarray, starts: np.ndarray, named: bool) -> Self:
+        """The ANF a compiled function returns, from the parts `_numba_parts` gave."""
+        return cls._of(GradedANF.from_arrays(terms, starts), bool(named))
+
+    @property
+    def terms(self) -> frozenset[frozenset[Any]]:
+        """The monomials, each the frozenset of its variables; the constant 1 is the empty frozenset."""
+        if self._terms is None:
+            if self._named:
+                names = _NAMES.names
+                self._terms = frozenset(frozenset(names[i] for i in _bits(m)) for m in self._integers())
+            else:
+                self._terms = frozenset(frozenset(_bits(m)) for m in self._integers())
+        return self._terms
+
+    def _named_integers(self) -> frozenset[int]:
+        """The monomials' bitsets over `_NAMES`' indices, whichever form the ANF has."""
+        if self._named:
+            return frozenset(self._integers())
+        return frozenset(sum(1 << _NAMES.index(v) for v in term) for term in self.terms)
+
+    def _lead_term(self) -> frozenset[Any] | None:
+        """The leading monomial in the graded order the Gröbner stores use; None for 0.
+
+        The order compares degrees, then the variables sorted in decreasing
+        order lexicographically. For int variables that is the order of the
+        bitsets as `(degree, integer)` (docs/architecture/boolean-logic/Graded ANF.md §1),
+        so the lead is read off the bitsets.
+        """
+        if self._named:
+            return max(self.terms, key=lambda t: (len(t), sorted(t, reverse=True)), default=None)
+        if self._large is not None:
+            return frozenset(_bits(self._large.integers_of_last()))
+        if not self._small:
+            return None
+        return frozenset(_bits(max(self._small, key=lambda m: (m.bit_count(), m))))
 
     def degree(self) -> int:
         """Compute the algebraic degree of the ANF expression.
 
-        In the ANF representation, algebraic degree can be found by simply taking the
-        maximum over the lengths of all terms. 
+        The degree is the largest number of variables in a monomial, 0 for a
+        constant.
 
         :return: The algebraic degree of the function
         :rtype: int
         """
-        return max([len(term) for term in self.terms], default=0)
+        if self._small is not None:
+            return max((m.bit_count() for m in self._small), default=0)
+        return self._large.degree()
 
     # BooleanANF Operations:
     # ADD and XOR
     def __xor__(self, other: "BooleanANF") -> "BooleanANF":
         """Compute the BooleanANF corresponding to the XOR of two BooleanANFs
 
-        This is also equivalent to `__add__(self, other)`, and is computed using
-        the exclusive union of the two term frozensets.
+        This is also equivalent to `__add__(self, other)`: the monomials in
+        exactly one of the two.
 
         :param other: the other BooleanANF involved in the operation
         :type other: "BooleanANF"
         :return: the XOR of the two BooleanANFs
         :rtype: BooleanANF
         """
-        return BooleanANF(self.terms ^ other.terms,fast_init=True)
-    def __add__(self, other: "BooleanANF") -> "BooleanANF":
-        """An Alias for `__xor__`, which computes the BooleanANF corresponding to 
-        the XOR of two BooleanANFs
+        if self._named != other._named:
+            return BooleanANF._of(self._named_integers() ^ other._named_integers(), named=True)
+        if self._small is not None and other._small is not None:
+            return BooleanANF._of(self._small ^ other._small, self._named)
+        return BooleanANF._of(self._graded() + other._graded(), self._named)
 
-        Internally, this is computed using the exclusive union of the two term frozensets.
-
-        :param other: the other BooleanANF involved in the operation
-        :type other: "BooleanANF"
-        :return: the XOR of the two BooleanANFs
-        :rtype: BooleanANF
-        """
-        return BooleanANF(self.terms ^ other.terms,fast_init=True)
-
+    __add__ = __xor__
 
     # MUL and AND (can make an BooleanANF very large, use w/ caution)
-    def __and__(self,other: "BooleanANF") -> "BooleanANF":
+    def __and__(self, other: "BooleanANF") -> "BooleanANF":
         """Compute the BooleanANF corresponding to the AND of two BooleanANFs
 
-        This is also equivalent to `__mul__(self, other)`. It is computed using the
-        frozenset union to merge terms, and fast addition/removal of terms in a regular
-        set, which is converted to a frozenset at the end of the multiplication.
+        This is also equivalent to `__mul__(self, other)`. Every pair of
+        monomials multiplies to their union, and products occurring an even
+        number of times cancel.
 
         :param other: the other BooleanANF involved in the operation
         :type other: "BooleanANF"
         :return: the AND of the two BooleanANFs
         :rtype: BooleanANF
         """
-        termset = set()
-        for a,b in product(self.terms,other.terms):
-            new_term = a|b
-            if new_term in termset:
-                termset.remove(new_term)
-            else:
-                termset.add(new_term)
-        return BooleanANF(frozenset(termset),fast_init=True)
-    def __mul__(self,other: "BooleanANF") -> "BooleanANF":
-        """An Alias for `__and__`, which computes the BooleanANF corresponding to the
-        AND of two BooleanANFs
+        if self._named != other._named:
+            return BooleanANF._of(_small_product(self._named_integers(), other._named_integers()), named=True)
+        if (self._small is not None and other._small is not None
+                and len(self._small) * len(other._small) <= SMALL_PAIRS):
+            return BooleanANF._of(_small_product(self._small, other._small), self._named)
+        return BooleanANF._of(self._graded() * other._graded(), self._named)
 
-        It is computed using the frozenset union to merge terms, and fast addition/removal
-        of terms in a regular set, which is converted to a frozenset at the end of the
-        multiplication.
-
-        :param other: the other BooleanANF involved in the operation
-        :type other: "BooleanANF"
-        :return: the AND of the two BooleanANFs
-        :rtype: BooleanANF
-        """
-        termset = set()
-        for a,b in product(self.terms,other.terms):
-            new_term = a|b
-            if new_term in termset:
-                termset.remove(new_term)
-            else:
-                termset.add(new_term)
-        return BooleanANF(frozenset(termset),fast_init=True)
+    __mul__ = __and__
 
     # add an inverter operation
     def __invert__(self) -> "BooleanANF":
@@ -201,7 +361,7 @@ class BooleanANF(Serializable):
         :return: The inverted ANF
         :rtype: BooleanANF
         """
-        return self ^ BooleanANF({frozenset()},fast_init=True)
+        return self ^ _ONE
 
     # use a pretty print for __str__, generic object for repr:
     def __str__(self) -> str:
@@ -237,14 +397,14 @@ class BooleanANF(Serializable):
         :return: the number of terms in the BooleanANF
         :rtype: int
         """
-        return len(self.terms)
+        return len(self._small) if self._small is not None else len(self._large)
     def __eq__(self,other: object) -> bool:
         """Determine if two BooleanANFs are equal.
 
-        because frozenset equality depends on the the equality of the stored items (and is
-        order independent), we can use the built-in equality check on the terms sets to check 
-        equality between BooleanANF objects. Because ANF is a normal form, this also implies
-        that the two BooleanANFs are equivalent as functions.
+        Each polynomial has one form (module docstring), so two ANFs are equal
+        exactly when their forms are. Because ANF is a normal
+        form, this also implies that the two BooleanANFs are equivalent as
+        functions.
 
         The parameter is typed `object` because that is the signature the data
         model requires of `__eq__`: Python calls it for any right-hand operand,
@@ -259,18 +419,18 @@ class BooleanANF(Serializable):
         """
         if not isinstance(other, BooleanANF):
             return NotImplemented
-        return self.terms == other.terms
+        if self._named != other._named:
+            return False
+        if self._small is not None:
+            return self._small == other._small
+        return other._large is not None and self._large == other._large
     def __hash__(self) -> int:
-        """Return the hash of the underlying term set
-
-        Because we are using the builtin term set equality, we also use the builtin 
-        term set hash, which will always agree with equality. This also makes it 
-        possible to store and hash BooleanANFs nicely.
+        """Return the hash of the bitsets, which agrees with equality.
 
         :return: The hash of the BooleanANF
         :rtype: int
         """
-        return self.terms.__hash__()
+        return hash((self._named, self._small if self._small is not None else self._large))
     def __iter__(self) -> Iterator[frozenset[Any]]:
         """Expose an iterator to the underlying term set.
 
@@ -296,10 +456,25 @@ class BooleanANF(Serializable):
         :rtype: bool
         """
         converted_term = self._convert_iterable_term(term)
-        if converted_term == None:
+        if converted_term is None:
             return True
-        else:
-            return (self._convert_iterable_term(term) in self.terms)
+        if not self._named and all(_is_index(v) for v in converted_term):
+            monomial = sum(1 << int(v) for v in converted_term)
+            if self._small is not None:
+                return monomial in self._small
+            return _bits(monomial) in self._large
+        return converted_term in self.terms
+
+    # an ANF never changes, so a copy is the ANF itself
+    def __copy__(self) -> Self:
+        return self
+
+    def __deepcopy__(self, memo: dict) -> Self:
+        return self
+
+    def __reduce__(self) -> tuple:
+        # `_NAMES`' indices belong to this process, so an ANF travels as its terms
+        return (BooleanANF, (self.terms, True))
 
     # Serialization (the id hook is the Serializable default: an ANF refers to
     # no other serializable object, and since it is immutable and hashes by
@@ -321,6 +496,12 @@ class BooleanANF(Serializable):
         :return: The ANF's data.
         :rtype: dict[str, Any]
         """
+        if not self._named:
+            # int variables, already in increasing order; json.dumps writes a
+            # list of ints as "[a, b, ...]", so the key below is the same one
+            terms = [_bits(monomial) for monomial in self._integers()]
+            terms.sort(key=lambda t: (len(t), "[" + ", ".join(map(str, t)) + "]"))
+            return {"terms": terms}
         terms = []
         for term in self.terms:
             variables = [_encode_variable(v) for v in term]
@@ -347,6 +528,10 @@ class BooleanANF(Serializable):
         :return: The rebuilt ANF.
         :rtype: Self
         """
+        try:
+            return cls._of(frozenset([_index_bitset(term) for term in object_data["terms"]]))
+        except _NotAnIndex:
+            pass
         terms = frozenset(
             frozenset(_decode_variable(v) for v in term)
             for term in object_data["terms"]
@@ -366,12 +551,16 @@ class BooleanANF(Serializable):
         :rtype: BooleanANF
         """
 
-        var_list = {i: BooleanANF([[i]]) for i in fn.idxs_used()}
-        new_fn = fn.remap_constants([
-            (0, BooleanANF([0])),
-            (1, BooleanANF([1]))
-        ])
-        return new_fn.eval_ANF(var_list)
+        # the variables' ANFs, made as they are reached
+        variables = _VariableANFs()
+        values = {}
+        for node in fn.postorder():
+            if isinstance(node, CONST):
+                # the constants 0 and 1 are the ANFs 0 and 1, as remap_constants maps them
+                values[node] = _constant(node.value)
+            else:
+                values[node] = node._eval_ANF(values, variables)
+        return values[fn]
 
     def to_BooleanFunction(self: "BooleanANF") -> "BooleanFunction":
         """Convert to an equivalent `BooleanFunction`
@@ -385,6 +574,12 @@ class BooleanANF(Serializable):
         :rtype: BooleanFunction
         """
         top_node = XOR()
+        if not self._named:
+            for monomial in self._integers():
+                top_node.add_arguments(AND(*(VAR(i) for i in _bits(monomial))) if monomial else CONST(1))
+            if not top_node.args:
+                top_node.add_arguments(CONST(0))
+            return top_node
         for term in self.terms:
             if type(term) == bool or ((not term) and type(term) != bool):
                 new_arg = CONST(1)
@@ -397,6 +592,36 @@ class BooleanANF(Serializable):
             top_node.add_arguments(CONST(0))
 
         return top_node
+
+
+_ZERO = BooleanANF()
+_ONE = BooleanANF([True])
+
+
+def _constant(value: Any) -> Any:
+    """The ANF a constant stands for: 0 and 1 are the ANFs 0 and 1, anything else stays as it is."""
+    try:
+        is_zero, is_one = bool(value == 0), bool(value == 1)
+    except (TypeError, ValueError):
+        # a value with no single truth value, such as an array, is neither
+        return value
+    if is_zero:
+        return _ZERO
+    if is_one:
+        return _ONE
+    return value
+
+
+class _VariableANFs(dict):
+    """The ANF of each variable, `x_i` at key `i`, made the first time it is read."""
+
+    def __missing__(self, index: Any) -> BooleanANF:
+        if type(index) is int and index >= 0:
+            anf = BooleanANF._of(frozenset((1 << index,)))
+        else:
+            anf = BooleanANF([[index]])
+        self[index] = anf
+        return anf
 
 
 # after loading, add BooleanANF based methods to all boolean functions
@@ -520,3 +745,6 @@ BooleanFunction.monomial_count = monomial_count
 #         top_node.add_arguments(CONST(0))
 #     return top_node
 # BooleanFunction.anf_optimize = anf_optimize
+
+# register the numba type, so that ANFs pass into numba.njit functions
+import FRLab.BooleanLogic.NumbaANF  # noqa: F401

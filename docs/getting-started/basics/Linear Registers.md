@@ -62,7 +62,7 @@ from FRLab.FeedbackFunctions import Fibonacci, Galois, MPR
 
 fib = Fibonacci(4, [1, 0, 0, 1, 1])
 print("\n".join(fib.generate_python()))
-# next_state[3] = ((curr_state[1]) ^ (curr_state[0]))
+# next_state[3] = ((curr_state[0]) ^ (curr_state[1]))
 # next_state[2] = ((curr_state[3]))
 # next_state[1] = ((curr_state[2]))
 # next_state[0] = ((curr_state[1]))

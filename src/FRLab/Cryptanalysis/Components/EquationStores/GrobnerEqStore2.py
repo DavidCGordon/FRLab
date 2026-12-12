@@ -82,6 +82,8 @@ def lead_term(f):
         or ``None`` for the zero polynomial.
     :rtype: frozenset[int] | None
     """
+    if isinstance(f, BooleanANF):
+        return f._lead_term()
     if f.terms:
         return max(f.terms, key=monomial_order)
     return None

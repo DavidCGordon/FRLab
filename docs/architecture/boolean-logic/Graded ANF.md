@@ -1,32 +1,47 @@
 # Graded ANF
 
-`FRLab.BooleanLogic.GradedANF.GradedANF` holds a polynomial over GF(2) in
-algebraic normal form as two numpy arrays, built for the operations Gröbner
-bases and linearization repeat millions of times: sums, products, products
-with one monomial, finding the leading monomial, and testing whether one
-monomial divides another. `BooleanANF` holds the same polynomial as a
-frozenset of frozensets, so every operation there hashes every monomial and
-finding the leading monomial sorts. This page states the layout and the
-invariants every kernel relies on, what each kernel computes, how
-`GroebnerEqStore` uses it, and the measurements.
+`BooleanANF` holds a polynomial over GF(2) in algebraic normal form as
+**bitsets**: each monomial is the set of its variables, written as the bits of
+one or more 64-bit words, so the product of two monomials is their OR and
+divisibility is one AND. Small polynomials are a frozenset of Python ints;
+large ones are `GradedANF`s, two numpy arrays in graded order, whose arithmetic
+runs in compiled numba kernels, the same kernels a `BooleanANF` uses when it
+is passed into a user's `numba.njit` function. None of this changes what a
+`BooleanANF` reads as: `terms` is still a frozenset of frozensets of
+variables, built when first read. This page states the layout and the
+invariants every kernel relies on (§1–2), how `BooleanANF` sits on top of it
+(§3), how `GroebnerEqStore` uses it (§4), and the measurements (§5).
+
+```python
+from FRLab.BooleanLogic import BooleanANF
+
+f = BooleanANF([[0, 1], [2], []])       # x0 x1 + x2 + 1, as always
+f + g, f * g, ~f, f.degree()            # bitset arithmetic, in Python or compiled
+
+from numba import njit
+
+@njit
+def square(p):                          # a BooleanANF inside a compiled function
+    return p * p
+```
+
+The arrays and kernels are usable directly, for code that wants the arrays:
 
 ```python
 from FRLab.BooleanLogic.GradedANF import GradedANF, Variables
 
 f = GradedANF([[0, 1], [2], []])        # x0 x1 + x2 + 1
-g = GradedANF.from_anf(anf)             # from a BooleanANF whose variables are ints
-f + g, f * g, ~f, f.degree(), f.lead    # arithmetic; the lead is the last row
-[0, 1] in f, f([1, 1, 0])               # membership, evaluation
-
+f.terms, f.starts                       # the arrays below
 names = Variables()                     # any hashable variables, numbered 0, 1, 2, ...
 h = GradedANF.from_anf(BooleanANF([["k", 7], [("s", 3)]]), names)
-h.to_anf(names)                         # back to the original variables
 ```
 
-Source: `src/FRLab/BooleanLogic/GradedANF.py`; the store in
+Source: `src/FRLab/BooleanLogic/GradedANF.py` (arrays and kernels),
+`src/FRLab/BooleanLogic/BooleanANF.py` (the tiers and variable forms),
+`src/FRLab/BooleanLogic/NumbaANF.py` (the numba type), and the store in
 `src/FRLab/Cryptanalysis/Components/EquationStores/GrobnerEqStore.py`. Tests:
-`test/spec_tests/BooleanLogic/test_graded_anf.py`, and the store's tests under
-`test/spec_tests/Cryptanalysis/`.
+`test/spec_tests/BooleanLogic/test_graded_anf.py`, `test_boolean_anf.py`,
+`test_numba_anf.py`, and the store's tests under `test/spec_tests/Cryptanalysis/`.
 
 ## 1. The layout
 
@@ -91,7 +106,7 @@ test `test_the_kernels_run_inside_a_users_numba_function` does it.
 
 | Kernel | Computes | Cost |
 |---|---|---|
-| `normalize(rows)` | The polynomial a list of monomials sums to: a counting sort by degree, a merge sort within each degree, then each run of equal rows kept once if its length is odd | $`O(n \log n)`$ row comparisons |
+| `normalize(rows)` | The polynomial a list of monomials sums to: a counting sort by degree, a sort within each degree (below), then each run of equal rows kept once if its length is odd | $`O(n \log n)`$ row comparisons |
 | `add(a, a_starts, b, b_starts)` | The sum: each degree's rows merged, equal rows cancelling | $`O(\lvert a \rvert + \lvert b \rvert)`$ |
 | `multiply(a, b)` | The product: every pair ORed, then `normalize` | $`O(\lvert a \rvert \lvert b \rvert \log)`$ |
 | `multiply_monomial(terms, m)` | The product with one monomial: each row ORed with $`m`$, then `normalize` (rows can collide, as $`x_0 \cdot (x_0 + x_1 x_0)`$ shows) | $`O(n \log n)`$ |
@@ -106,6 +121,23 @@ in an array: a sorted array is the in-order layout of a balanced binary search
 tree, and it is the layout `add` merges and `normalize` produces, so no
 conversion is needed between them. Within one degree the search has
 $`\lceil \log_2 n \rceil`$ steps of `words` comparisons each, and no hash.
+
+**Sorting within a degree.** `normalize` sorts in one of two ways, by
+measurement (Zen 5; random monomials of degree 1 to 6, a third of them
+repeated, as a product has):
+
+| Rows | 1 word: merge sort of an index | 1 word: `np.sort` of the words | 3 words: merge sort of an index | 3 words: LSD, `argsort` per word |
+|---|---|---|---|---|
+| 133 | 2.6 µs | 3.3 µs | 2.9 µs | 6.1 µs |
+| 1,333 | 23 µs | 14 µs | 28 µs | 88 µs |
+| 13,333 | 767 µs | 407 µs | 964 µs | 1,471 µs |
+| 133,333 | 11.2 ms | 5.4 ms | 14.9 ms | 22.2 ms |
+
+So one-word rows (variables 0 to 63), from `SORT_WORDS_FROM` = 512 rows, are
+moved into their degrees and sorted as plain words; everything else
+merge-sorts an index of the rows, which moves no row until the end. Moving
+wider rows during a merge sort, rather than an index, was slower still at
+every size measured (21 ms at 133,333 rows of 3 words).
 
 **A list of polynomials as one array.** `reduce_by` and `assign_each` take a
 list of polynomials as `rows`, their `terms` concatenated, and `offsets`, with
@@ -132,7 +164,67 @@ $`l_i`$ divides $`m`$, or when the polynomial is 0 or 1.
 A constant is not reduced: the store reads a remainder of 1 as an
 inconsistency.
 
-## 3. The Gröbner store on graded polynomials
+## 3. `BooleanANF` on bitsets
+
+**Two tiers, chosen by size.** A compiled kernel costs about 0.9 µs to call
+from Python, whatever it does; a sum of two frozensets of a few ints costs
+0.1 µs. So a `BooleanANF` of at most `SMALL_TERMS` = 32 monomials is a
+frozenset of Python ints, one bitset per monomial, and a larger one is a
+`GradedANF`. A sum of two small ANFs is a set symmetric difference, in C; a
+product of two small ANFs forming at most `SMALL_PAIRS` = 128 pairs ORs each
+pair in Python, cancelling repeats; anything larger converts its small operand
+and runs the kernel. Every result goes into the tier its size chooses. The
+thresholds are where the two meet (Zen 5, Python 3.15):
+
+| Sum, terms each | Frozenset of ints | Graded kernel |
+|---|---|---|
+| 8 | 0.4 µs | 1.3 µs |
+| 32 | 2.0 µs | 1.7 µs |
+| 128 | 8.5 µs | 2.2 µs |
+
+| Product, pairs | Python | Graded kernel |
+|---|---|---|
+| 16 | 0.9 µs | 1.6 µs |
+| 64 | 4.0 µs | 2.4 µs |
+| 1,024 | 64 µs | 17 µs |
+
+The product limit sits above the crossover because small operands must first
+be converted to arrays (about 2 µs each).
+
+**Two forms of variable.** A bitset needs each variable to be an index. An
+ANF whose variables are all non-negative ints uses them as the indices
+themselves; any other ANF indexes its variables in `_NAMES`, one `Variables`
+map shared by the whole process, so any two such ANFs are over the same
+indices and combine directly. An operation between the two forms moves the
+int-form operand into `_NAMES` first; a result whose remaining variables are
+all non-negative ints moves back. So each polynomial has exactly one form,
+and one tier (the size decides it): two ANFs are equal exactly when their
+forms, tiers and bitsets are, and `==` and `hash` compare bitsets with no
+conversion.
+
+**What reads the same, and what does not.** `terms`, `len`, `in`, `str`,
+`degree`, the JSON written for an ANF, and every result are as they were.
+`terms` is built from the bitsets the first time it is read, and cached.
+`to_BooleanFunction` now lists monomials in graded order (it listed them in
+the frozensets' hash order). `from_BooleanFunction` evaluates the function
+over ANFs directly, mapping its constants 0 and 1 as it reaches them, where it
+used to copy the whole function to remap them first. An ANF is immutable, so
+`copy` and `deepcopy` return it; it pickles as its `terms`, since `_NAMES`'
+indices belong to one process.
+
+**Inside `numba.njit`.** `NumbaANF.py` registers a numba type for
+`BooleanANF`: its graded arrays and its form. A small ANF is converted to
+arrays as it enters a compiled function, and a returned ANF takes its tier as
+it leaves. Inside, `+` and `^`, `*` and `&`, `~`, `==`, `len` and `degree()`
+call the kernels directly; a typed `List` of ANFs passes in like any other.
+The map `_NAMES` lives in Python, so two ANFs of different forms that both
+have variables cannot be combined inside a compiled function (a
+`ValueError`); a constant has no variables and combines with either. Boxing
+hands each array's reference to the returned ANF, and unboxing takes one; a
+probe of 4,000 calls with numba's allocation statistics on left the count of
+live allocations unchanged.
+
+## 4. The Gröbner store on graded polynomials
 
 `GroebnerEqStore` holds its basis as `GradedANF`s, its variables (state bit
 indices) as the bitset indices, and its leading monomials as Python ints
@@ -174,15 +266,17 @@ itself, so only variables that are some element's leading monomial are tried.
 values into the whole basis with one `assign_each` call, drops zeros and
 repeats, and puts $`x_v + c`$ for each solved variable first, as before.
 
-## 4. Measurements
+## 5. Measurements
 
-Median times, `python -m benchmarks run ... --budget 3`, against the
-`BooleanANF` versions at commit `f491e97` (the same benchmarks, the same
-machine: AMD Zen 5, Windows, Python 3.15).
+Median times, `python -m benchmarks run ... --budget 2` or `3`, on AMD Zen 5,
+Windows, Python 3.15. Two baselines: the frozenset-of-frozensets `BooleanANF`
+and Gröbner store at commit `f491e97`, and the graded store with that same
+`BooleanANF` at commit `25a59a6`.
 
-| Benchmark | `BooleanANF` | `GradedANF` | Change |
+**The Gröbner store** (§4), against `f491e97`:
+
+| Benchmark | Before | After | Change |
 |---|---|---|---|
-| `boolean.anf_arithmetic` / `graded_anf_arithmetic` (5 products, 8 sums) | 39.4 ms | 3.4 ms | 11.6× |
 | `equations.reduce_nonlinear[groebner]` (8-bit CMPR) | 3.52 s | 338 ms | −90% |
 | `equations.insert_equations[groebner_cmpr_8]` | 3.52 s | 336 ms | −90% |
 | `attacks.raa[groebner]` | 1.30 s | 367 ms | −72% |
@@ -190,18 +284,51 @@ machine: AMD Zen 5, Windows, Python 3.15).
 | `attacks.faa[groebner]` | 75.3 ms | 70.2 ms | −7% |
 | `attacks.faa[split_groebner]` | 80.2 ms | 70.9 ms | −12% |
 | `attacks.cube_linear[groebner]` | 58.6 ms | 58.1 ms | ≈ |
-| `equations.insert_equations[groebner_linear_32]` | 3.4 ms | 4.4 ms | +27% |
-| `equations.solve_linear[groebner]` | 6.1 ms | 7.0 ms | +15% |
 
-On the operations alone, over random polynomials of up to 130 variables, a
-product is 7 to 10 times faster, a product with one monomial 2 to 4 times, the
-leading monomial 60 to 500 times, and a sum about the same.
+**`BooleanANF` on bitsets** (§3), against `25a59a6`:
 
-Two costs remain:
+| Benchmark | Before | After | Change |
+|---|---|---|---|
+| `boolean.anf_arithmetic` (5 products, 8 sums) | 39.2 ms | 3.5 ms | −91% |
+| `boolean.translate_anf[majority_11]` | 151 ms | 70.4 ms | −53% |
+| `boolean.translate_anf[wide]` | 5.0 ms | 3.7 ms | −26% |
+| `boolean.anf_equations[fibonacci_32]` | 142.5 ms | 92.8 ms | −35% |
+| `boolean.anf_equations[tfunction_16]` | 14.1 ms | 6.7 ms | −52% |
+| `boolean.annihilator_pairs[majority_7_gaussian]` | 124.6 ms | 54.0 ms | −57% |
+| `boolean.annihilator_pairs[random_8_gaussian]` | 46.5 ms | 26.7 ms | −43% |
+| `equations.generate_equations[substitution_cmpr_8]` | 128.1 ms | 74.9 ms | −42% |
+| `equations.insert_equations[symbolic_cmpr_8]` | 71.3 ms | 47.2 ms | −34% |
+| `equations.insert_equations[groebner_linear_32]` | 4.3 ms | 3.3 ms | −24% |
+| `attacks.raa[lu]` | 147.9 ms | 104.0 ms | −30% |
+| `attacks.faa[lu]` | 62.7 ms | 45.7 ms | −27% |
+| `boolean.annihilator_pairs[random_8_sparse]` | 695.8 ms | 167.7 ms | −76% |
+| `boolean.annihilator_pairs[majority_7_sparse]` | 26.3 ms | 11.2 ms | −57% |
+| `serialization.anf_round_trip` | 54.3 ms | 34.2 ms | −37% |
 
-- **Small linear systems.** Each compiled call costs about a microsecond to
-  dispatch from Python. A linear system of 32 variables reduces in a few
-  dozen steps, each of which the `BooleanANF` version did in about the same
-  time in Python, so the dispatch is not repaid there: about 1 ms in all.
-- **The first call in a process** loads each kernel's machine code from
-  numba's cache: about 25 ms once, seen in the benchmarks' first-call column.
+The sparse annihilator and the Gröbner stores find leading monomials
+(`lead_term`), which for an ANF over ints is now a read of the bitsets rather
+than a `max` under a comparison function; JSON for an ANF over ints is written
+and read from the bitsets directly. Of the 34 benchmarks compared, none was
+slower.
+
+On the operations alone, over random polynomials of up to 130 variables, the
+graded kernels make a product 7 to 10 times faster than frozensets of
+frozensets, a product with one monomial 2 to 4 times, the leading monomial 60
+to 500 times, and a sum about the same.
+
+**Inside `numba.njit`** (§3), the same loop run as Python and compiled, over
+random ANFs:
+
+| Loop | ANFs | Python | Compiled |
+|---|---|---|---|
+| $`\sum_i p_i^2`$ | 200 of 4 terms | 1.09 ms | 0.34 ms |
+| $`\sum_i p_i^2`$ | 100 of 30 terms | 3.62 ms | 2.14 ms |
+| $`\sum_i p_i^2`$ | 30 of 200 terms | 20.5 ms | 20.4 ms |
+
+Compiling removes the per-operation dispatch, so it pays where operations are
+many and small; on large polynomials the kernels dominate either way. A loop
+that adds into one ever-growing sum, $`\sum_{i<j} p_i p_j`$, re-merges the
+whole sum at every step in both, and takes the same time compiled.
+
+**The first call in a process** loads each kernel's machine code from numba's
+cache: about 25 ms once, seen in the benchmarks' first-call column.

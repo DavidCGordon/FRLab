@@ -1,8 +1,8 @@
 """Polynomials over GF(2) in algebraic normal form, held as graded arrays of bitsets.
 
-A `BooleanANF` holds a frozenset of frozensets: every operation hashes every
-monomial, and finding a leading monomial sorts. `GradedANF` holds the same
-polynomial in a form built for the operations of Gröbner bases and
+This is the representation behind `BooleanANF` once a polynomial has more
+than a few dozen monomials (`BooleanLogic/BooleanANF.py`), and the one the
+Gröbner store works in. It is built for the operations of Gröbner bases and
 linearization:
 
 - **Variables are contiguous indices.** A `Variables` map gives the variables
@@ -31,13 +31,15 @@ The arithmetic runs in compiled numba functions on the two arrays, and those
 functions are also callable from a user's own `numba.njit` code.
 """
 from collections.abc import Hashable, Iterable, Iterator
-from typing import Self
+from importlib import import_module
+from typing import TYPE_CHECKING, Self
 
 import numpy as np
 from numba import njit, types
 from numba.extending import intrinsic
 
-from FRLab.BooleanLogic.BooleanANF import BooleanANF
+if TYPE_CHECKING:
+    from FRLab.BooleanLogic.BooleanANF import BooleanANF
 
 u64 = types.uint64
 
@@ -95,9 +97,40 @@ def _starts_of(degrees, count):
     return starts
 
 
+# From this many one-word rows, `normalize` moves the rows into their degrees
+# and sorts each degree's words with `np.sort`; below it, and for wider rows,
+# it merge-sorts an index of the rows (docs/architecture/boolean-logic/Graded ANF.md §2).
+SORT_WORDS_FROM = 512
+
+
+@njit(cache=True)
+def _cancel_pairs(rows):
+    """Rows sorted into the graded order, with each run of equal rows kept once if its length is odd."""
+    count = rows.shape[0]
+    terms = np.empty_like(rows)
+    degrees = np.empty(count, np.int64)
+    k = 0
+    i = 0
+    while i < count:
+        j = i + 1
+        while j < count and compare_rows(rows, i, rows, j) == 0:
+            j += 1
+        if (j - i) % 2 == 1:
+            terms[k] = rows[i]
+            degrees[k] = row_degree(rows, i)
+            k += 1
+        i = j
+    return terms[:k].copy(), _starts_of(degrees, k)
+
+
 @njit(cache=True)
 def normalize(rows):
     """Sort monomials into the graded order, cancelling repeats in pairs.
+
+    Both ways sort by degree first, with a counting sort. Within a degree,
+    one-word rows, once there are `SORT_WORDS_FROM` of them, are moved into
+    place and their words sorted directly; otherwise an index of the rows is
+    merge-sorted, which moves no row until the end.
 
     :param rows: Monomials in any order, each possibly repeated.
     :return: `(terms, starts)`: the polynomial they sum to.
@@ -107,6 +140,16 @@ def normalize(rows):
     for i in range(count):
         degrees[i] = row_degree(rows, i)
     starts = _starts_of(degrees, count)
+
+    if width == 1 and count >= SORT_WORDS_FROM:
+        words = np.empty(count, np.uint64)
+        fill = starts[:-1].copy()
+        for i in range(count):
+            words[fill[degrees[i]]] = rows[i, 0]
+            fill[degrees[i]] += 1
+        for d in range(starts.shape[0] - 1):
+            words[starts[d]:starts[d + 1]] = np.sort(words[starts[d]:starts[d + 1]])
+        return _cancel_pairs(words.reshape(count, 1))
 
     # counting sort by degree, then a merge sort of each degree's rows by value
     order = np.empty(count, np.int64)
@@ -440,6 +483,20 @@ def bitset(indices: Iterable[int], words: int) -> np.ndarray:
     return words_array
 
 
+def index_sets(terms: np.ndarray) -> list[list[int]]:
+    """The indices set in each row of `terms`, each in increasing order."""
+    sets = []
+    for row in terms.tolist():
+        bits = []
+        for w, word in enumerate(row):
+            while word:
+                low = word & -word
+                bits.append(64 * w + low.bit_length() - 1)
+                word ^= low
+        sets.append(bits)
+    return sets
+
+
 def _bits_of(row: np.ndarray) -> list[int]:
     """The indices set in one bitset, in increasing order."""
     bits = []
@@ -449,6 +506,17 @@ def _bits_of(row: np.ndarray) -> list[int]:
             bits.append(64 * w + low.bit_length() - 1)
             word ^= low
     return bits
+
+
+def _rows_of(integers: list[int], words: int | None) -> np.ndarray:
+    """Bitsets in Python ints as rows of `words` 64-bit words; by default as few as hold them all."""
+    highest = max(integers, default=0).bit_length()
+    width = max(1, -(-highest // 64)) if words is None else words
+    if width == 1:
+        return np.array(integers, np.uint64).reshape(len(integers), 1)
+    mask = (1 << 64) - 1
+    return np.array([[(x >> (64 * w)) & mask for w in range(width)] for x in integers],
+                    np.uint64).reshape(len(integers), width)
 
 
 def _widen(terms: np.ndarray, words: int) -> np.ndarray:
@@ -489,14 +557,33 @@ class GradedANF:
         :param words: The width of the bitsets; by default the least that holds every index.
         :type words: int | None
         """
-        # each monomial as one Python integer, then cut into words
-        integers = [sum(1 << i for i in set(m)) for m in monomials]
-        highest = max(integers, default=0).bit_length()
-        width = max(1, -(-highest // 64)) if words is None else words
-        mask = (1 << 64) - 1
-        rows = np.array([[(x >> (64 * w)) & mask for w in range(width)] for x in integers],
-                        np.uint64).reshape(len(integers), width)
-        self.terms, self.starts = normalize(rows)
+        self.terms, self.starts = normalize(_rows_of([sum(1 << int(i) for i in set(m)) for m in monomials], words))
+
+    @classmethod
+    def from_integers(cls, integers: Iterable[int], words: int | None = None) -> Self:
+        """The sum of monomials given as bitsets in Python ints, bit `i` for variable `i`.
+
+        :param integers: The monomials; one given twice cancels.
+        :type integers: Iterable[int]
+        :param words: The width of the bitsets; by default the least that holds every index.
+        :type words: int | None
+        :return: The polynomial.
+        :rtype: Self
+        """
+        return cls.from_arrays(*normalize(_rows_of(list(integers), words)))
+
+    def integers_of_last(self) -> int:
+        """The leading monomial, the last row, as a bitset in a Python int; 0 for the zero polynomial."""
+        if not self.terms.shape[0]:
+            return 0
+        return sum(word << (64 * w) for w, word in enumerate(self.terms[-1].tolist()))
+
+    def integers(self) -> list[int]:
+        """Each monomial as a bitset in a Python int, in the graded order."""
+        rows = self.terms.tolist()
+        if self.words == 1:
+            return [row[0] for row in rows]
+        return [sum(word << (64 * w) for w, word in enumerate(row)) for row in rows]
 
     @classmethod
     def from_arrays(cls, terms: np.ndarray, starts: np.ndarray) -> Self:
@@ -547,7 +634,9 @@ class GradedANF:
         :rtype: Self
         """
         if variables is None:
-            return cls(anf.terms)
+            if anf._named:
+                raise ValueError("an ANF whose variables are not all non-negative ints needs a Variables map")
+            return anf._graded()
         indexed = [[variables.index(v) for v in term] for term in anf.terms]
         return cls(indexed, variables.words)
 
@@ -559,11 +648,15 @@ class GradedANF:
         :return: The polynomial.
         :rtype: BooleanANF
         """
-        names = variables.names if variables is not None else None
-        terms = frozenset(
-            frozenset(_bits_of(row) if names is None else (names[i] for i in _bits_of(row)))
-            for row in self.terms)
-        return BooleanANF(terms, fast_init=True)
+        # BooleanANF is built on this module, so it is imported only when used
+        # (by module: the package rebinds the name BooleanANF to the class)
+        boolean_anf = import_module("FRLab.BooleanLogic.BooleanANF")
+
+        if variables is None:
+            return boolean_anf.BooleanANF._of(self)
+        names = variables.names
+        return boolean_anf.BooleanANF(frozenset(frozenset(names[i] for i in m) for m in index_sets(self.terms)),
+                                      fast_init=True)
 
     # ── shape ──
 
@@ -665,7 +758,12 @@ class GradedANF:
 
     def __contains__(self, monomial: Iterable[int]) -> bool:
         """Whether a monomial, given by its variables' indices, is a term."""
-        bits = bitset(monomial, self.words) if not isinstance(monomial, np.ndarray) else monomial
+        if not isinstance(monomial, np.ndarray):
+            monomial = [int(i) for i in monomial]
+            if any(i >= 64 * self.words for i in monomial):
+                return False
+            monomial = bitset(monomial, self.words)
+        bits = monomial
         if bits.shape[0] > self.words:
             if np.any(bits[self.words:]):
                 return False
