@@ -423,35 +423,40 @@ re-merges all of $`s`$ at every step with `add`. Four ways of holding $`s`$
 were compared, each computing the whole sum in one compiled call and reading
 it back as sorted arrays (one word, monomials of degree 1 to 4, times in ms):
 
-- *arrays*: `add` at every step, as now;
+- *arrays*: `add` at every step, as now: each sum copies all of $`s`$;
 - *persistent treap*: a treap per degree, with priorities a hash of the
   monomial; inserting or cancelling a monomial copies the nodes on its path
   and shares the rest with the previous version, so every version stays
   valid;
 - *mutable treap*: the same, changed in place, which no value type can do,
   as a bound;
-- *runs*: immutable sorted runs; a new version shares its predecessor's runs
-  and merges the last two while the last is at least half the one before,
-  so each row is merged $`O(\log n)`$ times.
+- *runs*: $`s`$ held as a short stack of immutable sorted arrays, largest at
+  the bottom; a sum pushes the new term as an array, then merges the top two
+  arrays while the top one is at least half the size of the one below. A row
+  is copied each time its array is merged, about $`\log_2`$ of the number of
+  rows times in all, and a new version shares every array it did not merge.
+
+Both treaps descend and climb the path in one loop. An earlier recursive
+version was 3 to 12 times slower, from the arrays each recursive call
+passes.
 
 | Sums | Rows each | Rows in $`s`$ | Arrays | Persistent treap | Mutable treap | Runs |
 |---|---|---|---|---|---|---|
-| 2,000 | 1 | 1,404 | 2.33 | 0.97 | 0.86 | 2.47 |
-| 20,000 | 1 | 10,534 | 142.9 | 13.5 | 10.9 | 28.5 |
-| 5,000 | 8 | 18,580 | 78.0 | 25.2 | 21.8 | 8.7 |
-| 2,000 | 32 | 27,932 | 52.8 | 41.5 | 36.2 | 5.7 |
-| 60 | 1,000 | 26,268 | 1.88 | 32.7 | 28.5 | 1.38 |
-| 2 | 50,000 | 39,674 | 0.23 | 32.8 | 28.5 | 0.30 |
+| 2,000 | 1 | 1,404 | 2.32 | 0.29 | 0.13 | 2.44 |
+| 20,000 | 1 | 10,534 | 142.7 | 4.38 | 2.04 | 28.5 |
+| 5,000 | 8 | 18,580 | 78.2 | 5.96 | 3.18 | 8.60 |
+| 2,000 | 32 | 27,932 | 52.8 | 9.41 | 5.22 | 5.63 |
+| 60 | 1,000 | 26,268 | 1.86 | 7.08 | 3.02 | 1.38 |
+| 2 | 50,000 | 39,674 | 0.24 | 6.43 | 2.38 | 0.30 |
 
-A treap costs 300 to 700 ns a monomial, a pointer followed at each of its
-$`O(\log n)`$ levels, against a few nanoseconds a row for a merge: it wins
-only when each term adds a single monomial, and is 17 to 140 times slower
-than arrays when terms are large. Persistence adds 13 to 24% to it. Runs are
-never more than about a third slower than arrays; over thousands of terms of
-8 or 32 rows they are 9 times faster than arrays and 3 to 7 times faster than
-the treap, and over a few large terms about as fast as arrays. At one row a
-term their cost is the list of runs each version copies. None of these is the
-representation yet.
+A treap's cost is per monomial added, whatever the size of the terms:
+115 to 220 ns persistent, 40 to 100 ns mutable, a dependent memory read at
+each of its $`O(\log n)`$ levels. Arrays cost a copy of $`s`$ per sum, about
+1.4 ns a row, so they gain on the treap as terms grow larger and fewer: once a
+term is about as large as $`s`$, copying both once is cheaper than inserting
+one at a time. Of the three that keep every version valid, the persistent
+treap is fastest up to 8 rows a term, runs from 32 rows, and with a few very
+large terms arrays and runs. None of these is the representation yet.
 
 **Inside `numba.njit`** (§3), the same loop run as Python and compiled, over
 random ANFs:
