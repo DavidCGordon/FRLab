@@ -200,6 +200,57 @@ pairs, as products over few variables are (an 8-bit register's equations are
 over 8 state bits); sorting is up to 2.6 times faster when most pairs
 survive. Neither is in `multiply` yet.
 
+**Ordered structures, measured on one stream.** A product, and a sum read
+only at the end, both toggle a stream of monomials into an accumulator that
+is read back in graded order. On such streams (one word; ns per monomial),
+every structure that keeps its contents in order as they arrive was slower
+than collecting them and sorting:
+
+| Stream | Length | Rows at the end | Sort | Hash table | Treap | AVL | B+, leaves of 128 | B+, leaves of 16, scanned |
+|---|---|---|---|---|---|---|---|---|
+| product, 8 variables | 1,728 | 126 | 7.9 | 2.8 | 17.6 | 18.1 | 31.9 | 34.0 |
+| product, 16 variables | 134,680 | 26,706 | 37.7 | 18.2 | 75.6 | 69.7 | 63.3 | 55.4 |
+| product, 64 variables | 302,356 | 282,126 | 37.3 | 76.3 | 113.6 | 103.1 | 75.4 | 113.8 |
+| sum, 64 variables | 200,000 | 66,220 | 40.5 | 46.8 | 94.2 | 82.0 | 72.1 | 65.3 |
+
+All are mutable, reuse freed space, and run as one loop with no calls taking
+arrays. The trees are one per degree, as is the treap (a search tree whose
+hashed priorities only balance it); the AVL tree is the shallower of the two
+and no faster. The B+ variants hold sorted leaves of up to $`B`$ monomials,
+shifted by `memmove` (plain loops were slower), under a sorted directory of
+each leaf's first monomial; "scanned" counts a leaf's monomials before the
+new one with a branch-free loop instead of a binary search. Each insertion in
+every one of them is a chain of comparisons whose outcomes the processor
+cannot predict, about 20 to 100 ns, where a sort streams. They pay only where
+the order is needed between insertions.
+
+**Over few variables, dense vectors.** If $`f`$ and $`g`$ use $`v`$ variables
+in all, with mask $`\mu`$, the BMI2 instruction `pext` maps each monomial
+to a $`v`$-bit index ($`m \mapsto \mathrm{pext}(m, \mu)`$) and `pdep` maps
+it back, so a polynomial is a vector of $`2^v`$ coefficient bits and a sum is
+an XOR of vectors. A product can toggle one parity byte per pair at that
+index, with no search, in 0.4 to 2.1 ns a pair on the streams above. Or it
+can use the Möbius transform $`M`$ over GF(2), which maps the coefficient
+vector to the truth table and is its own inverse: the truth table of a
+product is the AND of the truth tables, so $`fg = M(M(f) \wedge M(g))`$, at
+$`O(v \, 2^v / 64)`$ word operations whatever the number of terms. Against
+`multiply` (µs; random monomials of degree up to 6; the per-pair column
+leaves out reading the rows back):
+
+| Variables | Pairs | Rows in the result | `multiply` | Parity byte per pair | Möbius |
+|---|---|---|---|---|---|
+| 8 | 2,728 | 136 | 23.9 | 0.9 | 1.0 |
+| 12 | 34,608 | 1,994 | 971.9 | 8.9 | 3.8 |
+| 16 | 5,460 | 3,438 | 54.6 | 2.8 | 13.8 |
+| 16 | 347,904 | 31,174 | 13,049 | 82.8 | 47.5 |
+| 20 | 2,738,584 | 361,474 | 115,634 | 1,097.5 | 1,079.6 |
+| 24 | 7,207,856 | 1,970,554 | 326,671 | 11,298 | 9,929 |
+
+The table holds $`2^v`$ bits or bytes whatever the polynomial, so this fits
+polynomials over a few dozen variables at most; the equations of a register
+attack are over its state bits, 8 for the 8-bit CMPR. None of this is in
+`multiply` yet.
+
 **A product with one monomial keeps most of the order.** Let $`m`$ be the
 monomial. For rows $`t`$ and $`t'`$ disjoint from $`m`$,
 $`\deg(t \vee m) = \deg t + \deg m`$, and the symmetric difference of
