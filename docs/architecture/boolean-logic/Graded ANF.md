@@ -108,8 +108,8 @@ test `test_the_kernels_run_inside_a_users_numba_function` does it.
 |---|---|---|
 | `normalize(rows)` | The polynomial a list of monomials sums to: a counting sort by degree, a sort within each degree (below), then each run of equal rows kept once if its length is odd | $`O(n \log n)`$ row comparisons |
 | `add(a, a_starts, b, b_starts)` | The sum: each degree's rows merged, equal rows cancelling | $`O(\lvert a \rvert + \lvert b \rvert)`$ |
-| `multiply(a, b)` | The product: every pair ORed, then `normalize` | $`O(\lvert a \rvert \lvert b \rvert \log)`$ |
-| `multiply_monomial(terms, m)` | The product with one monomial: each row ORed with $`m`$, then `normalize` (rows can collide, as $`x_0 \cdot (x_0 + x_1 x_0)`$ shows) | $`O(n \log n)`$ |
+| `multiply(a, b)` | The product: every pair ORed, each OR inserted into a sorted array while the product is small, and all of them `normalize`d at once above that (below) | $`O(\lvert a \rvert \lvert b \rvert \log)`$ |
+| `multiply_monomial(terms, m)` | The product with one monomial: the rows disjoint from $`m`$ ORed with it in place, the rest ORed, `normalize`d and added (below) | $`O(n + k \log k)`$, $`k`$ rows meeting $`m`$ |
 | `find(terms, starts, m)` | The row of $`m`$, or $`-1`$: a binary search inside degree $`\deg m`$ only | $`O(\log n)`$ |
 | `evaluate(terms, point)` | The value where the variables in the bitset `point` are 1: the parity of the rows with no bit outside `point` | $`O(n)`$ |
 | `assign(terms, zeros, ones)` | The polynomial with the variables in `zeros` set to 0 and those in `ones` set to 1: rows meeting `zeros` dropped, `ones` cleared from the rest, then `normalize` | $`O(n \log n)`$ |
@@ -138,6 +138,64 @@ moved into their degrees and sorted as plain words; everything else
 merge-sorts an index of the rows, which moves no row until the end. Moving
 wider rows during a merge sort, rather than an index, was slower still at
 every size measured (21 ms at 133,333 rows of 3 words).
+
+**Products: insertion or sort.** A product of $`p`$ pairs of monomials can
+be built two ways: OR every pair into a list and `normalize` it, or keep the
+product sorted as it grows, finding each OR's place by binary search (the
+grading decides the degree; within it, $`\lceil \log_2 n \rceil`$ row
+comparisons) and there either cancelling an equal row or inserting the OR.
+The search is cheap; the cost of insertion is moving every row after the
+place by one, which is $`O(p^2)`$ row moves in all. `move_rows` and
+`move_items` do each move as one `llvm.memmove` of the block, the copy the
+processor does fastest; written as a loop over the rows, the same insertion
+was 8 to 17 times slower, because numba does not turn that loop into a
+`memmove`. With `memmove`, insertion wins on small products and sorting on
+large ones (Zen 5; random monomials of degree 1 to 3, times in µs):
+
+| Pairs | 1 word: insert | 1 word: sort | 3 words: insert | 3 words: sort |
+|---|---|---|---|---|
+| 16 | 0.82 | 1.13 | 0.87 | 1.23 |
+| 144 | 1.99 | 3.14 | 2.48 | 3.63 |
+| 256 / 224 | 3.72 | 5.18 | 4.11 | 5.10 |
+| 324 / 360 | 4.91 | 6.56 | 7.99 | 7.88 |
+| 528 | 9.54 | 7.35 | 14.53 | 11.67 |
+| 2,016 / 2,208 | 92.8 | 22.4 | 190 | 53.7 |
+
+The crossover is near 450 pairs at one or two words and near 350 at three.
+
+So `multiply` inserts while $`p \cdot (\text{words} + 1) \le`$
+`INSERT_PAIR_WORDS` = 768, that is up to 384, 256 and 192 pairs at one, two
+and three words, below the crossover at every width, and sorts above it. A treap held in arrays, which inserts with no moves at all, and a
+tree of sorted blocks were both slower than sorting at every size measured.
+
+**A product with one monomial keeps most of the order.** Let $`m`$ be the
+monomial. For rows $`t`$ and $`t'`$ disjoint from $`m`$,
+$`\deg(t \vee m) = \deg t + \deg m`$, and the symmetric difference of
+$`t \vee m`$ and $`t' \vee m`$ is that of $`t`$ and $`t'`$, since $`m`$ meets
+neither. So the map $`t \mapsto t \vee m`$ keeps the graded order on the rows
+disjoint from $`m`$, and keeps them distinct: those rows stay sorted with no
+comparison, and `starts` shifts by $`\deg m`$. Only the rows that meet $`m`$
+can collide with each other or with the rest; they are sorted on their own and
+added to the first part with `add`. Against ORing every row and sorting them
+all (times in µs):
+
+| Rows | Words | Few rows meet $`m`$ | Sort all | Most rows meet $`m`$ | Sort all |
+|---|---|---|---|---|---|
+| 20 | 1 | 0.79 | 1.23 | 1.50 | 1.35 |
+| 92 | 1 | 1.12 | 2.50 | 2.68 | 2.54 |
+| 2,444 | 1 | 5.66 | 24.0 | 27.4 | 30.2 |
+| 3,278 | 3 | 11.2 | 74.8 | 79.8 | 88.7 |
+
+When few rows meet $`m`$ it is 1.5 to 6.7 times faster; when most do, it
+costs up to a quarter more below 100 rows, for the extra `add`, and is about a
+tenth faster from a few thousand rows.
+
+**Rows are copied word by word.** Assigning a row as a slice
+(`terms[k] = rows[i]`) makes numba build two array views and a general copy
+between them; the inline `copy_row` is a loop over the row's words, plain
+loads and stores. In `add`, the loop made a sum of two polynomials of 1,000
+one-word rows 2.3 times faster (7.2 µs to 3.1 µs), and of 10,000 three-word
+rows 1.9 times faster (74 µs to 40 µs). Every row copy in the kernels uses it.
 
 **A list of polynomials as one array.** `reduce_by` and `assign_each` take a
 list of polynomials as `rows`, their `terms` concatenated, and `offsets`, with
@@ -315,6 +373,20 @@ On the operations alone, over random polynomials of up to 130 variables, the
 graded kernels make a product 7 to 10 times faster than frozensets of
 frozensets, a product with one monomial 2 to 4 times, the leading monomial 60
 to 500 times, and a sum about the same.
+
+**Insertion products, order-keeping monomial products and word-by-word row
+copies** (§2), against `f8926d7`, the commit before them: the Gröbner store
+gained most, as its reduction multiplies a basis element by a monomial at
+every step. No benchmark of the 29 compared was slower.
+
+| Benchmark | Before | After | Change |
+|---|---|---|---|
+| `equations.insert_equations[groebner_cmpr_8]` | 338.0 ms | 287.4 ms | −15% |
+| `equations.reduce_nonlinear[groebner]` | 334.4 ms | 289.8 ms | −13% |
+| `attacks.raa[groebner]` | 316.1 ms | 299.9 ms | −5% |
+| `attacks.raa[split_groebner]` | 361.0 ms | 344.9 ms | −4% |
+| `boolean.anf_arithmetic` | 2.7 ms | 2.5 ms | −6% |
+| `boolean.annihilator_pairs[majority_7_gaussian]` | 53.8 ms | 50.6 ms | −6% |
 
 **Inside `numba.njit`** (§3), the same loop run as Python and compiled, over
 random ANFs:

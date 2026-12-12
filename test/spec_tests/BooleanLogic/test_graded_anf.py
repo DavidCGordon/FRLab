@@ -20,6 +20,8 @@ from FRLab.BooleanLogic.GradedANF import (
     assign_each,
     bitset,
     multiply,
+    multiply_monomial,
+    normalize,
     reduce_by,
 )
 
@@ -110,6 +112,41 @@ def test_reduction_cancels_the_leading_monomial_by_the_first_divisor():
     # a constant is not reduced further
     one = GradedANF.one()
     assert GradedANF.from_arrays(*reduce_by(one.terms, one.starts, rows, offsets, leads)).is_one()
+
+
+@pytest.mark.parametrize("words", [1, 3])
+def test_products_small_and_large_match_sorting_every_pair(words):
+    # multiply inserts each pair's OR into a sorted array while the product is
+    # small and sorts them all at once above INSERT_PAIR_WORDS; both must give
+    # the normal form of the full list of ORs, cancellations included
+    rng = random.Random(10 + words)
+    variables = 64 * words
+    for _ in range(150):
+        pool = rng.sample(range(variables), 9)
+        a, b = (GradedANF([rng.sample(pool, rng.randint(0, 4)) for _ in range(rng.randint(0, 40))], words)
+                for _ in range(2))
+        ors = (a.terms[:, None, :] | b.terms[None, :, :]).reshape(-1, words)
+        expected = GradedANF.from_arrays(*normalize(ors.copy()))
+        product = GradedANF.from_arrays(*multiply(a.terms, b.terms))
+        assert product == expected
+        assert np.array_equal(product.starts, expected.starts)
+
+
+@pytest.mark.parametrize("words", [1, 3])
+def test_a_product_with_one_monomial_matches_the_general_product(words):
+    # multiply_monomial keeps the rows disjoint from the monomial in place and
+    # sorts only the rest; it must give exactly what sorting every product gives
+    rng = random.Random(words)
+    variables = 64 * words
+    for _ in range(200):
+        # few variables, so that the monomial often meets rows and products cancel
+        pool = rng.sample(range(variables), 10)
+        poly = GradedANF([rng.sample(pool, rng.randint(0, 4)) for _ in range(rng.randint(0, 60))], words)
+        monomial = GradedANF([rng.sample(pool, rng.randint(0, 3))], words)
+        expected = GradedANF.from_arrays(*multiply(poly.terms, monomial.terms))
+        product = GradedANF.from_arrays(*multiply_monomial(poly.terms, monomial.terms[0]))
+        assert product == expected
+        assert np.array_equal(product.starts, expected.starts)
 
 
 def test_assigning_values_in_each_of_a_list_matches_assigning_one_at_a_time():

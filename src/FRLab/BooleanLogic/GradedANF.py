@@ -35,7 +35,9 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Self
 
 import numpy as np
+from llvmlite import ir
 from numba import njit, types
+from numba.core import cgutils
 from numba.extending import intrinsic
 
 if TYPE_CHECKING:
@@ -55,6 +57,48 @@ def popcount(typingctx, word):
     return signature, codegen
 
 
+def _byte_pointer(builder, data, index, size):
+    """The address of item `index` of `size` bytes from `data`, as an i8*."""
+    base = builder.ptrtoint(data, ir.IntType(64))
+    return builder.inttoptr(builder.add(base, builder.mul(index, size)), ir.IntType(8).as_pointer())
+
+
+def _memmove(builder, to, frm, nbytes):
+    i8p = ir.IntType(8).as_pointer()
+    move = builder.module.declare_intrinsic("llvm.memmove", [i8p, i8p, ir.IntType(64)])
+    builder.call(move, [to, frm, nbytes, ir.Constant(ir.IntType(1), 0)])
+
+
+@intrinsic
+def move_rows(typingctx, array, to, frm, count):
+    """Move rows `frm` to `frm + count - 1` of a C-contiguous 2-D array to start at row `to`: one `llvm.memmove`."""
+    signature = types.void(array, types.int64, types.int64, types.int64)
+
+    def codegen(context, builder, sig, args):
+        ary = context.make_array(sig.args[0])(context, builder, args[0])
+        row = cgutils.unpack_tuple(builder, ary.strides, 2)[0]
+        _memmove(builder, _byte_pointer(builder, ary.data, args[1], row),
+                 _byte_pointer(builder, ary.data, args[2], row), builder.mul(args[3], row))
+        return context.get_dummy_value()
+
+    return signature, codegen
+
+
+@intrinsic
+def move_items(typingctx, array, to, frm, count):
+    """Move items `frm` to `frm + count - 1` of a contiguous 1-D array to start at `to`: one `llvm.memmove`."""
+    signature = types.void(array, types.int64, types.int64, types.int64)
+
+    def codegen(context, builder, sig, args):
+        ary = context.make_array(sig.args[0])(context, builder, args[0])
+        item = cgutils.unpack_tuple(builder, ary.strides, 1)[0]
+        _memmove(builder, _byte_pointer(builder, ary.data, args[1], item),
+                 _byte_pointer(builder, ary.data, args[2], item), builder.mul(args[3], item))
+        return context.get_dummy_value()
+
+    return signature, codegen
+
+
 # ── Kernels on the arrays ────────────────────────────────────────────────────
 #
 # Each takes and returns `terms` and `starts` as described in the module
@@ -70,6 +114,18 @@ def row_degree(terms, i):
     for w in range(terms.shape[1]):
         total += popcount(terms[i, w])
     return total
+
+
+@njit(inline="always")
+def copy_row(dst, k, src, i):
+    """Row `i` of `src` into row `k` of `dst`, word by word.
+
+    A loop over the words compiles to plain loads and stores; assigning the
+    row as a slice (`dst[k] = src[i]`) builds array views, and measured 1.5 to
+    2.7 times slower in `add`.
+    """
+    for w in range(src.shape[1]):
+        dst[k, w] = src[i, w]
 
 
 @njit(inline="always")
@@ -116,7 +172,7 @@ def _cancel_pairs(rows):
         while j < count and compare_rows(rows, i, rows, j) == 0:
             j += 1
         if (j - i) % 2 == 1:
-            terms[k] = rows[i]
+            copy_row(terms, k, rows, i)
             degrees[k] = row_degree(rows, i)
             k += 1
         i = j
@@ -195,7 +251,7 @@ def normalize(rows):
         while j < count and compare_rows(rows, order[i], rows, order[j]) == 0:
             j += 1
         if (j - i) % 2 == 1:
-            terms[kept] = rows[order[i]]
+            copy_row(terms, kept, rows, order[i])
             kept_degrees[kept] = degrees[order[i]]
             kept += 1
         i = j
@@ -221,19 +277,19 @@ def add(a_terms, a_starts, b_terms, b_starts):
                 i += 1
                 j += 1
             elif order < 0:
-                terms[k] = a_terms[i]
+                copy_row(terms, k, a_terms, i)
                 i += 1
                 k += 1
             else:
-                terms[k] = b_terms[j]
+                copy_row(terms, k, b_terms, j)
                 j += 1
                 k += 1
         while i < i_end:
-            terms[k] = a_terms[i]
+            copy_row(terms, k, a_terms, i)
             i += 1
             k += 1
         while j < j_end:
-            terms[k] = b_terms[j]
+            copy_row(terms, k, b_terms, j)
             j += 1
             k += 1
         starts[d + 1] = k
@@ -244,10 +300,60 @@ def add(a_terms, a_starts, b_terms, b_starts):
     return terms[:k].copy(), starts[:top + 1].copy()
 
 
+# A product of up to this many pairs, weighted by the row width plus one, is
+# built by inserting each pair's OR into a sorted array; a larger one sorts
+# all the ORs at once (docs/architecture/boolean-logic/Graded ANF.md §2).
+INSERT_PAIR_WORDS = 768
+
+
+@njit(cache=True)
+def _multiply_by_insertion(a_terms, b_terms):
+    """The product, each pair's OR inserted in order: found by binary search, and
+    inserted, or cancelled against an equal monomial, by one `memmove` of the rows after it."""
+    width = a_terms.shape[1]
+    capacity = a_terms.shape[0] * b_terms.shape[0] + 1
+    terms = np.empty((capacity, width), np.uint64)
+    degrees = np.empty(capacity, np.int64)
+    new = np.empty((1, width), np.uint64)
+    size = 0
+    for i in range(a_terms.shape[0]):
+        for j in range(b_terms.shape[0]):
+            degree = 0
+            for w in range(width):
+                new[0, w] = a_terms[i, w] | b_terms[j, w]
+                degree += popcount(new[0, w])
+            low, high = 0, size
+            while low < high:
+                middle = (low + high) >> 1
+                if degrees[middle] < degree or (degrees[middle] == degree
+                                                and compare_rows(terms, middle, new, 0) < 0):
+                    low = middle + 1
+                else:
+                    high = middle
+            if low < size and degrees[low] == degree and compare_rows(terms, low, new, 0) == 0:
+                move_rows(terms, low, low + 1, size - low - 1)
+                move_items(degrees, low, low + 1, size - low - 1)
+                size -= 1
+            else:
+                move_rows(terms, low + 1, low, size - low)
+                move_items(degrees, low + 1, low, size - low)
+                copy_row(terms, low, new, 0)
+                degrees[low] = degree
+                size += 1
+    return terms[:size].copy(), _starts_of(degrees, size)
+
+
 @njit(cache=True)
 def multiply(a_terms, b_terms):
-    """The product of two polynomials: every pair of monomials ORed, then normalized."""
+    """The product of two polynomials: every pair of monomials ORed, and the ORs put in order.
+
+    Small products insert each OR into a sorted array as it is formed; larger
+    ones collect them all and `normalize` them, where moving rows to insert
+    would cost more than sorting.
+    """
     width = a_terms.shape[1]
+    if a_terms.shape[0] * b_terms.shape[0] * (width + 1) <= INSERT_PAIR_WORDS:
+        return _multiply_by_insertion(a_terms, b_terms)
     rows = np.empty((a_terms.shape[0] * b_terms.shape[0], width), np.uint64)
     k = 0
     for i in range(a_terms.shape[0]):
@@ -260,12 +366,45 @@ def multiply(a_terms, b_terms):
 
 @njit(cache=True)
 def multiply_monomial(terms, monomial):
-    """The product of a polynomial and one monomial, a bitset of the same width."""
-    rows = terms.copy()
-    for i in range(rows.shape[0]):
-        for w in range(rows.shape[1]):
-            rows[i, w] |= monomial[w]
-    return normalize(rows)
+    """The product of a polynomial and one monomial $`m`$, a bitset of the same width.
+
+    The rows $`t`$ that share no variable with $`m`$ keep their order: for two
+    of them, $`t \\vee m`$ and $`t' \\vee m`$ differ in degree by what $`t`$
+    and $`t'`$ do, and in the same variables, so they compare as $`t`$ and
+    $`t'`$ do (docs/architecture/boolean-logic/Graded ANF.md §2). They are
+    already in place, with no search and no sort. Only the rows that meet
+    $`m`$ (whose degree drops) are sorted, and the two parts are merged, the
+    merge cancelling products that coincide.
+    """
+    count, width = terms.shape
+    degree = 0
+    for w in range(width):
+        degree += popcount(monomial[w])
+    kept = np.empty((count, width), np.uint64)
+    kept_degrees = np.empty(count, np.int64)
+    met = np.empty((count, width), np.uint64)
+    n_kept = 0
+    n_met = 0
+    for i in range(count):
+        meets = False
+        for w in range(width):
+            if terms[i, w] & monomial[w]:
+                meets = True
+                break
+        if meets:
+            for w in range(width):
+                met[n_met, w] = terms[i, w] | monomial[w]
+            n_met += 1
+        else:
+            for w in range(width):
+                kept[n_kept, w] = terms[i, w] | monomial[w]
+            kept_degrees[n_kept] = row_degree(terms, i) + degree
+            n_kept += 1
+    kept_starts = _starts_of(kept_degrees, n_kept)
+    if n_met == 0:
+        return kept[:n_kept].copy(), kept_starts
+    met_terms, met_starts = normalize(met[:n_met].copy())
+    return add(kept[:n_kept], kept_starts, met_terms, met_starts)
 
 
 @njit(cache=True)
