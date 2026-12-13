@@ -31,7 +31,12 @@ See `docs/architecture/registers/Bijective Register Synthesis.md` for the full d
 including the proof that the update map is a bijection exactly when the discarded
 bit occurs in f as a lone linear term.
 """
+import numpy as np
+from numba import njit
+
 from FRLab.BooleanLogic import AND, CONST, NOT, VAR, XOR
+
+from FRLab.Tools.RegisterSynthesis.lfsrSynthesis import _bit_array
 
 
 def KMP_table(seq):
@@ -130,41 +135,181 @@ def _BM_NL_bijective(seq):
         len(seq) >= 2 this cannot happen; for len(seq) == 1 the loop body never
         runs and the error is raised immediately.
     """
-    for m in range(1, len(seq)):
-        # d[t] must be determined by the window that survives the shift
-        table = {}
+    bits = _bit_array(seq)
+    m, ones = _bijective_table(bits)
+    if m == 0:
+        raise ValueError(f"No bijective register found for a sequence of length {len(seq)}")
+
+    # B = XOR of the minterms selecting the windows where d == 1, in the order
+    # the windows first occur. Window position j is state bit j+1, since the
+    # window drops the discarded bit.
+    bits = bits.tolist()
+    minterms = []
+    for t in ones.tolist():
+        window = bits[t + 1:t + m]
+        if not window:
+            minterms.append(CONST(1))
+        else:
+            minterms.append(AND(*[
+                VAR(j + 1) if bit else NOT(VAR(j + 1))
+                for j, bit in enumerate(window)
+            ]))
+
+    return m, XOR(VAR(0), *minterms)
+
+
+@njit(cache=True)
+def _bijective_table(seq):
+    """The least consistent length of `_BM_NL_bijective`, and where its table is 1.
+
+    For each length m in turn the windows w[t] = seq[t+1 .. t+m-1] are entered
+    in a hash table, each under the position where it first occurs, with a
+    later occurrence compared bit by bit with the one found before its target
+    is compared: a hash only chooses where to look, so two windows are taken
+    as equal only when they are. The hash of a window is read from prefix
+    hashes of the sequence, at the same cost for every m.
+
+    :param seq: The sequence, one bit to a byte.
+    :type seq: numpy.ndarray
+    :return: The length, and the positions t where a window first occurs with
+        target d[t] = 1, in increasing order; 0 and an empty array when no
+        length below `len(seq)` is consistent.
+    :rtype: tuple[int, numpy.ndarray]
+    """
+    N = seq.shape[0]
+    base = np.uint64(0x9E3779B97F4A7C15)
+    mix = np.uint64(0xD6E8FEB86659FD93)
+    # prefix[i] is the hash of seq[:i]; the hash of seq[a:b] is prefix[b] - prefix[a] base^(b - a)
+    prefix = np.empty(N + 1, np.uint64)
+    prefix[0] = 0
+    for i in range(N):
+        prefix[i + 1] = prefix[i] * base + np.uint64(seq[i]) + np.uint64(1)
+    size = 4
+    shift = 62
+    while size < 2 * N:
+        size *= 2
+        shift -= 1
+    slots = np.empty(size, np.int64)
+    ones = np.empty(N, np.int64)
+    power = np.uint64(1)
+    for m in range(1, N):
+        slots[:] = -1
+        found = 0
         consistent = True
-        for t in range(len(seq) - m):
-            window = tuple(seq[t + 1:t + m])
+        for t in range(N - m):
+            key = prefix[t + m] - prefix[t + 1] * power
+            slot = np.int64((key * mix) >> np.uint64(shift))
             d = seq[t + m] ^ seq[t]
-
-            if window in table and table[window] != d:
-                # this window already demanded the other value, so no B can
-                # satisfy both positions at this length
-                consistent = False
+            while True:
+                earlier = slots[slot]
+                if earlier < 0:
+                    slots[slot] = t
+                    if d:
+                        ones[found] = t
+                        found += 1
+                    break
+                same = True
+                for j in range(1, m):
+                    if seq[earlier + j] != seq[t + j]:
+                        same = False
+                        break
+                if same:
+                    # this window already demanded a value: no B gives both
+                    # positions theirs at this length unless the two agree
+                    if (seq[earlier + m] ^ seq[earlier]) != d:
+                        consistent = False
+                    break
+                slot = (slot + 1) & (size - 1)
+            if not consistent:
                 break
-            table[window] = d
+        if consistent:
+            return m, ones[:found].copy()
+        power *= base
+    return 0, np.empty(0, np.int64)
 
-        if not consistent:
-            continue
 
-        # B = XOR of the minterms selecting the windows where d == 1. Window
-        # position j is state bit j+1, since the window drops the discarded bit.
-        minterms = []
-        for window, d in table.items():
-            if not d:
-                continue
-            if not window:
-                minterms.append(CONST(1))
+@njit(cache=True)
+def _repeated_suffix(seq, n):
+    """The length of the longest suffix of `seq[:n]` that also ends at an earlier position.
+
+    It is ``max(KMP_table(seq[:n][::-1]))``, computed in place: entry i of the
+    reversed prefix is ``seq[n - 1 - i]``.
+    """
+    table = np.empty(n, np.int64)
+    table[0] = 0
+    longest = 0
+    pref_len = 0
+    for idx in range(1, n):
+        while pref_len > 0 and seq[n - 1 - pref_len] != seq[n - 1 - idx]:
+            pref_len = table[pref_len - 1]
+        if seq[n - 1 - pref_len] == seq[n - 1 - idx]:
+            pref_len += 1
+        table[idx] = pref_len
+        longest = max(longest, pref_len)
+    return longest
+
+
+@njit(cache=True)
+def _nl_steps(seq, start, stop, m, k, at, length, count):
+    """Positions `start` to `stop - 1` of the default search of `BM_NL`.
+
+    The feedback is CONST(seq[0]) XOR its minterms, and minterm j, added at
+    position at[j] with frame length length[j], is 1 on a frame exactly when
+    the frame's most recent length[j] bits are those that preceded at[j]. So
+    the prediction at position n is seq[0] plus the number of j for which
+    seq[n - i] = seq[at[j] - i] for i = 1 .. length[j], modulo 2, and the
+    function itself is not needed to run the search: it is built afterwards
+    from `at` and `length`.
+
+    :param m: The frame length so far.
+    :param k: The counter that withholds the next growth of the frame.
+    :param at: The positions of the corrections so far; filled in from `count`.
+    :param length: The frame length of each.
+    :param count: How many there are.
+    :return: `m`, `k` and `count` after the steps.
+    """
+    for n in range(start, stop):
+        predicted = seq[0]
+        for j in range(count):
+            earlier = at[j]
+            i = 1
+            frame = length[j]
+            while i <= frame and seq[n - i] == seq[earlier - i]:
+                i += 1
+            if i > frame:
+                predicted ^= 1
+        k -= 1
+        if seq[n] != predicted:
+            if m == 0:
+                # base case update
+                k = n
+                m = n
+            elif k < 0:
+                # if the repeated suffix reaches the frame, grow the frame past it
+                s = _repeated_suffix(seq, n)
+                if s > m - 1:
+                    k = s - (m - 1)
+                    m = s + 1
+            at[count] = n
+            length[count] = m
+            count += 1
+    return m, k, count
+
+
+def _add_minterms(h, bits, at, length):
+    """Add to `h` the minterm of each correction: 1 at the frame that preceded it.
+
+    Labels are reversed (VAR(idx) is the bit idx + 1 places back) so that they
+    do not have to be updated when the frame grows.
+    """
+    for n, m in zip(at, length, strict=True):
+        variables = []
+        for idx in range(m):
+            if bits[n-1-idx]:
+                variables.append(VAR(idx))
             else:
-                minterms.append(AND(*[
-                    VAR(j + 1) if bit else NOT(VAR(j + 1))
-                    for j, bit in enumerate(window)
-                ]))
-
-        return m, XOR(VAR(0), *minterms)
-
-    raise ValueError(f"No bijective register found for a sequence of length {len(seq)}")
+                variables.append(NOT(VAR(idx)))
+        h.add_arguments(AND(*variables))
 
 
 def BM_NL(seq, bijective = False):
@@ -235,52 +380,16 @@ def BM_NL(seq, bijective = False):
     if bijective:
         return _BM_NL_bijective(seq)
 
-    # current shift / next jump in NLC
-    k = 0
-    # the nonlinear complexity / frame len
-    m = 0
-
     #h is the current feedback function:
     h = XOR(CONST(seq[0]))
 
-    #n is the current bit:
-    for n in range(len(seq)):
-        target = seq[n]
-
-        frame = seq[n-m:n][::-1]
-        predicted = h.eval(frame)
-
-        #calculate the discrepancy:
-        discrepancy = target ^ predicted
-
-        #decrement k:
-        k -= 1
-
-        if discrepancy:
-
-            #base case update
-            if m == 0:
-                k = n
-                m = n
-
-            # nonunique update/over half update??
-            elif k < 0:
-
-                # if the kmp length jumps, increase register size to accomodate
-                s = max(KMP_table(seq[:n][::-1]))
-                if (s > m-1):
-                    k = s-(m-1)
-                    m = s + 1
-
-            # add new minterm (labels reversed so they don't have to be updated):
-            variables = []
-            for idx in range(m):
-                if seq[n-1-idx]:
-                    variables.append(VAR(idx))
-                else:
-                    variables.append(NOT(VAR(idx)))
-            h.add_arguments(AND(*variables))
-
+    # the search runs compiled (`_nl_steps`): k, the current shift / next jump
+    # in NLC, and m, the nonlinear complexity / frame len, start at 0
+    bits = _bit_array(seq)
+    at = np.empty(len(bits), np.int64)
+    length = np.empty(len(bits), np.int64)
+    m, _, count = _nl_steps(bits, 0, len(bits), 0, 0, at, length, 0)
+    _add_minterms(h, bits.tolist(), at[:count].tolist(), length[:count].tolist())
 
     # relable the function inputs to be accurate
     reverse_labels = {idx: m-1-idx for idx in range(m)}
@@ -320,7 +429,15 @@ def BM_NL_iterator(seq, yield_rate = 1000, yield_corrected = True, bijective = F
             yield _BM_NL_bijective(prefix)
         return
 
-    arr = []
+    # the bits read so far, and the corrections made (`_nl_steps`), in arrays
+    # that double when they fill; there is at most one correction per bit
+    arr = np.zeros(1024, np.uint8)
+    at = np.empty(1024, np.int64)
+    length = np.empty(1024, np.int64)
+    count = 0
+    # how many bits have been read, and how many positions the search has passed
+    read = 0
+    done = 0
     # current shift./jump in NLC
     k = 0
     # the complexity/frame len
@@ -336,55 +453,30 @@ def BM_NL_iterator(seq, yield_rate = 1000, yield_corrected = True, bijective = F
         if n == 0:
             h = XOR(CONST(bit))
 
-        arr.append(bit)
-        target = bit
-
+        if n == arr.shape[0]:
+            arr = np.concatenate((arr, np.zeros(n, np.uint8)))
+            at = np.concatenate((at, np.empty(n, np.int64)))
+            length = np.concatenate((length, np.empty(n, np.int64)))
+        arr[n] = bit
 
         if n % yield_rate == 0:
+            # bring the search up to this bit, which it has not read yet
+            m, k, total = _nl_steps(arr, done, n, m, k, at, length, count)
+            _add_minterms(h, arr, at[count:total].tolist(), length[count:total].tolist())
+            count = total
+            done = n
             if yield_corrected:
                 reverse_labels = {idx: m-1-idx for idx in range(m)}
                 yield m, h.remap_indices(reverse_labels)
             else:
                 yield m, h
+        read = n + 1
 
-
-        #calculate the expected output (evaluate the function)
-        frame = arr[n-m:n][::-1]
-        predicted = h.eval(frame)
-
-        # calculate the discrepancy:
-        discrepancy = target ^ predicted
-        # print(target,expected,d)
-
-        # decrement k:
-        k -= 1
-
-        if discrepancy:
-
-            # base case update
-            if m == 0:
-                k = n
-                m = n
-
-            # nonunique update/over half update??
-            elif k < 0:
-
-                #if the kmp length jumps, increase register size to accomodate
-                s = max(KMP_table(arr[:n][::-1]))
-                if (s > m-1):
-                    k = s-(m-1)
-                    m = s + 1
-
-            # add a new minterm
-            variables = []
-            for idx in range(m):
-                if arr[n-1-idx]:
-                    variables.append(VAR(idx))
-                else:
-                    variables.append(NOT(VAR(idx)))
-            h.add_arguments(AND(*variables))
+    # the bits after the last yield
+    if read > done:
+        m, k, total = _nl_steps(arr, done, read, m, k, at, length, count)
+        _add_minterms(h, arr, at[count:total].tolist(), length[count:total].tolist())
 
     # final yield
     reverse_labels = {idx: m-1-idx for idx in range(m)}
     yield m, h.remap_indices(reverse_labels)
-

@@ -9,7 +9,9 @@ from numba.core import types as nb_types
 from FRLab import FeedbackRegister
 from FRLab.Reporting import format_duration, get_logger
 
-from FRLab.BooleanLogic import BooleanFunction
+from FRLab.BooleanLogic import BooleanANF, BooleanFunction
+
+from FRLab.Compilation import njit
 
 from FRLab.FeedbackFunctions import FeedbackFunction
 
@@ -113,21 +115,31 @@ def _compiled(feedback_fn, multiple):
     return multiple._compiled
 
 
+@njit
+def _sequence(register, function, count):
+    """The function's value on each of the register's next `count` states, its current one first."""
+    return np.array([function(r) for r in register.run(count)], dtype=np.uint8)
+
+
+@njit
+def _sequences(states, function, count):
+    """`_sequence` from each state of a batch register, one per row."""
+    sequences = np.empty((count, len(states)), np.uint8)
+    for t, r in enumerate(states.run(count)):
+        function(r, out=sequences[t])
+    return sequences.T
+
+
 def _sequences_of(feedback_fn, multiple_compiled):
     """``sequences(states, count)`` for `_linear_relation`: the multiple's
     sequence from each state, the states clocked together as a batch."""
     def sequences(states, count):
         if len(states) == 1:
             # one state: a single register, which costs less per clock than a batch of one
-            register = FeedbackRegister(states[0], feedback_fn)
-            return np.array([[multiple_compiled(r._state) for r in register.run(count)]], dtype=np.uint8)
+            return _sequence(FeedbackRegister(states[0], feedback_fn), multiple_compiled, count)[np.newaxis]
         size = feedback_fn.size
         matrix = np.array([[(state >> i) & 1 for i in range(size)] for state in states], dtype=np.uint8)
-        register = FeedbackRegister(matrix, feedback_fn)
-        values = np.empty((count, len(states)), dtype=np.uint8)
-        for t, r in enumerate(register.run(count)):
-            multiple_compiled(r, out=values[t])
-        return values.T
+        return _sequences(FeedbackRegister(matrix, feedback_fn), multiple_compiled, count)
     return sequences
 
 
@@ -245,7 +257,7 @@ def FAA_offline(
             annihilator_LU._update_known_monomials((v,))
 
         eq_gen = SubstitutionEqGenerator(
-            feedback_fn, annihilator, 2**feedback_fn.size
+            feedback_fn, annihilator, 2**feedback_fn.size, anf=True
         )
 
         # have to check ranks, since number of
@@ -269,7 +281,7 @@ def FAA_offline(
 
     # main equation loop
     for t, ann_eq in enumerate(eq_gen): #type: ignore  (to narrow types correctly)
-        ann_eq: BooleanFunction | np.ndarray[tuple[int],np.dtype[np.uint8]]
+        ann_eq: BooleanANF | np.ndarray[tuple[int],np.dtype[np.uint8]]
 
         # don't generate equations for initialization rounds
         if t < init_rounds: continue

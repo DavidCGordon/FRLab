@@ -130,4 +130,5 @@ In the entries below, `C` is a `CMPR` instance and `mp` is a `MonomialProfile` (
 
 - `C.monomial_profiles()` — returns a list of `MonomialProfile` objects, one per bit.
 - `mp.upper()` — the upper bound on the number of monomials.
+- `mp1 + mp2`, `mp1 * mp2` — the sum and product of Propositions 2 to 4. A profile keeps only its maximal terms, in one form, so `==` compares profiles; `mp.terms` reads them as `TermSet`s. The representation is in [Weight Tables](../../architecture/root-counting/Weight%20Tables.md).
 - `BooleanFunction.eval_ANF(profiles)` — evaluate a function symbolically with monomial profiles as inputs, giving the output's profile. Works for any function using only AND, XOR, and CONST(1). The profiles also drive [cube-based equation generation cost estimates](../attacks/Cube%20Equation%20Generation.md), where each profile's degree vector determines the per-monomial cube-sum cost.

@@ -92,12 +92,22 @@ def berlekamp_massey_rows_alone(name, length):
 
 @benchmark("Berlekamp-Massey restricted to bijective registers, on 10,000 bits of the 12-bit CMPR.")
 def berlekamp_massey_bijective():
-    # The bijective fit rescans over every length (lfsrSynthesis.py), so it is
-    # far slower than the plain one: on the 23-bit CMPR's output, whose linear
-    # complexity is about 1,000, it did not finish 2,000 bits in four minutes.
+    # The bijective fit eliminates afresh at every length (lfsrSynthesis.py),
+    # so its cost grows with the length it ends at, 33 here; the next
+    # benchmark ends at 1,001.
     cmpr = targets.cmpr("cmpr12")
     sequence = _output(cmpr, 10_000)
     return same_every_time(lambda: berlekamp_massey(sequence, bijective=True)[0])
+
+
+@benchmark("Berlekamp-Massey restricted to bijective registers, on 2,000 bits of the 23-bit CMPR, "
+           "whose shortest bijective fit there has length 1,001.")
+def berlekamp_massey_bijective_long():
+    sequence = _SOURCES["cmpr_23"][1](2_000)
+
+    def run():
+        assert berlekamp_massey(sequence, bijective=True)[0] == 1001
+    return run
 
 
 @benchmark("Streaming Berlekamp-Massey over 200,000 bits of the 23-bit CMPR, a yield every 1,000.")

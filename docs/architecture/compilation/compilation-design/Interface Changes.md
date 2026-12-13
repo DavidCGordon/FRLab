@@ -27,6 +27,15 @@ runtime of [Architecture](Architecture.md).
   Code outside the compiler reads `_state` in this form: the cube attacks pass
   `state._state` to compiled output functions at every clock. A register that
   holds a batch is new ([below](#a-register-holding-a-batch)).
+- **A bit read through the register is a Python `int`**, where it was a
+  `uint8` scalar of the array: `reg[i]`, each bit of `for bit in reg`, and
+  the value of `BooleanFunction.eval` on a register or an array. This one
+  does change. The values are the same, 0 and 1; arithmetic on them is
+  Python's on integers, where NumPy's on `uint8` scalars wrapped at 256, and
+  it agrees with the same code inside numba
+  ([User Code in Numba](User%20Code%20in%20Numba.md#registers-inside-numba)).
+  A slice `reg[a:b]` and a batch's state `reg[j]` are `uint8` arrays as
+  before.
 - **`compile()` still returns a callable**, now the handle described below, so
   code that calls what `compile()` returned keeps working, such as
   `multiple_compiled(r._state)` in `fast_algebraic_attack`.
@@ -154,11 +163,12 @@ A Python loop over `run()` costs about 2 µs per clock, almost all of it Python
 resuming the generator
 ([Compiled Evaluation](../../registers/Compiled%20Evaluation.md) §2), against
 13.5 ns per clock for a loop of the same kind inside numba
-([Measurements](Measurements.md#calling-an-llvmlite-kernel-from-numba)). Two
-changes cut the cost of coming back to Python; the third way, not coming back
-at all, is [User Code in Numba](User%20Code%20in%20Numba.md). How the three
-compare is recorded in
-[Alternatives and Deferred Work](Alternatives%20and%20Deferred%20Work.md#three-ways-to-return-to-python-less).
+([Measurements](Measurements.md#calling-an-llvmlite-kernel-from-numba)). A
+buffer cuts the cost of coming back to Python; the other way, not coming back
+at all, is [User Code in Numba](User%20Code%20in%20Numba.md). How the two
+compare, and the array methods that were proposed beside them and dropped,
+is recorded in
+[Alternatives and Deferred Work](Alternatives%20and%20Deferred%20Work.md#two-ways-to-return-to-python-less).
 
 ### Buffered `run()`
 
@@ -183,24 +193,6 @@ so it does not. `clock()` also moves the state; treating it like the three
 writes is proposed. A write made directly into the array `_state` (for example
 `reg._state[3] = 1`) cannot be detected, and is documented as unsupported during
 a buffered run.
-
-### Array APIs
-
-**Proposed, names included.** Methods that compute natively and return arrays,
-so that the Python side works on whole arrays at once:
-
-- `reg.states(n)`: the next `n` states as a `uint8` array of `n` rows and
-  `reg.size` columns, row $`t`$ the state after $`t`$ clocks, counting the
-  current state as row 0 as `run(n)` does;
-- `reg.keystream(n, f)`: `n` output bits of the compiled output function `f`,
-  one per state;
-- `reg.blocks(n, size=65536)`: the same $`n`$ states, yielded as arrays of at most
-  `size` rows, which bounds memory. A run of $`10^8`$ states of a 64-bit
-  register is 6.4 GB one byte per cell and about 800 MB packed into 64-bit words.
-
-All three are the run-into-buffer driver called from Python. Writing states
-needs a cell-exact strategy and writing output bits does not, by
-[the observation rule](Layouts%20and%20Observation.md#the-observation-rule).
 
 ## The numba function types go
 
@@ -264,10 +256,10 @@ Found by searching `src/` and `test/` for `_compiled` and for calls of
 | `FeedbackRegister._period_compiled_unsafe`, `_period_compiled_safe` (396–400, 417–421) | pass `_compiled_inplace` to the numba loops | pass the handle to the period drivers in `Compilation` |
 | `BooleanFunction.compile` (`BooleanFunction.py` 1170–1198) | builds `_compiled` with `njit(parallel=True)` and returns it | builds a `CompiledFunction` handle and returns it |
 | `BooleanFunction._generate_JSON_entry` (1632–1633) | drops `_compiled` | drops the handle |
-| `cube_attacks.access_fns` (`cube_attacks.py` 76–79, 85, 99, 123, 137) | compiles the register's function and the output function if `_compiled` is `None`, then calls `output_fn._compiled(state._state)` at every state of `register.run` | calls the handle; `reg.keystream` (proposed above) could replace the loop |
+| `cube_attacks.access_fns` (`cube_attacks.py` 76–79, 85, 99, 123, 137) | compiles the register's function and the output function if `_compiled` is `None`, then calls `output_fn._compiled(state._state)` at every state of `register.run` | as implemented, numba loops calling `f(r)` over `run`, on one register or on a batch of a cube's assignments |
 | `CubeEqGenerator` (`CubeEqGenerator.py` 153–154, 193–256) | passes what `compile()` returns into the numba loops `update_states` and `update_evals`, typed by the function types above | `F(states)` and `f(states)` on $`m \times n`$ arrays |
-| `keystream_verifier` (`GuessSolver.py` 73) | chooses `run(compiled=…)` by whether `_compiled` is `None`; evaluates the output with the uncompiled `eval` at every state | unchanged |
-| `FAA_offline` (`fast_algebraic_attack.py` 228–244, 300) | calls `feedback_fn.compile()`, and calls what `multiple.compile()` returned on `r._state` at every state | unchanged |
+| `keystream_verifier` (`GuessSolver.py` 73) | chooses `run(compiled=…)` by whether `_compiled` is `None`; evaluates the output with the uncompiled `eval` at every state | as implemented, when the update is compiled, a numba loop calling `f(r)` over `run` that stops at the first bit that differs; unchanged otherwise |
+| `FAA_offline` (`fast_algebraic_attack.py` 228–244, 300) | calls `feedback_fn.compile()`, and calls what `multiple.compile()` returned on `r._state` at every state | as implemented, numba loops calling the multiple's handle on what `run` yields, of one register or a batch |
 | `generate_resolvent_example` (`ResolventSolving.py` 112–118) | compiles the XOR of each bit's chaining terms and calls it on `state._state` at every state, after `cmpr.fn.compile()` | unchanged |
 | `DLP_brute_force` (`AlgClosure/DLP.py` 21), `NumberTheory.py` 197 | call `M.compile()` on an MPR, then `run` | unchanged |
 | `test_optimization.py` 254 | `fn._compiled(state)` | unchanged: the handle is callable |
@@ -275,9 +267,7 @@ Found by searching `src/` and `test/` for `_compiled` and for calls of
 | `test_gate_encodings.py` 77, 86; `test_tseytin_fusion.py` 258 | call what `BooleanFunction.compile()` returned | unchanged |
 | [Compiling the Update](../../../getting-started/basics/Compiling%20the%20Update.md) | says `fn.compile()` compiles with numba | text revised when the backend changes |
 
-## Still proposed
-
-- The array APIs and their names.
+## What is decided
 
 Approved: the handle classes and their calls, as in the tables above; merging
 `_compiled_inplace` into `_compiled`, with `out=` in place of a separate

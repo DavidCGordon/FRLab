@@ -840,6 +840,25 @@ the ints already and are only sorted, which is what the Gröbner store's
 linear equations need (compacting them and moving them back cost
 `insert_equations[groebner_linear_32]` 3%).
 
+**Substitution, listing and reading a sum.** `compose(inputs)` puts a
+polynomial in for each variable. A monomial's image is the product of its
+variables' images, so the monomials are taken in lexicographic order of their
+variables' keys: consecutive monomials then share a prefix of variables, and
+the product of a prefix is formed once. A product of two sets of bitsets
+forming at most `SMALL_PAIRS` pairs is formed in Python, as above, and kept as
+a set of ints; such products are summed into one set, each monomial toggled
+in or out, and only the products past that size are `BooleanANF`s, summed
+through `^`. Against forming every product and sum as a `BooleanANF`, this
+took the substitution generator's per-bit steps on the 10-bit attack target
+(570 composes, warm) from 19.4 to 21.3 ms down to 14.0 to 16.5 ms.
+`monomials()` lists the monomials in the graded order, each a tuple of
+variables in increasing key order, and `to_BooleanFunction` writes them in
+that order. `from_BooleanFunction` reads a function that is already a sum of
+products of variables and constants, as `to_BooleanFunction` and
+`translate_ANF` write one, monomial by monomial into one constructor call,
+which cancels repeated monomials in pairs; any other function is evaluated
+over ANFs gate by gate.
+
 **Inside `numba.njit`.** `NumbaANF.py` registers a numba type for
 `BooleanANF`: its graded arrays and its space. A small ANF is converted to
 arrays as it enters a compiled function, and a returned ANF takes its form as

@@ -30,6 +30,10 @@ from FRLab.Reporting import format_duration, get_logger
 
 from FRLab.BooleanLogic import AND, VAR, XOR
 
+from FRLab.Compilation import njit
+
+from FRLab.FeedbackRegister import FeedbackRegister
+
 from FRLab.Tools.RootCounting.MonomialProfile import MonomialProfile
 
 from FRLab.Cryptanalysis.Components.Adapters.online_insertion import (
@@ -64,6 +68,24 @@ class CubeAttackData:
     idx_to_comb: dict[int, tuple[int, ...]]
     num_vars: int
 
+@njit
+def _keystream(register, output, skip, length):
+    """The output on each of the register's states from `skip` clocks on to `skip + length - 1`."""
+    for _ in range(skip):
+        register.clock()
+    return np.array([output(r) for r in register.run(length)], dtype=np.uint8)
+
+
+@njit
+def _keystreams(states, output, skip, length):
+    """`_keystream` of each state of a batch register, one per row."""
+    keystreams = np.empty((length, len(states)), np.uint8)
+    for t, r in enumerate(states.run(skip + length)):
+        if t >= skip:
+            output(r, out=keystreams[t - skip])
+    return keystreams.T
+
+
 # Cube attacks need to tweak/query the actual register:
 # because of this, we need pass functions to the attack
 # which allow it to interface with the target system
@@ -78,68 +100,40 @@ def access_fns(register, output_fn, tweakable_bits, init_rounds=100, keystream_l
     if getattr(output_fn, '_compiled', None) is None:
         output_fn.compile()
 
-    for i in range(init_rounds):
-        register.clock()
+    output = output_fn._compiled
 
-    keystream = [
-        output_fn._compiled(state._state)
-        for state in register.run(keystream_len)
-    ]
+    def keystreams(states):
+        """The keystream from a full state, or from each row of a batch of them."""
+        states = np.ascontiguousarray(states, dtype=np.uint8)
+        if states.ndim == 2:
+            return _keystreams(FeedbackRegister(states, register.fn), output, init_rounds, keystream_len)
+        register.set_state(states)
+        keystream = _keystream(register, output, init_rounds, keystream_len)
+        register.reset()
+        return keystream
 
-    register.reset()
+    # the keystream from the secret state
+    keystream = keystreams(register._seed)
 
-    # given a full state, simulate that state to get the bit
+    # given a full state, or a batch of them, simulate it to get its keystream
     def sim_fn(state):
-        register.set_state(state)
-        for i in range(init_rounds):
-            register.clock()
+        return keystreams(state)
 
-        # generate keystream as normal:
-        keystream = [
-            output_fn._compiled(state._state)
-            for state in register.run(keystream_len)
-        ]
-
-        register.reset()
-        return np.array(keystream, dtype = np.uint8)
-
-    # access a "real" model, with potentially limited I/O access:
-    # input may contain None to use the underlying secret key,
-    # output may contain None to signify impossible values.
+    # access a "real" model, with potentially limited I/O access: the state,
+    # or each row of a batch, may hold None in a bit to use the secret's, and
+    # only the tweakable bits are read from it
     def access_fn(state):
-        register.reset()
-
-        # write only to tweakable bits
+        state = np.asarray(state)
+        given_states = np.array(np.broadcast_to(register._seed, state.shape), dtype=np.uint8)
         for bit in tweakable_bits:
-            if state[bit] != None:
-                register[bit] = state[bit]
-
-        # initialization rounds:
-        for i in range(init_rounds):
-            register.clock()
-
-        # generate keystream as normal:
-        keystream = [
-            output_fn._compiled(state._state)
-            for state in register.run(keystream_len)
-        ]
-
-        register.reset()
-        return np.array(keystream, dtype = np.uint8)
+            column = state[..., bit]
+            given = np.not_equal(column, None)
+            given_states[..., bit] = np.where(given, column, given_states[..., bit]).astype(np.uint8)
+        return keystreams(given_states)
 
     # test a state to see if the keystream is correct
     def test_fn(state):
-        register.set_state(state)
-        for i in range(init_rounds):
-            register.clock()
-
-        test_keystream = [
-            output_fn._compiled(state._state)
-            for state in register.run(keystream_len)
-        ]
-
-        register.reset()
-        return test_keystream == keystream
+        return bool(np.array_equal(keystreams(state), keystream))
 
     return access_fn, sim_fn, test_fn
 
@@ -630,18 +624,40 @@ def cube_attack_online(
     return initial_state
 
 
-# returns a vector of outputs
+# The assignments passed to the oracle in one call at most, so that a large
+# cube's states and keystreams are held a part at a time: 2^16 states of 128
+# bits are 8 MB, and their keystreams of 100 bits 6.5 MB.
+CUBE_BATCH = 1 << 16
+
+
 def evaluate_super_poly(sim_fn, index_set, state):
-    # input sanitization:
-    state_copy = state.copy()
+    """The sum over GF(2) of the keystreams from every assignment of the cube's bits.
 
-    # get the form of the cube:
-    xor_total = np.zeros_like(sim_fn(state_copy))
+    The bits in `index_set` take each of their ``2**len(index_set)``
+    assignments, and the other bits stay as `state` has them. The
+    assignments are passed to `sim_fn` as a batch, one state per row, as the
+    functions of `access_fns` take them, and the keystreams it returns, one
+    per row, are summed.
 
-    # sum over the cube:
-    for assigment in list(product(range(2),repeat=len(index_set))):
-        for n in range(len(assigment)):
-            state_copy[index_set[n]] = assigment[n]
-        a = sim_fn(state_copy.copy())
-        xor_total ^= a
-    return xor_total
+    :param sim_fn: A batch of states, one per row, to their keystreams, one
+        per row.
+    :type sim_fn: Callable[[np.ndarray], np.ndarray]
+    :param index_set: The cube's bits.
+    :type index_set: Sequence[int]
+    :param state: The state the other bits are read from.
+    :type state: np.ndarray
+    :return: The cube sum at each keystream position.
+    :rtype: np.ndarray
+    """
+    base = np.asarray(state)
+    count = 1 << len(index_set)
+    total = None
+    for low in range(0, count, CUBE_BATCH):
+        # assignment a gives the cube's j-th bit the j-th binary digit of a
+        assignments = np.arange(low, min(low + CUBE_BATCH, count))
+        states = np.repeat(base[np.newaxis], len(assignments), axis=0)
+        for j, bit in enumerate(index_set):
+            states[:, bit] = (assignments >> j) & 1
+        part = np.bitwise_xor.reduce(sim_fn(states), axis=0)
+        total = part if total is None else total ^ part
+    return total

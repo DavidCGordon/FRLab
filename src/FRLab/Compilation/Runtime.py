@@ -21,6 +21,7 @@ the process that compiled it, so a pickled handle carries what it was compiled
 from instead, and unpickling it compiles that again.
 """
 import ctypes
+import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -110,7 +111,9 @@ class PackedKernel:
         self.program = program
         names = ["packed_step", "packed_period_unsafe", "packed_period_safe"]
         self._engine, addresses = LLVM.compile_ir([LLVM.packed_ir(program)], names, 3)
-        self._step = _STEP(addresses["packed_step"])
+        # one clock, `void packed_step(const u64 *in, u64 *out)`: what a register clocks with in numba
+        self.step_address = addresses["packed_step"]
+        self._step = _STEP(self.step_address)
         self._period_unsafe = addresses["packed_period_unsafe"]
         self._period_safe = addresses["packed_period_safe"]
 
@@ -205,10 +208,19 @@ class _Compiled:
 
     def _sliced_kernel_for(self, states: SlicedStates) -> int:
         """The bit-sliced kernel's address for blocks of the states' width; 0 when there is none."""
-        if self.program is None or self.backend != "llvm":
-            return 0
-        address, words = self._sliced_address()
+        address, words = self._sliced_kernel
         return address if words == states.words else 0
+
+    @property
+    def _sliced_kernel(self) -> tuple[int, int]:
+        """The bit-sliced kernel's address and words per block, compiled on first use; `(0, 0)` when there is none.
+
+        Only the llvm backend makes one. A handle passed into numba carries
+        both, so that a call on a batch there runs on its blocks (`NumbaTypes`).
+        """
+        if self.program is None or self.backend != "llvm":
+            return 0, 0
+        return self._sliced_address()
 
 
 class CompiledUpdate(_Compiled):
@@ -237,6 +249,7 @@ class CompiledUpdate(_Compiled):
         self._plan = plan
         self._packed_program: Packed.PackedProgram | None = None
         self._packed: PackedKernel | None = None
+        self._clock_packed: bool | None = None
 
     @property
     def packed_program(self) -> Packed.PackedProgram | None:
@@ -268,6 +281,27 @@ class CompiledUpdate(_Compiled):
         if self._packed is None and self.packed_program is not None:
             self._packed = PackedKernel(self.packed_program)
         return self._packed
+
+    @property
+    def clocks_packed(self) -> bool:
+        """Whether a register clocked one call at a time, as in a user's numba loop, should hold its state packed.
+
+        Decided the first time it is asked for, by timing both kernels called
+        through their addresses, as such a loop calls them, on the same random
+        state: the packed form must exist and take less time a clock. Both
+        compute the same states, so the choice decides only the speed. It is
+        measured rather than estimated because the cost of a packed residue,
+        gates on bits read out of a word, against bytes loaded one per cell,
+        depends on more than their counts: on the CMPRs of the benchmarks the
+        two layouts are within 15% of each other, one way or the other.
+
+        :return: True to hold the state packed.
+        :rtype: bool
+        """
+        if self._clock_packed is None:
+            packed = self.packed
+            self._clock_packed = packed is not None and _packed_clocks_faster(self, packed)
+        return self._clock_packed
 
     def __repr__(self) -> str:
         return f"<CompiledUpdate of {self.size} bits, {self.backend} backend>"
@@ -350,6 +384,27 @@ class CompiledUpdate(_Compiled):
         return Sliced.from_blocks(result.blocks, states.rows, out=out)
 
 
+# The clocks each layout is timed over, and how many times, to choose between them
+_CHOICE_CLOCKS = 4096
+_CHOICE_REPEATS = 3
+
+
+def _packed_clocks_faster(update: CompiledUpdate, packed: PackedKernel) -> bool:
+    """Whether `packed` takes less time a clock than `update`'s byte kernel, each called through its address."""
+    state = np.random.default_rng(0).integers(0, 2, update.size, dtype=np.uint8)
+    words = packed.pack(state)
+    timings = {}
+    for name, address, start in (("bytes", update._address, state), ("packed", packed.step_address, words)):
+        Drivers.clock_times(address, start, 1)
+        best = float("inf")
+        for _ in range(_CHOICE_REPEATS):
+            began = time.perf_counter()
+            Drivers.clock_times(address, start, _CHOICE_CLOCKS)
+            best = min(best, time.perf_counter() - began)
+        timings[name] = best
+    return timings["packed"] < timings["bytes"]
+
+
 class CompiledFunction(_Compiled):
     """A compiled `BooleanFunction`: call it on a state or on a batch of states.
 
@@ -367,6 +422,24 @@ class CompiledFunction(_Compiled):
                  keep_alive: Any, address: int, python_lines: list[str] | None = None):
         super().__init__(program, backend, opt_level, keep_alive, address, python_lines)
         self.width = width
+        self._packed_engine: Any = None
+        self._packed_address = 0
+
+    @property
+    def _packed_kernel(self) -> int:
+        """The address of the function on the packed layout, `u8 f(const u64 *words)`, compiled on first use; 0 when there is none.
+
+        A register whose update has a packed form holds its state that way in
+        numba (`NumbaRegister`), and a function called on it there reads the
+        words with this kernel. Only the llvm backend makes one.
+        """
+        if self.program is None or self.backend != "llvm":
+            return 0
+        if not self._packed_address:
+            self._packed_engine, addresses = LLVM.compile_ir(
+                [LLVM.packed_function_ir(self.program, "packed")], ["packed"], self.opt_level)
+            self._packed_address = addresses["packed"]
+        return self._packed_address
 
     def __repr__(self) -> str:
         return f"<CompiledFunction of {self.width} bits, {self.backend} backend>"

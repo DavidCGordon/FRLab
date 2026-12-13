@@ -4,6 +4,7 @@ All three generators express the register output at time t as a function of the
 initial state variables.  They differ in representation:
   - SymbolicEqGenerator  → BooleanFunction (DAG, evaluated via .eval)
   - SubstitutionEqGenerator → BooleanFunction in ANF form (via .translate_ANF)
+  Both of these yield the BooleanANF itself instead when given anf=True.
   - CubeEqGenerator      → numpy coefficient vector indexed by a var_map
 
 For SymbolicEqGenerator, the tests verify:
@@ -23,7 +24,7 @@ equations (range(limit)), not `limit+1` like the other two generators.
 """
 import numpy as np
 
-from FRLab.BooleanLogic import AND, CONST, VAR, XOR, BooleanFunction
+from FRLab.BooleanLogic import AND, CONST, VAR, XOR, BooleanANF, BooleanFunction
 
 from FRLab.FeedbackFunctions import MPR
 from FRLab.FeedbackRegister import FeedbackRegister
@@ -396,3 +397,24 @@ def test_cube_equations_match_register_output():
         assert poly_val == true_outputs[t], (
             f"At t={t}: polynomial eval={poly_val}, actual={true_outputs[t]}"
         )
+
+
+# ── Equations as BooleanANFs ──────────────────────────────────────────────────
+
+def test_symbolic_generators_yield_the_anf_of_each_equation_when_asked():
+    # anf=True skips only the conversion to a BooleanFunction: the polynomial
+    # at each time is the same, for one output or a list of them, and with a
+    # symbolic initialization
+    output = XOR(AND(VAR(0), VAR(2)), VAR(1), CONST(1))
+    initialization = [XOR(VAR(0), VAR(3)), AND(VAR(1), VAR(3)), VAR(2)]
+    for generator, kwargs in ((SymbolicEqGenerator, {}), (SubstitutionEqGenerator, {}),
+                              (SymbolicEqGenerator, {"initialization": initialization})):
+        functions = list(generator(M3, output, 10, **kwargs))
+        anfs = list(generator(M3, output, 10, anf=True, **kwargs))
+        assert all(isinstance(anf, BooleanANF) for anf in anfs)
+        assert anfs == [BooleanANF.from_BooleanFunction(f) for f in functions]
+
+        listed = list(generator(M3, [output, VAR(1)], 4, anf=True, **kwargs))
+        assert [len(equations) for equations in listed] == [2] * 5
+        assert [equations[0] for equations in listed] == anfs[:5]
+

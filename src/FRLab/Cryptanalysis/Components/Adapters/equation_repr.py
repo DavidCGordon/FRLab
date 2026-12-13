@@ -14,29 +14,30 @@ from FRLab.BooleanLogic import CONST, VAR, BooleanANF, BooleanFunction
 
 
 def extract_monomials(
-    equation: BooleanFunction,
+    equation: BooleanFunction | BooleanANF,
     translate_ANF: bool = True,
 ) -> list[tuple[int, ...]]:
-    """Extract monomial tuples from a BooleanFunction.
+    """Extract monomial tuples from a BooleanFunction or a BooleanANF.
 
     Each monomial is a sorted tuple of variable indices.
     The constant term (CONST(1)) is represented as the empty tuple ``()``.
-    CONST(0) terms are dropped.
+    CONST(0) terms are dropped. With `translate_ANF`, the monomials are those
+    of the equation's ANF, in the order `BooleanANF.monomials` lists them.
 
-    :param equation: The boolean function to parse.
-    :type equation: BooleanFunction
-    :param translate_ANF: Whether to convert to ANF first.
+    :param equation: The equation to parse.
+    :type equation: BooleanFunction | BooleanANF
+    :param translate_ANF: Whether to convert to ANF first; a BooleanANF is
+        an ANF already.
     :type translate_ANF: bool
     :return: List of monomial tuples present in the equation.
     :rtype: list[tuple[int, ...]]
     """
-    if translate_ANF:
-        equation_anf = equation.translate_ANF()
-    else:
-        equation_anf = equation
+    if isinstance(equation, BooleanANF) or translate_ANF:
+        anf = equation if isinstance(equation, BooleanANF) else BooleanANF.from_BooleanFunction(equation)
+        return [tuple(sorted(monomial)) for monomial in anf.monomials()]
 
     monomials = []
-    for term in equation_anf.args:
+    for term in equation.args:
         if type(term) != CONST:
             # in an ANF a non-constant term is a product of VARs, which the
             # BooleanFunction-typed args cannot say; narrowed once per term
@@ -49,7 +50,7 @@ def extract_monomials(
     return monomials
 
 def boolean_function_to_coef_vector(
-    equation: BooleanFunction,
+    equation: BooleanFunction | BooleanANF,
     comb_to_idx: dict[tuple[int, ...], int],
     num_vars: int,
     translate_ANF: bool = True,
@@ -60,8 +61,8 @@ def boolean_function_to_coef_vector(
     For dynamic stores, call ``_update_known_monomials`` for any new
     monomials before calling this function.
 
-    :param equation: The boolean function to convert.
-    :type equation: BooleanFunction
+    :param equation: The equation to convert.
+    :type equation: BooleanFunction | BooleanANF
     :param comb_to_idx: Mapping from monomial tuple to column index.
     :type comb_to_idx: dict[tuple[int, ...], int]
     :param num_vars: Number of variables (length of the output vector).
@@ -90,11 +91,9 @@ def coef_vector_to_anf(
     :return: The corresponding BooleanANF.
     :rtype: BooleanANF
     """
-    terms = set()
-    for idx in range(len(coef_vector)):
-        if coef_vector[idx]:
-            terms.add(frozenset(idx_to_comb[idx]))
-    return BooleanANF(frozenset(terms), fast_init=True)
+    # distinct columns are distinct monomials, so none cancel
+    terms = frozenset(frozenset(idx_to_comb[idx]) for idx in np.flatnonzero(coef_vector).tolist())
+    return BooleanANF(terms, fast_init=True)
 
 def coef_vector_to_boolean_function(
     coef_vector: NDArray[np.uint8],

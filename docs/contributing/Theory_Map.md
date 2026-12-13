@@ -43,7 +43,10 @@ Cryptanalysis/Components/EquationStores/GrobnerEqStore.py → architecture/boole
 ```text
 Tools/RootCounting/*            → theory/foundations/Roots and the Algebraic Closure.md, theory/linear-complexity/Root Expressions and LC Estimation.md, theory/linear-complexity/Root Multiplicities and Jordan Decomposition.md, theory/linear-complexity/Monomial Profile Theory.md
 Tools/RootCounting/MeshOptimization.py → architecture/root-counting/Mesh Optimization.md
-Tools/RootCounting/MonomialProfile.py → theory/linear-complexity/Monomial Profile Theory.md, theory/attacks/Algebraic Attacks.md (Cube Attack section, for get_cube_candidates)
+Tools/RootCounting/WeightTables.py → architecture/root-counting/Weight Tables.md
+Tools/RootCounting/NumbaProfiles.py → architecture/root-counting/Weight Tables.md
+Tools/RootCounting/RootExpression.py → architecture/root-counting/Weight Tables.md
+Tools/RootCounting/MonomialProfile.py → theory/linear-complexity/Monomial Profile Theory.md, theory/attacks/Algebraic Attacks.md (Cube Attack section, for get_cube_candidates), architecture/root-counting/Weight Tables.md
 Tools/ResolventSolving.py       → theory/linear-complexity/Resolvent Analysis.md
 Tools/RegisterSynthesis/*       → theory/conventions/Polynomial Conventions.md (Berlekamp-Massey section)
 Tools/RegisterSynthesis/lfsrSynthesis.py  → architecture/registers/Bijective Register Synthesis.md (and its "Several sequences at once": the bit-sliced fit and the joint relation)
@@ -76,7 +79,8 @@ Compilation/Lowering.py         → architecture/boolean-logic/Logic Optimizatio
 Compilation/Backends/LLVM.py    → architecture/compilation/compilation-design/Layouts and Observation.md (byte and bit-sliced layouts; NOT as XOR with all ones)
 Compilation/Drivers.py          → architecture/registers/Compiled Evaluation.md §2–3 (the length checks before a kernel runs, the compiled loops and why the update is not inlined into them)
 Compilation/NumbaTypes.py       → architecture/compilation/compilation-design/User Code in Numba.md (the handles inside numba, what a call costs, and why the call on one state is emitted into the caller)
-Compilation/NumbaRegister.py    → architecture/compilation/compilation-design/User Code in Numba.md "Registers inside numba" (the flag, the swap on return, why run yields a view)
+Compilation/NumbaRegister.py    → architecture/compilation/compilation-design/User Code in Numba.md "Registers inside numba" (the flag, the swap on return, why run yields a view, why a bit is an int64)
+Compilation/NumbaComprehensions.py → architecture/compilation/compilation-design/User Code in Numba.md "Comprehensions and generator expressions" (FRLab.njit and NumbaPipeline, the fusion, and what compiles under numba.njit without them)
 Compilation/Facts.py            → architecture/compilation/compilation-design/Strategies for Linear Registers.md (each fact's identity, bit order and ANF; "Facts, and the residue"), Strategies for Arithmetic Registers.md "TFunction" (the counter by its highest zero)
 Compilation/Packed.py           → architecture/compilation/compilation-design/Strategies for Linear Registers.md "Facts, and the residue" (why fact plus residue is exact whatever the fact claims), Layouts and Observation.md (the packed layout is cell-exact)
 Compilation/Sliced.py           → architecture/compilation/compilation-design/Layouts and Observation.md "Conversions" (the bit-sliced layout's groups and padding, what conversion costs); Interface Changes.md "A register holding a batch" (what SlicedStates reads as)

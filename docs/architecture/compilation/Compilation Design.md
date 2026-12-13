@@ -152,9 +152,34 @@ These are decided.
    ([Interface Changes](compilation-design/Interface%20Changes.md#buffered-run)).
 9. **User code in numba calls FRLab's kernels.** The handles have numba types,
    so that a user's own `@numba.njit` function can take a compiled update or
-   Boolean function as an argument and call it with no return to Python. The
-   interface is plain `numba.njit`, with no decorator of FRLab's own
+   Boolean function as an argument and call it with no return to Python. So
+   do registers, used there as in Python (`clock`, `run`, indexing,
+   iteration, `period`, `reset`, `set_state`, `int`), and Boolean functions,
+   read with `eval`. A bit read from a register is an integer on both sides,
+   a Python `int` and an `int64`, so arithmetic on bits agrees. All of this
+   works under plain `numba.njit`
    ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md)).
+10. **Output is read in the user's own loop, not through a method for it.** In
+   a user's `numba.njit` function a compiled Boolean function takes a register,
+   or a state `run` yields, as it takes a state: `f(r)` is its value on that
+   state, or on every state of a batch, with `out=`. A keystream, a batch's
+   keystreams or a cube sum is then a loop of a few lines, and the attacks
+   are written that way. A `keystream` method and a `keystream_sum` for cube
+   sums were built and removed, the loop measuring as fast for one register
+   ([Alternatives and Deferred Work](compilation-design/Alternatives%20and%20Deferred%20Work.md#a-keystream-method)).
+11. **Generator expressions compile to the loop, under `FRLab.njit`.**
+   `FRLab.njit` is `numba.njit` with one compiler pass added, through numba's
+   `pipeline_class`: it sets no option, returns numba's dispatcher, and its
+   functions call and are called by `numba.njit` functions. The pass compiles
+   `sum(f.eval(r) for r in reg.run(n))`, and a generator expression handed to
+   the other reductions or looped over, over a register or any other
+   iterable, to the loop a user would write by hand, and it measures the
+   same. numba rejects every generator expression and has no other supported
+   place for the pass. Nothing inside numba is replaced: wrappers of its
+   internals, which made plain `numba.njit` compile them, were built and
+   removed. `np.array([f.eval(r) for r in reg.run(n)])` needs no pass, only
+   an overload, and compiles under either decorator
+   ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#comprehensions-and-generator-expressions)).
 
 ## Approved
 
@@ -184,14 +209,9 @@ These are decided.
   settled: by an import inside the method, or by attaching the method from
   `Compilation` over a placeholder that raises
   ([Architecture](compilation-design/Architecture.md#dependency-order)).
-- **Array APIs** that compute natively and return arrays: `reg.states(n)`,
-  `reg.keystream(n, f)` and `reg.blocks(n, size=65536)`, names included
-  ([Interface Changes](compilation-design/Interface%20Changes.md#array-apis)).
-  They and buffered `run()` are the
-  [run-into-buffer driver](compilation-design/Layouts%20and%20Observation.md#a-run-into-buffer-driver)
-  called from Python.
-- **Helpers callable from numba**: field multiplication, parity, the
-  bit-slicing transposes, cube sums and keystream drivers
+- **Helpers callable from numba**: field multiplication, parity and the
+  bit-slicing transposes; cube sums and keystreams are the user's loops
+  (decision 10)
   ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#helpers-callable-from-numba)).
 - **A safeguard added in writing the design up**, not yet discussed with the
   author: the disk cache's key includes the target processor, the optimization
@@ -240,9 +260,15 @@ out (`Compilation/Packed.py`), and `period()` runs on it, 84 to 89% faster
 than on the byte layout for the LFSRs, the MPR and the counter, and 40 to 51%
 for the CMPR and the CrossJoin
 ([Measurements](compilation-design/Measurements.md#the-period-on-the-packed-layout)).
+Inside a user's numba code a register of one state is held on the packed
+layout where its packed kernel clocks faster, which is timed once per update:
+a clock there costs 1.06 ns on `fibonacci_32` and `tfunction_32`, against 2.8
+and 11.4 ns on bytes
+([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#how-the-state-is-held)).
 CLMUL and the FCSR's numerator are not implemented. Step 2's batch register,
 its batch-wide period, and its use inside a user's numba code are
-implemented.
+implemented, and so are `FRLab.njit` and generator expressions under it
+(decision 11).
 
 Alongside these, hand-optimized reference implementations (a packed Galois
 LFSR, an MPR by carry-less multiplication, a bit-sliced batch, and the FCSR
@@ -278,6 +304,14 @@ uncompiled evaluation; and changing what one does means renaming it
   emitted for the call), which can change between numba releases like
   llvmlite's API; the spec tests in `test/spec_tests/Compilation/` exercise
   every call form.
+- **The pass for generator expressions rests on numba's internals.** It is
+  added through `pipeline_class`, which numba supports, but it rewrites
+  numba's intermediate representation with numba's own inliner (decision
+  11), which are not an interface numba promises to keep. If the rewrite
+  fails on a function, the function is rejected when it compiles, with an
+  error that says the fault is FRLab's, and is never compiled to something
+  else; the spec tests compare every form with Python's result
+  ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#comprehensions-and-generator-expressions)).
 - **galois arrays inside numba are silently wrong.** numba types a galois
   `FieldArray` as a plain integer array, so field arithmetic written on it in
   a user's njit function is integer arithmetic; this was tested and confirmed

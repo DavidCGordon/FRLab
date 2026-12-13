@@ -85,7 +85,8 @@ The adapters are three modules, re-exported via `Adapters/__init__.py`:
 - **`equation_repr.py`** — single-equation converters between coefficient
   vector (`ndarray[uint8]`, used by `EqStore`/`LUEqStore`), `BooleanANF` (used
   by `GroebnerEqStore`/`SymbolicEqStore`), and `BooleanFunction` (DAG form,
-  used by equation generators): `extract_monomials`,
+  what the symbolic generators yield unless asked for `BooleanANF`s):
+  `extract_monomials` (which takes either),
   `boolean_function_to_coef_vector`, `coef_vector_to_anf`,
   `coef_vector_to_boolean_function`.
 - **`store_repr.py`** — store-level converters, the `to_anf_list`/`to_coef_matrix`
@@ -145,15 +146,20 @@ of equations if `output_fn` is a list (normalized by the shared
 | Generator | Yields | Requires | Notes |
 |---|---|---|---|
 | `CubeEqGenerator` | `ndarray[uint8]` coefficient vectors directly | a precomputed `var_map` (needs a `MonomialProfile` + `variable_blocks` known ahead of time) | numba-JIT "cube sum" algorithm; only usable when the monomial layout is known statically. [Cube Equation Generation](../../theory/attacks/Cube%20Equation%20Generation.md) reports measured comparisons with symbolic composition |
-| `SubstitutionEqGenerator` | `BooleanFunction` (ANF form) | nothing precomputed — discovers monomials dynamically | composes `current_equations.compose(feedback_functions)`; only needs per-bit equations for bits actually used by `output_fn`, so it can skip irrelevant state bits |
-| `SymbolicEqGenerator` | `BooleanFunction` | nothing precomputed | composes the opposite direction (`feedback_functions.compose(current_equations)`); uniquely accepts an `initialization` param to seed symbolic starting expressions (e.g. partial-key-known scenarios); needs full per-bit expressions every step, so it's the slowest when only some bits matter |
+| `SubstitutionEqGenerator` | `BooleanFunction` (ANF form), or `BooleanANF` with `anf=True` | nothing precomputed — discovers monomials dynamically | composes `current_equations.compose(feedback_functions)`, each bit one `BooleanANF.compose`; only needs per-bit equations for bits actually used by `output_fn`, so it can skip irrelevant state bits |
+| `SymbolicEqGenerator` | `BooleanFunction` (ANF form), or `BooleanANF` with `anf=True` | nothing precomputed | composes the opposite direction (`feedback_functions.compose(current_equations)`); uniquely accepts an `initialization` param to seed symbolic starting expressions (e.g. partial-key-known scenarios); needs full per-bit expressions every step, so it's the slowest when only some bits matter |
 
 No generator is hard-wired to a specific store. The caller (an attack's
 offline phase) decides: NAA feeds `CubeEqGenerator`/`SubstitutionEqGenerator`
 output into an `LUEqStore`; FAA/RAA feed into an `EqStore` (+ a linked
-`LUEqStore` for dynamic rank-tracking). Both `EqStore.insert_equation` and
-`LUEqStore.insert_equation` accept either an `ndarray` or a `BooleanFunction`,
-so both generator output types are store-compatible — the real constraint is
+`LUEqStore` for dynamic rank-tracking). Every store's `insert_equation`
+accepts a `BooleanFunction` or a `BooleanANF`, and `EqStore`'s and
+`LUEqStore`'s an `ndarray` too, so every generator's output is
+store-compatible. Converting the equations to `BooleanFunction`s is a large
+share of a generator's time (in NAA's offline phase on the 10-bit target of
+`benchmarks/targets.py`, 58 ms of the substitution generator's 144 ms), so
+NAA, RAA and FAA, which only insert the equations, ask for `BooleanANF`s
+(`anf=True`). The real constraint is
 that `CubeEqGenerator` *requires* a static `var_map`, which in practice forces
 a static-mode store when it's used.
 

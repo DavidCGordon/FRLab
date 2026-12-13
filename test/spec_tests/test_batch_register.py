@@ -480,6 +480,64 @@ def test_a_batch_of_any_size_clocks_and_reads_as_its_states(groups, extra):
     assert np.array_equal(in_numba._state, expected)
 
 
+@pytest.mark.parametrize(("groups", "extra"), [(0, 1), (1, -1), (1, 0), (1, 1), (5, 37)])
+def test_a_function_of_a_batch_of_any_size_in_numba_is_its_value_on_each_state(groups, extra):
+    rows = groups * 64 * slice_words() + extra
+    fn = chained_cmpr()
+    fn.compile()
+    output = BooleanFunction.from_ANF([[0, 3], [5], [1, 6, 7]])
+    f = output.compile()
+    states = random_states(rows, 8)
+    expected = np.array([[output.eval(r) for r in reg.run(6)] for reg in
+                         (FeedbackRegister(row, fn) for row in states)], np.uint8)
+
+    @numba.njit
+    def keystreams(reg, f, n):
+        values = np.empty((n, len(reg)), np.uint8)
+        for t, r in enumerate(reg.run(n)):
+            f(r, out=values[t])
+        return values
+
+    @numba.njit
+    def sums(reg, f, n):
+        # the sum over GF(2) of the states' values at each time: a cube sum
+        return [f(r).sum() & 1 for r in reg.run(n)]
+
+    assert np.array_equal(keystreams(FeedbackRegister(states, fn), f, 6).T, expected)
+    assert sums(FeedbackRegister(states, fn), f, 6) == np.bitwise_xor.reduce(expected, axis=0).tolist()
+
+
+def test_a_function_without_a_bit_sliced_kernel_reads_a_batch_in_numba():
+    # the numba backend compiles no bit-sliced kernel: the batch is read a state at a time
+    fn = chained_cmpr()
+    fn.compile()
+    output = BooleanFunction.from_ANF([[0, 3], [5], [1, 6, 7]])
+    states = random_states(700, 8)
+
+    @numba.njit
+    def values(reg, f):
+        return f(reg)
+
+    assert np.array_equal(values(FeedbackRegister(states, fn), output.compile(backend="numba")),
+                          [output.eval(row) for row in states])
+
+
+def test_a_function_of_a_batch_is_checked_in_numba():
+    fn = chained_cmpr()
+    fn.compile()
+    batch = FeedbackRegister(random_states(700, 8), fn)
+
+    @numba.njit
+    def values_into(reg, f, out):
+        return f(reg, out=out)
+
+    with pytest.raises(ValueError, match="one entry per state"):
+        values_into(batch, BooleanFunction.from_ANF([[0]]).compile(), np.empty(699, np.uint8))
+    # the function reads bit 8 of 8-bit states
+    with pytest.raises(ValueError, match="shorter than the highest bit"):
+        values_into(batch, BooleanFunction.from_ANF([[8]]).compile(), np.empty(700, np.uint8))
+
+
 @pytest.mark.parametrize(("groups", "extra"), [(0, 1), (1, 0), (1, 1), (5, 37)])
 def test_the_period_of_a_batch_of_any_size(groups, extra):
     # the 8-bit CMPR has preperiods and several cycles, so lanes in different

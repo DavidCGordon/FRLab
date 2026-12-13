@@ -91,6 +91,39 @@ def _call_value(typingctx, address, source):
     return signature, codegen
 
 
+@njit(cache=True)
+def clock_times(address, state, clocks):
+    """Clock a copy of `state` `clocks` times with the kernel at `address`, the two buffers taking turns.
+
+    For timing a kernel as a loop calls it: on bytes, or on the words of the
+    packed layout, the kernel's signature being the same.
+    """
+    current = state.copy()
+    spare = np.empty_like(current)
+    for _ in range(clocks):
+        _call_into(address, current, spare)
+        current, spare = spare, current
+    return current
+
+
+@intrinsic
+def call_at(typingctx, address, source, target):
+    """Call a kernel at `address`, reading memory at the address `source` and writing the array `target`.
+
+    For numba code that holds the memory it reads as an address, such as one
+    group of a batch register's blocks (`NumbaRegister.batch_view`).
+    """
+    signature = types.void(address, source, target)
+
+    def codegen(context, builder, sig, args):
+        source_data = builder.inttoptr(args[1], ir.IntType(8).as_pointer())
+        target_data = context.make_array(sig.args[2])(context, builder, value=args[2]).data
+        emit_kernel_call(builder, args[0], [source_data, target_data], returns_bit=False)
+        return context.get_dummy_value()
+
+    return signature, codegen
+
+
 @intrinsic
 def _call_packed_unsafe(typingctx, address, words, limit):
     """Call a packed kernel's `u64 packed_period_unsafe(const u64 *in, u64 limit)` (`Backends.LLVM.packed_ir`)."""

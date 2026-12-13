@@ -143,8 +143,6 @@ states can have the same numerator, so $`p`$ does not determine the cells
 | `run(n)`, and `run(n, buffer=K)` ([Interface Changes](Interface%20Changes.md#buffered-run)) | at every state it yields; buffered, also every state written to the buffer |
 | `period()` | never between start and end: it compares states inside the driver and returns `(period, preperiod)`; today's loops work on copies and leave `_state` as it was |
 | calls on an $`m \times n`$ array, `F(states)` and `f(states)` ([Interface Changes](Interface%20Changes.md#calls-by-array-shape)) | the input states and the output states or bits only |
-| `states(n)`, `blocks(n)` (proposed, [Interface Changes](Interface%20Changes.md#array-apis)) | every state written to the array |
-| `keystream(n, f)` (proposed, the same) | only the output bits |
 
 ## The observation rule
 
@@ -172,8 +170,7 @@ those instruction counts, not a measurement.
 A driver that clocks $`k`$ times and writes all $`k`$ states (a $`k \times n`$
 array of bytes), or only the output bits, into an array in one call returns to
 Python once per $`k`$ clocks instead of once per clock. It is the mechanism
-behind the opt-in buffered `run(n, buffer=K)`, which is decided, and behind the
-proposed array APIs `states`, `keystream` and `blocks`
+behind the opt-in buffered `run(n, buffer=K)`, which is decided
 ([Interface Changes](Interface%20Changes.md#returning-to-python-less-often)).
 Writing states requires a cell-exact strategy, by the rule above; writing
 output bits only does not.

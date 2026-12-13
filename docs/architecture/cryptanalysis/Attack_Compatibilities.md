@@ -32,6 +32,8 @@ In the online phase (`cube_attack_online`), each cube is summed once on the targ
 
 The online phase reaches the target only through the `access_fns` interface, which emulates an attacker's view of a real cipher: `access_fn` (run with chosen IV bits) and `test_fn` (does a candidate state reproduce the target's keystream). The solver verifies candidates with `test_fn` through its `verify` hook (see General below), so the target's keystream and initialization rounds stay inside the interface, and a test cannot recover a secret it was handed.
 
+A cube sum adds the keystreams of all $`2^{|I|}`$ assignments of the cube's bits $`I`$. The `access_fn` and `sim_fn` of `access_fns` take one state, or a batch of states, one per row, as compiled functions do, and return its keystream, or one keystream per row. `evaluate_super_poly` passes them the assignments as batches of at most `CUBE_BATCH` ($`2^{16}`$) states and adds the rows over GF(2), so a function given to it must take a batch. For a batch, `access_fns` builds a batch register and reads its keystreams with a `numba.njit` loop calling the compiled output on what `run` yields: every assignment is clocked at once, bit-sliced.
+
 The IV values must be the same in both phases: the offline superpolys are computed at them. `known_bits` is stored in the attack data and the online phase reads it from there.
 
 The cube attack is covered end to end in `test/spec_tests/Cryptanalysis/test_cube_attacks.py`, on a hand-designed 17-bit CMPR, with linear cubes across every pairing and with nonlinear cubes (degree up to 5) across every pairing.

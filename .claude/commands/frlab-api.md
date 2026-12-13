@@ -40,6 +40,21 @@ FeedbackRegister(
 - Two sequential `run(a)` / `run(b)` cover t=0..a+b-1 with no gaps or repeats.
 - `run()` with no limit is infinite — break manually.
 
+**In a `numba.njit` function** (fn compiled): `reg.clock()`, `for r in reg.run(n)` (also `enumerate(reg.run(n))`, `zip`), `for bit in reg` (a batch: its states), `reg[i]` (an int, as in Python), `reg[i] = v`, `len(reg)`, `reg.size`, `reg.reset()`, `reg.set_state(int | bits)` (a batch: a 2-D array of the same number of states), `reg.period(compiled=True, safe=True, limit=None)` (Python's defaults; `None` or a tuple, `p[0]` once not None), `int(reg)` (int64; OverflowError above 63 bits). Not `reg.copy()`, `str(reg)`. A `BooleanFunction` `g` passed in is read with `g.eval(r)` (one state: a register, a yielded `r`, or a 1-D array/list of bits); its compiled form `f = g.compile()` takes the register or the yielded `r` too: `f(r)` is an int on one state; on a batch register, a `uint8` array of one value per state, or `f(r, out=values)`. There is no keystream method — write the loop, or the comprehension, which compiles to the same loop:
+
+```python
+@FRLab.njit
+def keystream(reg, g, n):
+    return np.array([g.eval(r) for r in reg.run(n)], dtype=np.uint8)
+
+@FRLab.njit          # a generator expression needs FRLab.njit; numba.njit rejects it
+def weight(reg, g, n):
+    return sum(g.eval(r) for r in reg.run(n))
+# cube sum over a batch register: [f(r, out=values).sum() & 1 for r in reg.run(n)]
+```
+
+**`FRLab.njit`** is `numba.njit(pipeline_class=FRLab.NumbaPipeline)`: numba's decorator with one compiler pass added, which compiles generator expressions as loops. Same arguments (bare, options such as `cache=True`/`parallel=True`, signatures), sets no option, returns numba's dispatcher; its functions call and are called by `numba.njit` functions. Write it qualified, `@FRLab.njit`. Everything in the paragraph above also works under plain `numba.njit`; only generator expressions need `FRLab.njit`. **Compiles under `FRLab.njit`** (over any iterable, not only registers): a generator expression handed to `sum`, `any`, `all`, `min`, `max` (with `default=`/`key=`), `list`, `set`, `dict`, `sorted` (with `reverse=`), `next`, `math.prod`, or looped over with `for`; nested in another or inside a nested `def`. Lazy as in Python (`any` stops early; `next(... for r in reg.run())` reads an endless run). **Compiles under either:** list and dict comprehensions; `np.array([...])` over `reg.run(n)`, a register, `enumerate`, `zip`; `any(xs)`/`all(xs)`; `sum(reg)`. **Not:** `tuple(genexpr)`, `sorted(genexpr, key=...)`, a generator expression used twice or passed to another function (`enumerate(genexpr)`), one inside an `inline="always"` function, `{x for ...}` (a numba bug; use `set(x for ...)`), `np.array([...])` over `reg.run()` with no count.
+
 **Period defaults (limit):** compiled+safe=2²⁵, compiled+unsafe=2²⁶, uncompiled+safe=2¹⁴, uncompiled+unsafe=2¹⁶
 
 ---
@@ -207,7 +222,7 @@ XNOR(*args)
 
 | Method | Notes |
 |--------|-------|
-| `eval(state, cache=None)` | `→ np.uint8`. state is any indexable container. Cache is dict for subexpression reuse |
+| `eval(state, cache=None)` | `→ int` (a Python scalar, also on numpy bits). state is any indexable container. Cache is dict for subexpression reuse |
 | `eval_ANF(array, cache=None)` | `→ BooleanANF`. array is list of BooleanANF; evaluates symbolically |
 | `translate_ANF()` | `→ BooleanANF`. Convert to Algebraic Normal Form |
 
@@ -325,8 +340,10 @@ Terms are `frozenset[frozenset]`. Empty frozenset = constant 1 term.
 | `__len__()` | Number of terms |
 | `__iter__()` | Iterate over terms (each is a frozenset of variable indices) |
 | `__eq__(other)` | Term-set equality |
+| `compose(inputs)` | `→ BooleanANF` — each variable `v` replaced by the `BooleanANF` `inputs[v]` (a list for int variables, or a dict); a variable `inputs` lacks stays. `p.compose(update)` clocks a register's equation symbolically |
+| `monomials()` | `→ list[tuple]` — graded order: by degree, then by the highest variable in which two differ; each tuple's variables increasing |
 | `from_BooleanFunction(bf)` | `@classmethod → BooleanANF` |
-| `to_BooleanFunction()` | `→ BooleanFunction` |
+| `to_BooleanFunction()` | `→ BooleanFunction` — a sum of products, monomials in the order `monomials()` lists them |
 | `dense_str()` | String representation |
 
 **Class methods:**
@@ -394,13 +411,15 @@ SymbolicEqGenerator(
     feedback_fn: FeedbackFunction,
     output_fn: BooleanFunction | list[BooleanFunction],
     limit: int,
-    initialization=None   # list[BooleanANF] for partial state knowledge; None = fresh symbolics
+    initialization=None,  # list[BooleanFunction] for partial state knowledge; None = fresh symbolics
+    anf=False,            # True: yield BooleanANFs instead of BooleanFunctions
 ) → Iterator[BooleanFunction | list[BooleanFunction]]
 ```
 
 - Yields `limit+1` equations: t=0 through t=limit (inclusive).
 - With single `output_fn`: yields `BooleanFunction` each step.
 - With `list[BooleanFunction]`: yields `list[BooleanFunction]` each step.
+- `anf=True` yields the `BooleanANF`s instead, skipping a conversion that is a large share of the time; every store takes them.
 - `initialization`: substitute known variables (e.g. replace VAR(i) with a constant).
 - Slowest generator but most flexible; supports partial initialization.
 
@@ -430,12 +449,13 @@ SubstitutionEqGenerator(
     feedback_fn: FeedbackFunction,
     output_fn: BooleanFunction | list[BooleanFunction],
     limit: int,
-    initialization=None
+    anf=False,            # True: yield BooleanANFs instead of BooleanFunctions
 ) → Iterator[BooleanFunction | list[BooleanFunction]]
 ```
 
-- Similar to Symbolic but composes in opposite direction (faster when few bits feed the output).
+- Similar to Symbolic but composes in opposite direction (faster when few bits feed the output); each step is one `BooleanANF.compose` per bit the output reads.
 - Cannot accept partial initialization.
+- NAA, RAA and FAA use `anf=True`.
 
 ---
 
@@ -458,7 +478,7 @@ LUEqStore(
 |--------|-------|
 | `insert_equation(eq, identifier=None, translate_ANF=True)` | `→ bool` (True if linearly independent / new info) |
 
-- Dynamic store: grows `comb_to_idx` as new monomials appear. Accepts `BooleanFunction`.
+- Dynamic store: grows `comb_to_idx` as new monomials appear. Accepts `BooleanFunction` or `BooleanANF`.
 - Static store: fixed index map. Can also accept `np.ndarray` coefficient vectors.
 - `identifier`: metadata (clock time, cube) stored for debugging; does not affect solving.
 
@@ -472,7 +492,7 @@ from FRLab.Cryptanalysis.Components.EquationStores.IndexedEqStore import Indexed
 from FRLab.Cryptanalysis.Components.EquationStores.FilteringEqStore import FilteringEqStore  # base class (reducing stores; adds num_determined)
 ```
 
-All share `insert_equation(eq, identifier=None, translate_ANF=True)` interface.
+All share `insert_equation(eq, identifier=None, translate_ANF=True)` interface, and all take `eq` as a `BooleanFunction` or a `BooleanANF` (`EqStore` and `LUEqStore` also an `np.ndarray` row).
 
 ---
 
@@ -636,7 +656,29 @@ re.lower()   # → int: lower bound
 re1 + re2    # union (XOR of sequences)
 re1 * re2    # product (AND/convolution of sequences)
 re.extend(jordan_set)  # add roots with multiplicity
+re1 == re2   # same terms (one form per expression); hashable
+re.root_table  # {fields: {JordanSet, ...}}, a copy built on each read
 ```
+
+`RootExpression` and `MonomialProfile` are immutable; every operation returns a
+new object. Both work inside `numba.njit` (`+ ^ * & ~ == len`); count
+(`upper()`, `lower()`) in Python, where the integers are exact.
+
+### MonomialProfile
+
+```python
+from FRLab.Tools.RootCounting.MonomialProfile import MonomialProfile, TermSet
+
+mp = cmpr.monomial_profiles()[i]            # for bit i
+mp = MonomialProfile([TermSet({0: 7}, {0: 1})])   # {block: size}, {block: count}
+mp = MonomialProfile.from_arrays([0, 2], [7, 3], [[1, 3], [2, -1]])  # blocks, sizes, one row per term (-1: block absent)
+mp.upper()   # → int: number of monomials allowed (exact)
+mp1 + mp2, mp1 * mp2, ~mp   # sum, product, sum with the constant
+mp.terms     # frozenset of TermSet, a copy built on each read
+mp.get_cube_candidates()    # cube profiles for a cube attack
+```
+
+See `docs/architecture/root-counting/Weight Tables.md`.
 
 ### Cost Estimation
 

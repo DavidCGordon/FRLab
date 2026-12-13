@@ -4,10 +4,7 @@ import numpy as np
 
 from FRLab.BooleanLogic import BooleanANF, BooleanFunction
 
-from FRLab.Cryptanalysis.Components.Adapters.equation_repr import (
-    coef_vector_to_anf,
-    extract_monomials,
-)
+from FRLab.Cryptanalysis.Components.Adapters.equation_repr import coef_vector_to_anf
 from FRLab.Cryptanalysis.Components.EquationStores.IndexedEqStore import IndexedEqStore
 
 
@@ -39,15 +36,15 @@ class SymbolicEqStore(IndexedEqStore):
 
     def insert_equation(
         self,
-        equation: BooleanFunction | np.ndarray[tuple[int], np.dtype[np.uint8]],
+        equation: BooleanFunction | BooleanANF | np.ndarray[tuple[int], np.dtype[np.uint8]],
         identifier: Any = None,
         translate_ANF: bool = True,
     ):
         """Insert an equation into the symbolic bag.
 
-        :param equation: A BooleanFunction (from any generator) or
-            ndarray coefficient vector (static mode only).
-        :type equation: BooleanFunction | np.ndarray
+        :param equation: A BooleanFunction (from any generator), a BooleanANF,
+            or an ndarray coefficient vector (static mode only).
+        :type equation: BooleanFunction | BooleanANF | np.ndarray
         :param identifier: Optional metadata (clock time, cube, etc.).
         :type identifier: Any, optional
         :param translate_ANF: Whether to convert BooleanFunction to ANF
@@ -69,17 +66,16 @@ class SymbolicEqStore(IndexedEqStore):
                 )
             anf = coef_vector_to_anf(equation, self.idx_to_comb)
 
+        elif isinstance(equation, BooleanANF):
+            anf = equation
+            self._known_monomials_of(anf)
         elif isinstance(equation, BooleanFunction):
-            for comb in extract_monomials(equation, translate_ANF):
-                if comb not in self.comb_to_idx:
-                    self._update_known_monomials(comb)
-
-            anf = BooleanANF.from_BooleanFunction(
-                equation.translate_ANF() if translate_ANF else equation
-            )
+            anf = BooleanANF.from_BooleanFunction(equation)
+            # without translate_ANF, the columns are those of the arguments as they stand
+            self._known_monomials_of(anf if translate_ANF else equation, translate_ANF)
         else:
             raise TypeError(
-                f"Equation must be a BooleanFunction or ndarray, not {type(equation)}."
+                f"Equation must be a BooleanFunction, BooleanANF or ndarray, not {type(equation)}."
             )
 
         self.equation_ids[self.num_eqs] = identifier

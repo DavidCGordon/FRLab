@@ -289,11 +289,50 @@ def test_period_variants_agree_where_the_unsafe_search_is_valid(name, fn, _seed,
 def test_indexing_reads_cells_and_copies_slices():
     reg = FeedbackRegister([1, 0, 1, 1, 0], Fibonacci(5, [1, 0, 1, 0, 0, 1]))
 
-    # a cell is a uint8 scalar; a slice is an array that does not follow the register
+    # a cell is a Python int, whatever kind of integer indexes it; a slice is
+    # an array that does not follow the register
     assert reg[0] == 1
-    assert isinstance(reg[0], np.uint8)
+    assert type(reg[0]) is int
+    assert type(reg[-2]) is int
+    assert reg[-2] == 1
+    assert type(reg[np.int64(3)]) is int
+    assert reg[np.int64(3)] == 1
     cells = reg[1:4]
     assert list(cells) == [0, 1, 1]
     reg[2] = 0
     assert list(cells) == [0, 1, 1]
     assert reg[2] == 0
+
+
+def test_the_bits_of_a_register_add_up_as_python_ints():
+    # 300 cells, all one. The state is a uint8 array, and a numpy uint8 keeps
+    # its width in arithmetic: added up as numpy scalars, the cells would give
+    # 300 - 256 = 44. Read through the register they are Python ints.
+    size = 300
+    reg = FeedbackRegister([1] * size, Fibonacci(size, [1] + [0] * (size - 1) + [1]))
+
+    assert sum(reg[i] for i in range(size)) == size
+    assert sum(reg) == size
+    assert sum(reversed(reg)) == size
+    assert all(type(bit) is int for bit in reg)
+    assert all(type(bit) is int for bit in reversed(reg))
+    assert reg[0] - reg[1] - reg[2] == -1
+
+    # a function evaluated on the register reads the same ints
+    assert type(VAR(7).eval(reg)) is int
+    total = 0
+    for i in range(size):
+        total += VAR(i).eval(reg)
+    assert total == size
+
+
+def test_a_cell_of_a_batch_is_a_python_int_and_a_state_an_array():
+    reg = FeedbackRegister(np.array([[1, 0, 1, 1, 0], [0, 1, 1, 0, 1]], dtype=np.uint8),
+                           Fibonacci(5, [1, 0, 1, 0, 0, 1]))
+
+    assert type(reg[1, 2]) is int
+    assert reg[1, 2] == 1
+    assert isinstance(reg[1], np.ndarray)
+    assert list(reg[1]) == [0, 1, 1, 0, 1]
+    # iterating a batch gives its states, one row at a time
+    assert [list(state) for state in reg] == [[1, 0, 1, 1, 0], [0, 1, 1, 0, 1]]

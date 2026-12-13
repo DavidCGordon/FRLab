@@ -24,7 +24,7 @@ from FRLab.Cryptanalysis.Components.EquationStores.FilteringEqStore import (
 from FRLab.Cryptanalysis.Components.EquationStores.LUEqStore import LUEqStore
 
 if TYPE_CHECKING:
-    from FRLab.BooleanLogic import BooleanFunction
+    from FRLab.BooleanLogic import BooleanANF
 
 log = get_logger(__name__)
 
@@ -132,7 +132,7 @@ def RAA_offline(
             annihilator_eqs._update_known_monomials((v,))
 
         eq_gen = SubstitutionEqGenerator(
-            feedback_fn, [annihilator, multiple], 2**feedback_fn.size
+            feedback_fn, [annihilator, multiple], 2**feedback_fn.size, anf=True
         )
 
         # have to check ranks, since number of
@@ -145,8 +145,8 @@ def RAA_offline(
 
     # main equation loop
     for t, (ann_eq, mult_eq) in enumerate(eq_gen): # type: ignore (to narrow types correctly)
-        ann_eq:  BooleanFunction | np.ndarray[tuple[int],np.dtype[np.uint8]]
-        mult_eq: BooleanFunction | np.ndarray[tuple[int],np.dtype[np.uint8]]
+        ann_eq:  BooleanANF | np.ndarray[tuple[int],np.dtype[np.uint8]]
+        mult_eq: BooleanANF | np.ndarray[tuple[int],np.dtype[np.uint8]]
 
         # don't generate equations for initializatipon rounds
         if t < init_rounds: continue

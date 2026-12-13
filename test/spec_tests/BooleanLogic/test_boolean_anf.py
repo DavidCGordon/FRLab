@@ -200,6 +200,119 @@ def test_round_trip_agrees_on_all_inputs():
         )
 
 
+# ── Substitution ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("variables", [
+    list(range(12)),             # ints: products of few pairs formed as bitsets in Python
+    list(range(60, 140)),        # ints past one 64-bit word
+    ["a", "b", ("s", 1), None],  # any hashable, as dict keys
+    [0, 1, 2, "k"],              # mixed
+])
+def test_compose_substitutes_each_variable_as_the_set_model_does(variables):
+    from FRLab.BooleanLogic.BooleanANF import SMALL_TERMS
+
+    rng = random.Random(len(variables) + 7)
+
+    def model_product(a, b):
+        product = set()
+        for x in a:
+            for y in b:
+                product ^= {x | y}
+        return frozenset(product)
+
+    for _ in range(20):
+        polynomial = BooleanANF([rng.sample(variables, rng.randint(0, 3)) for _ in range(rng.randint(0, 2 * SMALL_TERMS))])
+        # images from one monomial to past the small form, so that products
+        # cross from bitsets in Python to the compiled kernels; one variable
+        # is left out, and stays as it is
+        held = variables[:-1]
+        images = {v: BooleanANF([rng.sample(variables, rng.randint(0, 3)) for _ in range(rng.randint(1, 2 * SMALL_TERMS))])
+                  for v in held}
+        expected = set()
+        for monomial in polynomial.terms:
+            image = frozenset({frozenset()})
+            for v in monomial:
+                image = model_product(image, images[v].terms if v in images else {frozenset({v})})
+            expected ^= image
+        assert polynomial.compose(images).terms == expected
+
+
+def test_compose_takes_a_list_for_int_variables_and_leaves_the_rest():
+    x0_plus_1 = BooleanANF([[0], []])
+    x1_x2 = BooleanANF([[1, 2]])
+    # (x0 + 1) x1 + x5 with x0 -> x1 x2, x1 -> x0 + 1; x5 is past the list
+    composed = BooleanANF([[0, 1], [1], [5]]).compose([x1_x2, x0_plus_1])
+    assert composed == (x1_x2 ^ _ONE) & x0_plus_1 ^ BooleanANF([[5]])
+    assert BooleanANF([True]).compose([x1_x2]) == _ONE
+    assert BooleanANF().compose([x1_x2]) == _ZERO
+
+
+def test_compose_rejects_an_image_that_is_not_an_anf():
+    with pytest.raises(TypeError, match="not a BooleanANF"):
+        BooleanANF([[0]]).compose([VAR(1)])
+
+
+def test_composing_with_the_update_clocks_a_register_symbolically():
+    from FRLab.FeedbackFunctions import CMPR, MPR
+    from FRLab.FeedbackRegister import FeedbackRegister
+
+    fn = CMPR([MPR(5, [1, 0, 1, 0, 0, 1], [1, 1, 0, 0, 1]), MPR(3, [1, 1, 0, 1], [1, 0, 1])])
+    fn[0].add_arguments(BooleanFunction.from_ANF([[5, 6], [7]]))
+    update = [BooleanANF.from_BooleanFunction(f) for f in fn.fn_list]
+    # if p is bit 0 at time t in the bits at time 0, p composed with the
+    # update is bit 0 at time t + 1: the state at time 1 put in for time 0
+    bit_0 = BooleanANF([[0]])
+    rng = random.Random(3)
+    seeds = [rng.getrandbits(8) for _ in range(20)]
+    registers = [FeedbackRegister(seed, fn) for seed in seeds]
+    for _ in range(12):
+        for seed, register in zip(seeds, registers, strict=True):
+            start = [(seed >> i) & 1 for i in range(8)]
+            assert bit_0.to_BooleanFunction().eval(start) == register._state[0]
+            register.clock(compiled=False)
+        bit_0 = bit_0.compose(update)
+
+
+# ── Listing and conversion ────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("size", [5, 40, 200])   # both forms
+def test_monomials_are_listed_in_graded_order(size):
+    rng = random.Random(size)
+    anf = BooleanANF([rng.sample(range(130), rng.randint(0, 4)) for _ in range(size)])
+    listed = anf.monomials()
+    assert {frozenset(m) for m in listed} == anf.terms
+    assert all(list(m) == sorted(m) for m in listed)
+    # by degree, then by the highest variable in which two monomials differ
+    assert listed == sorted(listed, key=lambda m: (len(m), m[::-1]))
+
+    named = BooleanANF([["b", "a"], ["c"], ["a", "c"], []])
+    assert {frozenset(m) for m in named.monomials()} == named.terms
+    assert [len(m) for m in named.monomials()] == [0, 1, 2, 2]
+
+
+def test_to_BooleanFunction_writes_the_monomials_in_the_order_monomials_lists_them():
+    # equal polynomials, whatever order they were built in, give the same function
+    a = BooleanANF([[3, 1], [0], [2], [1, 2], []])
+    b = BooleanANF([[], [1, 2], [2], [0], [1, 3]])
+    assert str(a.to_BooleanFunction()) == str(b.to_BooleanFunction())
+    assert BooleanANF.from_BooleanFunction(a.to_BooleanFunction()) == a
+
+
+def test_a_function_written_as_a_sum_of_products_reads_as_its_anf():
+    # a sum of products of variables, as translate_ANF writes one, is read
+    # monomial by monomial; the same function written any other way is
+    # expanded gate by gate, and the two must agree
+    sums = [
+        XOR(AND(VAR(0), VAR(1)), VAR(2), CONST(1)),
+        XOR(AND(VAR(0), VAR(1)), AND(VAR(1), VAR(0)), VAR(3)),   # a repeated monomial cancels
+        XOR(VAR(4), CONST(0), CONST(True)),
+        XOR(AND(VAR(2), VAR(2)), VAR(2)),                          # x2 x2 is x2
+    ]
+    for fn in sums:
+        expanded = BooleanANF.from_BooleanFunction(NOT(NOT(fn)))
+        assert BooleanANF.from_BooleanFunction(fn) == expanded
+
+
 # ── ANF as the Mobius transform of the truth table ────────────────────────────
 
 def random_xor_of_ands(rng, n, terms=3, max_degree=3):

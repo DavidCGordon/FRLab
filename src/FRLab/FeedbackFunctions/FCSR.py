@@ -1,4 +1,3 @@
-from math import ceil, floor, log2
 from typing import TYPE_CHECKING
 
 from FRLab.BooleanLogic import AND, VAR, XOR, BooleanFunction
@@ -240,24 +239,27 @@ class FCSR(FeedbackFunction):
         if den == 1 and num == 1:
             return (2,[1,0,1])
 
+        # Sizes and the split in integers: num and den are as long as the
+        # sequence they came from, past what a float holds exactly. For an
+        # integer x >= 1, ceil(log2(x)) is (x - 1).bit_length(), and
+        # ceil(log2(|num|/3 + 1)) is the least s with 3 * 2^s >= |num| + 3,
+        # which is ceil((|num| + 3) / 3) - 1 written in s bits.
         if  num > 0:
-            size = 1 + ceil(log2(max(den,abs(num))))
+            size = 1 + (max(den, num) - 1).bit_length()
             values = 2**size - num
             carries = 0
 
         else:
             size = max(
-                ceil(log2(abs(num)/3 + 1)) + 1,
-                ceil(log2(den))
+                (-(-(abs(num) + 3) // 3) - 1).bit_length() + 1,
+                (den - 1).bit_length()
             )
 
-            values = carries = floor(abs(num) / 3)
-            if floor(abs(num)) % 3 == 1:
+            values = carries = abs(num) // 3
+            if abs(num) % 3 == 1:
                 values += 1
-            elif floor(abs(num)) % 3 == 2:
+            elif abs(num) % 3 == 2:
                 carries += 1
-            else:
-                pass
 
         # convert a,c into a state.
         out_state = [0 for i in range(2*size-1)]

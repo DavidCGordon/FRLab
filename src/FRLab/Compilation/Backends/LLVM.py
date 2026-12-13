@@ -180,6 +180,42 @@ def sliced_ir(program: IR.Program, name: str, words: int) -> str:
             + "\n".join(lines) + "\n  ret void\n}\n")
 
 
+def packed_function_ir(program: IR.Program, name: str) -> str:
+    """LLVM IR for `u8 name(const u64 *in)`: one function's value on the packed layout.
+
+    The state is read as words, cell `k` at bit `k mod 64` of word `k // 64`
+    (`packed_ir`), each input bit shifted out of its word, and the gates are
+    computed on single bits (`i1`).
+
+    :param program: A program with one output.
+    :type program: IR.Program
+    :param name: The function's symbol.
+    :type name: str
+    :return: The IR text of the function.
+    :rtype: str
+    """
+    lines: list[str] = []
+    bits: list[str] = []
+    for i, op in enumerate(program.operations):
+        value = f"%v{i}"
+        if op[0] == IR.INPUT:
+            word, place = divmod(op[1], 64)
+            lines.append(f"  %p{i} = getelementptr i64, ptr %in, i64 {word}")
+            lines.append(f"  %w{i} = load i64, ptr %p{i}, align 8")
+            lines.append(f"  %s{i} = lshr i64 %w{i}, {place}")
+            lines.append(f"  {value} = trunc i64 %s{i} to i1")
+        elif op[0] == IR.CONST:
+            value = "true" if op[1] else "false"
+        elif op[0] == IR.NOT:
+            lines.append(f"  {value} = xor i1 {bits[op[1]]}, true")
+        else:
+            lines.append(f"  {value} = {op[0]} i1 {bits[op[1]]}, {bits[op[2]]}")
+        bits.append(value)
+    lines.append(f"  %result = zext i1 {bits[program.outputs[0]]} to i8")
+    return (f"define i8 @{name}(ptr noalias nocapture readonly %in) {{\n"
+            + "\n".join(lines) + "\n  ret i8 %result\n}\n")
+
+
 class _LLVMWords:
     """A builder that writes a fact's word program as LLVM instructions on `i{bits}`."""
 

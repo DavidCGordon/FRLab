@@ -21,7 +21,7 @@ from FRLab.Cryptanalysis.Components.EquationSolving.LU_Solver import LUSolver
 from FRLab.Cryptanalysis.Components.EquationStores.LUEqStore import LUEqStore
 
 if TYPE_CHECKING:
-    from FRLab.BooleanLogic import BooleanFunction
+    from FRLab.BooleanLogic import BooleanANF
 
 log = get_logger(__name__)
 
@@ -97,7 +97,7 @@ def NAA_offline(
         for v in range(len(feedback_fn)):
             eqs._update_known_monomials((v,))
 
-        eq_gen = SubstitutionEqGenerator(feedback_fn, output_fn, 2**feedback_fn.size)
+        eq_gen = SubstitutionEqGenerator(feedback_fn, output_fn, 2**feedback_fn.size, anf=True)
         # monomials are discovered as equations arrive, so there is no total
         total = None
 
@@ -106,7 +106,7 @@ def NAA_offline(
 
     # main loop:
     for t, equation in enumerate(eq_gen): #type: ignore  (to narrow types correctly)
-        equation: BooleanFunction | np.ndarray[tuple[int],np.dtype[np.uint8]]
+        equation: BooleanANF | np.ndarray[tuple[int],np.dtype[np.uint8]]
 
         if t < init_rounds:
             continue

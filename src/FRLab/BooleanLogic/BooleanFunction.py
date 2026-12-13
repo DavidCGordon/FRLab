@@ -9,6 +9,8 @@ and how subfunctions and overrides become separate assignments.
 from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import Any, Protocol, Self
 
+import numpy as np
+
 from FRLab.JSON_Serialization import Serializable
 
 from FRLab.BooleanLogic.Dependents import invalidate_compiled, track_compiled
@@ -1136,13 +1138,19 @@ class BooleanFunction(Serializable):
             types which support indexing (such as dict or numpy.ndarray) also work. 
         :type array: IndexableContainer[int, Any]
         :raises NotImplementedError: If not overriden
-        :return: The value of the functions evaluation at this node.
+        :return: The value of the functions evaluation at this node. Over bits
+            read from a numpy array it is a Python scalar, as over a list or a
+            register, not the numpy scalar the gates' operators give: a numpy
+            scalar keeps its width, so that adding up `uint8` values wraps at 256.
         :rtype: Any
         """
         values = {}
         for node in self.postorder():
             values[node] = node._eval(values, array)
-        return values[self]
+        value = values[self]
+        if isinstance(value, np.generic):
+            return value.item()
+        return value
 
     def _eval_ANF(self,
         values: dict["BooleanFunction", Any],
@@ -1174,13 +1182,17 @@ class BooleanFunction(Serializable):
             types which support indexing (such as dict or numpy.ndarray) also work. 
         :type array: IndexableContainer[int, Any]
         :raises NotImplementedError: If not overriden
-        :return: The value of the functions evaluation at this node.
+        :return: The value of the functions evaluation at this node, a Python
+            scalar where the gates' operators give a numpy scalar, as in `eval`.
         :rtype: Any
         """
         values = {}
         for node in self.postorder():
             values[node] = node._eval_ANF(values, array)
-        return values[self]
+        value = values[self]
+        if isinstance(value, np.generic):
+            return value.item()
+        return value
 
     def compile(self,
         optimize: bool = True,

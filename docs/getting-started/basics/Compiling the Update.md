@@ -97,15 +97,20 @@ measures where the time goes on each path.
 
 When the work done at each state is your own, the loop can be compiled too,
 with [Numba](https://numba.pydata.org/), a compiler for numerical Python that
-FRLab already uses. A function decorated with `numba.njit` can take a register
-whose update is compiled, and use `run`, `clock` and `reg[i]` on it as Python
-does. This function counts how often bit 0 is 1 over a whole period of `big`:
+FRLab already uses. Numba's decorator for this is `numba.njit`, and
+`FRLab.njit` is that decorator with one compiler pass added (below): it takes
+the same arguments and returns the same compiled function, so Numba's
+documentation and its error messages apply to what you write. A function
+decorated with either can take a register whose update is compiled, and use
+`run`, `clock` and `reg[i]` on it as Python does. This function counts how
+often bit 0 is 1 over a whole period of `big`:
 
 ```python
-import numba
 import numpy as np
 
-@numba.njit
+import FRLab
+
+@FRLab.njit
 def ones_in_bit_0(reg, clocks):
     total = 0
     for r in reg.run(clocks):
@@ -129,11 +134,28 @@ print(reg)
 # 0000000000000001
 ```
 
+A loop that adds something up is clearer as one expression. Numba does not
+compile a generator expression, and this is the pass `FRLab.njit` adds: one
+handed to `sum`, `any`, `all`, `min`, `max` or `next`, among others, is
+compiled as the loop it stands for.
+
+```python
+@FRLab.njit
+def ones_in_bit_0_as_a_sum(reg, clocks):
+    return sum(r[0] for r in reg.run(clocks))
+
+print(ones_in_bit_0_as_a_sum(reg, 65535))
+# 32768
+```
+
+It runs as fast as the loop above. List comprehensions work as in Python,
+and `np.array([...])` over `run` fills an array directly.
+
 `compile()` also returns the compiled update itself, which Numba code can call
 on any array of bits: `F(a, out=b)` writes the state after `a` into `b`.
 
 ```python
-@numba.njit
+@FRLab.njit
 def ones_in_bit_0_by_hand(F, start, clocks):
     a = start.copy()
     b = np.empty_like(a)
@@ -150,9 +172,50 @@ print(ones_in_bit_0_by_hand(F, reg._state, 65535))
 ```
 
 The two run equally fast.
+
+A Boolean function can be passed into Numba code too, and read there with
+`eval`, as in Python, on a register or a state `run` yields. The register's
+output at each clock, its keystream, is then one comprehension, the same one
+that computes it in Python:
+
+```python
+output = XOR(VAR(0), AND(VAR(3), VAR(9)))
+
+@FRLab.njit
+def keystream(reg, f, n):
+    return np.array([f.eval(r) for r in reg.run(n)], dtype=np.uint8)
+
+in_python = [output.eval(r) for r in reg.copy().run(1000)]
+print(keystream(reg, output, 1000).tolist() == in_python)
+# True
+```
+
+The function is compiled as it enters Numba. Its compiled form,
+`f = output.compile()`, is called the same way, `f(r)`, and on a register
+holding many states at once it gives the output on every one of them, an
+array of one byte per state.
+
+The register's other methods work in Numba code as in Python: `reset()`,
+`set_state()`, `int(reg)` and `period()`, which gives `(period, preperiod)`,
+or None if the state does not repeat within its limit. Here, the period from
+each of the first three states:
+
+```python
+@FRLab.njit
+def periods_from(reg, count):
+    periods = []
+    for state in range(1, count + 1):
+        reg.set_state(state)
+        periods.append(reg.period()[0])
+    return periods
+
+print(periods_from(reg.copy(), 3))
+# [65535, 65535, 65535]
+```
+
 [User Code in Numba](../../architecture/compilation/compilation-design/User%20Code%20in%20Numba.md)
 describes every way to use registers, compiled updates and compiled functions
-from Numba.
+from Numba, and what `FRLab.njit` adds to `numba.njit`.
 
 ## Optimization
 

@@ -14,6 +14,8 @@ import numpy as np
 from FRLab import FeedbackRegister
 from FRLab.Reporting import get_logger
 
+from FRLab.Compilation import njit
+
 log = get_logger(__name__)
 
 
@@ -72,16 +74,29 @@ def keystream_verifier(
     # own use.
     compiled = getattr(feedback_fn, "_compiled", None) is not None
     test_length = min(test_length, len(keystream))
-    test_keystream = keystream[:test_length]
+    test_keystream = np.asarray(keystream[:test_length], dtype=np.uint8)
+    if compiled:
+        output = getattr(output_fn, "_compiled", None) or output_fn.compile()
 
     def keystream_matches(candidate):
         F.set_state(candidate)
-        for t, state in enumerate(F.run(test_length, compiled=compiled)):
+        if compiled:
+            return _reads(F, output, test_keystream)
+        for t, state in enumerate(F.run(test_length, compiled=False)):
             if output_fn.eval(state) != test_keystream[t]:
                 return False
         return True
 
     return keystream_matches
+
+
+@njit
+def _reads(register, output, keystream):
+    """Whether the output on the register's next states, its current one first, is `keystream`.
+
+    It stops at the first bit that differs, where most wrong candidates stop.
+    """
+    return all(output(r) == keystream[t] for t, r in enumerate(register.run(len(keystream))))
 
 
 @log.stage("Guessing remaining state")

@@ -240,22 +240,32 @@ class GroebnerEqStore2(FilteringEqStore):
         the input is as simple as possible before it enters the
         reduction pipeline.
 
-        :param equation: A BooleanFunction to add.
-        :type equation: BooleanFunction
+        :param equation: The equation to add.
+        :type equation: BooleanFunction | BooleanANF
         """
-        equation = equation.compose({
-            var: CONST(val) for var, val in self.solved_vars.items()
-        })
+        if isinstance(equation, BooleanANF):
+            # each solved variable is the constant polynomial it was pinned to
+            if self.solved_vars:
+                equation = equation.compose({
+                    var: BooleanANF([True]) if val else BooleanANF() for var, val in self.solved_vars.items()
+                })
+            anf = equation
+            variables = {var for monomial in anf.monomials() for var in monomial}
+        else:
+            equation = equation.compose({
+                var: CONST(val) for var, val in self.solved_vars.items()
+            })
+            anf = BooleanANF.from_BooleanFunction(equation)
+            variables = set(equation.idxs_used())
         # num_vars counts the variables this store has ever seen. Solved
         # variables were composed out above, so they cannot reappear in
-        # idxs_used() and the growth of unknown_vars is exactly the number of
+        # `variables` and the growth of unknown_vars is exactly the number of
         # new ones. This is the only place the set grows; every other site
         # moves a variable to solved_vars, which leaves the total alone.
         prev_unknown = len(self.unknown_vars)
-        self.unknown_vars |= set(equation.idxs_used())
+        self.unknown_vars |= variables
         self.num_vars += len(self.unknown_vars) - prev_unknown
 
-        anf = BooleanANF.from_BooleanFunction(equation)
         if anf.terms:
             self._inputs.append(anf)
 

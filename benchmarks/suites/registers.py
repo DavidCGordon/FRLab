@@ -5,6 +5,8 @@ from collections import Counter
 import numba
 import numpy as np
 
+import FRLab
+
 from FRLab.BooleanLogic import BooleanFunction
 
 from FRLab.FeedbackRegister import FeedbackRegister
@@ -157,6 +159,76 @@ def user_njit_loop(kind):
 
 
 @numba.njit
+def _keystream(reg, f, n):
+    values = np.empty(n, np.uint8)
+    for t, r in enumerate(reg.run(n)):
+        values[t] = f(r)
+    return values
+
+
+@benchmark("10,000,000 bits of an output (cell 0) of the {kind} register, read by a user's @numba.njit "
+           "loop calling the compiled output on each state run yields; compare user_njit_loop.",
+           cases={name: {"kind": name} for name in _CLOCKED})
+def njit_keystream(kind):
+    fn = _CLOCKED[kind]()
+    F = fn.compile()
+    f = BooleanFunction.from_ANF([[0]]).compile()
+    start = FeedbackRegister((1 << fn.size) - 1, fn)._state
+    # the loop of user_njit_loop counts cell 0 on the states after each of its
+    # clocks: those run yields from the state after the start
+    expected = _ones_in_cell_0(F, start, 10_000_000)
+    after_start = F(start)
+
+    def run():
+        assert int(_keystream(FeedbackRegister(after_start, fn), f, 10_000_000).sum()) == expected
+    return run
+
+
+@FRLab.njit
+def _keystream_comprehension(reg, f, n):
+    return np.array([f.eval(r) for r in reg.run(n)], dtype=np.uint8)
+
+
+@benchmark("10,000,000 bits of an output (cell 0) of the {kind} register, as an array comprehension over "
+           "run in a user's @FRLab.njit function, the output passed in as a BooleanFunction; compare "
+           "njit_keystream, the same bits by a loop into an array.",
+           cases={name: {"kind": name} for name in _CLOCKED})
+def njit_keystream_comprehension(kind):
+    fn = _CLOCKED[kind]()
+    F = fn.compile()
+    f = BooleanFunction.from_ANF([[0]])
+    start = FeedbackRegister((1 << fn.size) - 1, fn)._state
+    expected = _ones_in_cell_0(F, start, 10_000_000)
+    after_start = F(start)
+
+    def run():
+        assert int(_keystream_comprehension(FeedbackRegister(after_start, fn), f, 10_000_000).sum()) == expected
+    return run
+
+
+@FRLab.njit
+def _weight(reg, f, n):
+    return sum(f.eval(r) for r in reg.run(n))
+
+
+@benchmark("The ones among 10,000,000 bits of an output (cell 0) of the {kind} register, by sum over a "
+           "generator expression in a user's @FRLab.njit function (numba.njit with the pass that compiles "
+           "one as a loop); compare njit_register_run, the same count by a loop.",
+           cases={name: {"kind": name} for name in _CLOCKED})
+def njit_sum_generator(kind):
+    fn = _CLOCKED[kind]()
+    F = fn.compile()
+    f = BooleanFunction.from_ANF([[0]])
+    start = FeedbackRegister((1 << fn.size) - 1, fn)._state
+    expected = _ones_in_cell_0(F, start, 10_000_000)
+    after_start = F(start)
+
+    def run():
+        assert _weight(FeedbackRegister(after_start, fn), f, 10_000_000) == expected
+    return run
+
+
+@numba.njit
 def _ones_in_cell_0_by_clock(reg, clocks):
     # the same loop with the register itself: clock() and reg[0] inside numba
     total = 0
@@ -201,6 +273,46 @@ def njit_register_run(kind):
 
     def run():
         assert _ones_in_cell_0_by_run(FeedbackRegister(start, fn), 10_000_000) == expected
+    return run
+
+
+def _short_periods_in_python(reg, count, limit):
+    found = 0
+    for k in range(count):
+        reg.set_state(k + 1)
+        p = reg.period(limit=limit)
+        if p is not None:
+            found += p[0]
+    return found
+
+
+# the same loop, compiled by numba: set_state and period() inside it
+_short_periods = numba.njit(_short_periods_in_python)
+
+
+@benchmark("2,000 period searches of at most 1,000 clocks on the {kind} register, from the states "
+           "1 to 2,000 set with set_state, in a user's @numba.njit loop; compare short_periods_python.",
+           cases={name: {"kind": name} for name in _CLOCKED})
+def njit_short_periods(kind):
+    fn = _CLOCKED[kind]()
+    fn.compile()
+    expected = _short_periods_in_python(FeedbackRegister(1, fn), 2000, 1000)
+
+    def run():
+        assert _short_periods(FeedbackRegister(1, fn), 2000, 1000) == expected
+    return run
+
+
+@benchmark("The loop of njit_short_periods on the {kind} register, in Python: 2,000 period searches "
+           "of at most 1,000 clocks, from the states 1 to 2,000 set with set_state.",
+           cases={name: {"kind": name} for name in _CLOCKED})
+def short_periods_python(kind):
+    fn = _CLOCKED[kind]()
+    fn.compile()
+    expected = _short_periods_in_python(FeedbackRegister(1, fn), 2000, 1000)
+
+    def run():
+        assert _short_periods_in_python(FeedbackRegister(1, fn), 2000, 1000) == expected
     return run
 
 
@@ -272,6 +384,52 @@ def rows_cube_sum(kind):
     f = BooleanFunction.from_ANF([[0], [1, 2]]).compile()
     states = _cube_states(fn)
     return same_every_time(lambda: _cube_sums_by_rows(F, f, states))
+
+
+@numba.njit
+def _cube_sums(reg, f, n):
+    values = np.empty(len(reg), np.uint8)
+    return [f(r, out=values).sum() & 1 for r in reg.run(n)]
+
+
+@benchmark("500 cube sums over 65,536 states of the {kind} register, summed by a user's @numba.njit "
+           "loop over a batch register; compare batch_cube_sum, the same loop in Python.",
+           cases={name: {"kind": name} for name in _CUBE_REGISTERS})
+def njit_cube_sum(kind):
+    fn = _CUBE_REGISTERS[kind]()
+    F = fn.compile()
+    f = BooleanFunction.from_ANF([[0], [1, 2]]).compile()
+    states = _cube_states(fn)
+    expected = _cube_sums_by_rows(F, f, states)
+
+    def run():
+        assert _cube_sums(FeedbackRegister(states, fn), f, 500) == expected
+    return run
+
+
+@numba.njit
+def _keystreams(reg, f, n):
+    values = np.empty((n, len(reg)), np.uint8)
+    for t, r in enumerate(reg.run(n)):
+        f(r, out=values[t])
+    return values
+
+
+@benchmark("The keystreams of 500 bits from 65,536 states of the {kind} register, a byte per value, "
+           "written by a user's @numba.njit loop over a batch register, checked by their sums.",
+           cases={name: {"kind": name} for name in _CUBE_REGISTERS})
+def njit_batch_keystream(kind):
+    fn = _CUBE_REGISTERS[kind]()
+    F = fn.compile()
+    f = BooleanFunction.from_ANF([[0], [1, 2]]).compile()
+    states = _cube_states(fn)
+    expected = _cube_sums_by_rows(F, f, states)
+
+    def run():
+        values = _keystreams(FeedbackRegister(states, fn), f, 500)
+        assert values.shape == (500, len(states))
+        assert np.bitwise_xor.reduce(values, axis=1).tolist() == expected
+    return run
 
 
 # A batch of one group's worth of states, 512 on a processor with AVX-512:

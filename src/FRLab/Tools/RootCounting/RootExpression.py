@@ -1,4 +1,16 @@
+"""Root expressions: which roots a register's output sequence can have.
+
+Theory: `docs/theory/linear-complexity/Root Expressions and LC Estimation.md`
+and its parts, and `Root Multiplicities and Jordan Decomposition.md`. An
+expression is held as one array, a table of weights and Jordan lengths
+(`WeightTables.py`), one row per term; it passes into a `numba.njit` function
+and is added and multiplied there (`NumbaProfiles.py`).
+"""
+from collections.abc import Iterable, Mapping
 from math import gcd, lcm
+from typing import Self
+
+import numpy as np
 
 from FRLab.Reporting import get_logger
 
@@ -6,6 +18,14 @@ from FRLab.Tools.RootCounting.Combinatorics import binsum, powerset
 from FRLab.Tools.RootCounting.EvaluationFunctions import pessimistic_expected_value
 from FRLab.Tools.RootCounting.JordanSet import JordanSet
 from FRLab.Tools.RootCounting.OverlappingRectangle import rectangle_solve
+from FRLab.Tools.RootCounting.WeightTables import (
+    ABSENT,
+    LENGTHS,
+    expression_add,
+    expression_extend,
+    expression_multiply,
+    expression_of,
+)
 
 log = get_logger(__name__)
 
@@ -146,157 +166,259 @@ def is_embedded_subset(a,b):
 
 def is_root_subset(a,b):
     # all counts in A must be <= B to be a subset.
-    for k in a.roots.keys():
+    for k in a.roots:
         if a.roots[k] > b.roots[k]:
             return False
     return True
 
 
+_WORD = 2**64 - 1
+
+
+def _length_bits(lengths: Iterable[int]) -> int:
+    """A set of Jordan lengths as the integer with bit `m` set for each length `m` in it.
+
+    :param lengths: The lengths; a `range` of consecutive lengths is read without listing it.
+    :type lengths: Iterable[int]
+    :return: The integer.
+    :rtype: int
+    :raises ValueError: If a length is below 1.
+    """
+    if isinstance(lengths, range) and lengths.step == 1:
+        if lengths.start < 1:
+            raise ValueError(f"a Jordan length is at least 1, not {lengths.start}")
+        return (1 << lengths.stop) - (1 << lengths.start)
+    if not isinstance(lengths, (set, frozenset, list, tuple, range)):
+        # read once, so that an iterator is not used up by min()
+        lengths = list(lengths)
+    if min(lengths) < 1:
+        raise ValueError(f"a Jordan length is at least 1, not {min(lengths)}")
+    if len(lengths) <= 64:
+        bits = 0
+        for length in lengths:
+            bits |= 1 << int(length)
+        return bits
+    flags = np.zeros(max(lengths) + 1, np.uint8)
+    flags[np.fromiter(lengths, np.int64, len(lengths))] = 1
+    return int.from_bytes(np.packbits(flags, bitorder="little").tobytes(), "little")
+
+
+def _signed(word: int) -> int:
+    """A 64-bit word as the `int64` with the same bits, which is how a table holds Jordan lengths."""
+    return word - 2**64 if word >= 2**63 else word
+
+
 class RootExpression:
-    def __init__(self,root_table):
-        self.root_table = root_table
+    """An upper bound on the roots of a sequence, which bounds its linear complexity.
 
-    def extend(self, extension_jordan_set):
-        max_mult = 0
-        for field_tuple in self.root_table:
-            for term in self.root_table[field_tuple]:
-                if is_embedded_subset(extension_jordan_set, term):
-                    max_mult = max(max_mult,*term.mults)
+    A sequence over GF(2) that satisfies a linear recurrence is a sum of
+    exponentials at its roots, as the Fibonacci numbers are by Binet's formula,
+    and its linear complexity is the number of roots present, each counted
+    with its Jordan length (Root Expressions and Coset Classes; Root
+    Multiplicities and Jordan Decomposition). A root expression is a sum of
+    terms that together contain every root the sequence can have. A term is a
+    product of coset classes <e . w>, one for each field degree `e` it
+    involves, the roots of GF(2^e) of coset weight from 1 to `w`, together
+    with a set of Jordan lengths; the term with no field is the root 1.
 
-        field_tuple = tuple(sorted(extension_jordan_set.roots.keys()))
-        return self + RootExpression({
-            field_tuple: {JordanSet(extension_jordan_set.roots, {max_mult + 1})}
-        })
+    Sums and products follow the five root-expression propositions. A product
+    of two terms adds their weights field by field, up to the field's degree
+    (Proposition 2), and takes the Jordan lengths of the tensor products of
+    their lengths. In a sum, a term gives up a Jordan length that a term over
+    the same fields with every weight at least as large also records, since
+    that term already counts the same roots with that length; a term left
+    with no length is dropped. So for each length, the terms over one set of
+    fields that record it are pairwise incomparable. Two expressions are
+    equal when they have the same terms with the same lengths.
 
-    def __str__(self):
+    An expression does not change once made: `+`, `^`, `*`, `&`, `~` and
+    `extend` return new expressions. `root_table` gives the terms as
+    `JordanSet` objects.
+
+    :param root_table: The terms, as sets of `JordanSet` filed under the sorted
+        tuple of their field degrees. The terms are filed by their own fields,
+        whatever key they are given under.
+    :type root_table: Mapping[tuple[int, ...], Iterable[JordanSet]]
+    :raises ValueError: If a weight is negative or a Jordan length is below 1.
+    """
+
+    __slots__ = ("_counted", "_table")
+
+    def __init__(self, root_table: Mapping[tuple[int, ...], Iterable[JordanSet]]) -> None:
+        terms = [term for filed in root_table.values() for term in filed if term.mults]
+        space = sorted({int(degree) for term in terms for degree in term.roots})
+        if space and space[0] < 1:
+            raise ValueError(f"the degree of a field is at least 1, not {space[0]}")
+        column = {degree: i for i, degree in enumerate(space)}
+        recorded = [_length_bits(term.mults) for term in terms]
+        # as few words as hold the largest length m, which is bit m: m // 64 + 1 of them
+        words = (max((bits.bit_length() for bits in recorded), default=1) + 63) // 64
+        rows = [space + [LENGTHS] * words]
+        for term, bits in zip(terms, recorded, strict=True):
+            row = [ABSENT] * len(space)
+            for degree, weight in term.roots.items():
+                if weight < 0:
+                    raise ValueError(f"the class of degree {degree} has the negative weight {weight}")
+                row[column[degree]] = min(int(weight), int(degree))
+            if words == 1:
+                row.append(_signed(bits))
+            else:
+                row.extend(np.frombuffer(bits.to_bytes(8 * words, "little"), "<i8").tolist())
+            rows.append(row)
+        table = np.array(rows, np.int64)
+        # one term is a table as it stands
+        self._table = expression_of(table) if len(terms) > 1 else table
+        self._counted: list[tuple[list[tuple[int, int]], int]] | None = None
+
+    @classmethod
+    def _from_table(cls, table: np.ndarray) -> Self:
+        """The expression of a table already in its one form (`WeightTables.py`)."""
+        expression = cls.__new__(cls)
+        expression._table = table
+        expression._counted = None
+        return expression
+
+    def _unpacked(self) -> tuple[list[int], list[tuple[list[int], int]]]:
+        """The field degrees, and each term as its weights on them and its Jordan lengths as the bits of one integer."""
+        table = self._table
+        header = table[0].tolist()
+        width = len(header)
+        while width and header[width - 1] == LENGTHS:
+            width -= 1
+        weights = table[1:, :width].tolist()
+        if width + 1 == len(header):
+            recorded = [word & _WORD for word in table[1:, width].tolist()]
+        else:
+            recorded = [int.from_bytes(row.astype("<i8").tobytes(), "little") for row in table[1:, width:]]
+        return header[:width], list(zip(weights, recorded, strict=True))
+
+    def _rows(self) -> list[tuple[list[tuple[int, int]], int]]:
+        """Each term as its (degree, weight) pairs, by degree, and its largest Jordan length."""
+        counted = self._counted
+        if counted is None:
+            space, terms = self._unpacked()
+            counted = [
+                ([(degree, weight) for degree, weight in zip(space, weights, strict=True) if weight >= 0],
+                 bits.bit_length() - 1)
+                for weights, bits in terms
+            ]
+            self._counted = counted
+        return counted
+
+    def _term_table(self) -> dict[tuple[int, ...], list[JordanSet]]:
+        """The terms as new `JordanSet` objects, filed by field degrees, in the order of the table."""
+        space, terms = self._unpacked()
+        filed: dict[tuple[int, ...], list[JordanSet]] = {}
+        for weights, bits in terms:
+            roots = {degree: weight for degree, weight in zip(space, weights, strict=True) if weight >= 0}
+            if bits.bit_length() <= 256:
+                lengths = {length for length in range(bits.bit_length()) if (bits >> length) & 1}
+            else:
+                flags = np.frombuffer(bits.to_bytes(bits.bit_length() // 8 + 1, "little"), np.uint8)
+                lengths = set(np.flatnonzero(np.unpackbits(flags, bitorder="little")).tolist())
+            field_tuple = tuple(roots)
+            if field_tuple not in filed:
+                filed[field_tuple] = []
+            filed[field_tuple].append(JordanSet(roots, lengths))
+        return filed
+
+    @property
+    def root_table(self) -> dict[tuple[int, ...], set[JordanSet]]:
+        """The terms, as sets of `JordanSet` filed under the sorted tuple of their field degrees.
+
+        :return: The terms; changing the table does not change the expression.
+        :rtype: dict[tuple[int, ...], set[JordanSet]]
+        """
+        return {field_tuple: set(terms) for field_tuple, terms in self._term_table().items()}
+
+    def __len__(self) -> int:
+        return self._table.shape[0] - 1
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, RootExpression):
+            return NotImplemented
+        # a table has one form, so equal expressions have equal tables
+        return np.array_equal(self._table, other._table)
+
+    def __hash__(self) -> int:
+        return hash((self._table.shape, self._table.tobytes()))
+
+    def extend(self, extension_jordan_set: JordanSet) -> "RootExpression":
+        """Add a block's own roots, one Jordan length above any term that already contains them.
+
+        This is the step "composition + <s . 1>" of the CMPR algorithm (How
+        Root Expressions Are Propagated): the block's resolvent meets a root
+        of its chaining input that is also one of its own a second time, so
+        the roots of `extension_jordan_set` get one more than the largest
+        Jordan length of a term that contains all of them.
+
+        :param extension_jordan_set: The block's own class; its lengths are not read.
+        :type extension_jordan_set: JordanSet
+        :return: The extended expression.
+        :rtype: RootExpression
+        """
+        roots = extension_jordan_set.roots
+        degrees = sorted(roots)
+        if degrees and degrees[0] < 1:
+            raise ValueError(f"the degree of a field is at least 1, not {degrees[0]}")
+        for degree in degrees:
+            if roots[degree] < 0:
+                raise ValueError(f"the class of degree {degree} has the negative weight {roots[degree]}")
+        own = np.array([
+            [*degrees, LENGTHS],
+            [*(min(int(roots[degree]), degree) for degree in degrees), 0],
+        ], np.int64)
+        return RootExpression._from_table(expression_extend(self._table, own))
+
+    def __str__(self) -> str:
         outstr = "{\n"
-        for field_tuple in self.root_table:
-            outstr += f"{field_tuple}: " + " + ".join(str(term) for term in self.root_table[field_tuple])
+        for field_tuple, terms in self._term_table().items():
+            outstr += f"{field_tuple}: " + " + ".join(str(term) for term in terms)
             outstr += "\n"
         outstr += "}"
         return outstr
 
-    def __copy__(self):
-        new_table = {}
-        for field_tuple in self.root_table:
-            new_table[field_tuple] = set()
-            for JSet in self.root_table[field_tuple]:
-                new_table[field_tuple].add(JSet.__copy__())
-        return RootExpression(new_table)
+    def __copy__(self) -> Self:
+        # the table is never written to, so the copy shares it
+        copy = type(self)._from_table(self._table)
+        copy._counted = self._counted
+        return copy
 
+    def __deepcopy__(self, memo: dict) -> Self:
+        return self.__copy__()
 
+    def __xor__(self, other: "RootExpression") -> "RootExpression": return self.__add__(other)
+    def __add__(self, other: "RootExpression") -> "RootExpression":
+        """The union of the two expressions' roots (Proposition 4), each with the Jordan lengths either records."""
+        if not isinstance(other, RootExpression):
+            return NotImplemented
+        return RootExpression._from_table(expression_add(self._table, other._table))
 
-    def __xor__(self, other): return self.__add__(other)
-    def __add__(self, other):
-        # clean out redundant subsets and merge.
-
-        # add selfs terms
-        output = self.__copy__()
-        for field_tuple in other.root_table:
-            # if there is no conflict, just write directly:
-            if field_tuple not in self.root_table:
-                output.root_table[field_tuple] = set()
-                for JSet in other.root_table[field_tuple]:
-                    output.root_table[field_tuple].add(JSet)
-                continue
-
-            # otherwise, split mults:
-            # problem there could be smaller things, which were kept for mult reasons
-            for JSet in other.root_table[field_tuple]:
-                new_term = JSet.__copy__()
-
-                # add in the new term:
-                to_remove = []
-                merge_location = None
-                for already_added in output.root_table[field_tuple]:
-                    smaller = is_root_subset(new_term, already_added)
-                    bigger = is_root_subset(already_added,new_term)
-
-                    if smaller and bigger:
-                        merge_location = already_added
-                    elif smaller:
-                        new_term.mults -= already_added.mults
-                        # can break early in this case
-                        if not new_term.mults:
-                            break
-                    elif bigger:
-                        already_added.mults -= new_term.mults
-                        if not already_added.mults:
-                            to_remove.append(already_added)
-
-                # update the table entry accordingly:
-                if new_term.mults and merge_location is not None:
-                    merge_location.mults |= new_term.mults
-                elif new_term.mults and merge_location is None:
-                    output.root_table[field_tuple].add(new_term)
-                for term in to_remove:
-                    output.root_table[field_tuple].remove(term)
-
-        #print("\n")
-        return output
-
-
-    def __and__(self, other): return self.__mul__(other)
-    def __mul__(self, other):
-        # clean out redundant subsets and merge.
-
-        # add selfs terms
-        output = RootExpression({})
-        for field_tuple1 in self.root_table:
-            for field_tuple2 in other.root_table:
-                target_field_tuple = tuple(sorted(set(field_tuple1) | set(field_tuple2)))
-
-                # add if needed
-                if target_field_tuple not in output.root_table:
-                    output.root_table[target_field_tuple] = set()
-
-                for JSet1 in self.root_table[field_tuple1]:
-                    for JSet2 in other.root_table[field_tuple2]:
-                        prod = JSet1 * JSet2
-
-                        # add in the new term:
-                        to_remove = []
-                        merge_location = None
-                        for already_added in output.root_table[target_field_tuple]:
-                            smaller = is_root_subset(prod, already_added)
-                            bigger = is_root_subset(already_added,prod)
-
-                            if smaller and bigger:
-                                merge_location = already_added
-                            elif smaller:
-                                prod.mults -= already_added.mults
-                                # can break early in this case
-                                if not prod.mults:
-                                    break
-                            elif bigger:
-                                already_added.mults -= prod.mults
-                                if not already_added.mults:
-                                    to_remove.append(already_added)
-
-                        # update the table entry accordingly:
-                        if prod.mults and merge_location is not None:
-                            merge_location.mults |= prod.mults
-                        elif prod.mults and merge_location is None:
-                            output.root_table[target_field_tuple].add(prod)
-                        for term in to_remove:
-                            output.root_table[target_field_tuple].remove(term)
-        return output
+    def __and__(self, other: "RootExpression") -> "RootExpression": return self.__mul__(other)
+    def __mul__(self, other: "RootExpression") -> "RootExpression":
+        """The products of a root of each expression (Propositions 2 and 3), with the Jordan lengths of the products."""
+        if not isinstance(other, RootExpression):
+            return NotImplemented
+        return RootExpression._from_table(expression_multiply(self._table, other._table))
 
     @classmethod
-    #def logical_one(self): return RootExpression({(): set([JordanSet({}, {1})])})
-    def logical_one(cls): return RootExpression({(): {JordanSet({}, {1})}})
+    def logical_one(cls) -> "RootExpression":
+        """The constant sequence 1: the root 1 alone, with Jordan length 1."""
+        return RootExpression._from_table(np.array([[LENGTHS], [2]], np.int64))
 
     @classmethod
-    def logical_zero(cls): return RootExpression({})
+    def logical_zero(cls) -> "RootExpression":
+        """The zero sequence, which has no root."""
+        return RootExpression._from_table(np.array([[LENGTHS]], np.int64))
 
-    def __invert__(self): return self ^ RootExpression.logical_one()
+    def __invert__(self) -> "RootExpression": return self ^ RootExpression.logical_one()
 
 
     """
     Evaluation
     """
 
-    def upper(self):
+    def upper(self) -> int:
         """Upper bound on the linear complexity: the number of roots the expression allows.
 
         When the field degrees of a basis are pairwise coprime this is the size of
@@ -320,27 +442,26 @@ class RootExpression:
         #  - this means no cleaning is necessary
         #  - but each embedded term might needs to be added to multiple entries in the basis table.
         #       - because the roots span across several subfields.
-        for field_tuple in self.root_table:
-            for term in self.root_table[field_tuple]:
-                full = []           # - All bases where b == c (contains the 1 coset)
-                partial = []        # - All bases where b != c (no embedded sets)
+        for roots, max_mult in self._rows():
+            full = []           # - All bases where b == c (contains the 1 coset)
+            partial = []        # - All bases where b != c (no embedded sets)
 
-                # Add each (b,c) pair to the right list:
-                for b,c in term.roots.items():
-                    if b == c: full.append((b,binsum(b,c-1)))
-                    else: partial.append((b,binsum(b,c)))
+            # Add each (b,c) pair to the right list:
+            for b,c in roots:
+                if b == c: full.append((b,binsum(b,c-1)))
+                else: partial.append((b,binsum(b,c)))
 
-                # Use the full list to distribute embedded sets to appropriate entries
-                #   - every subset of bases in the full list represents a valid subfield
-                for modifier in powerset(full):
-                    pairs = sorted(list(modifier) + partial)
-                    basis = tuple([x[0] for x in pairs])
-                    counts = tuple([max(term.mults)] + [x[1] for x in pairs])
+            # Use the full list to distribute embedded sets to appropriate entries
+            #   - every subset of bases in the full list represents a valid subfield
+            for modifier in powerset(full):
+                pairs = sorted(list(modifier) + partial)
+                basis = tuple([x[0] for x in pairs])
+                counts = tuple([max_mult] + [x[1] for x in pairs])
 
-                    if basis in basis_table:
-                        basis_table[basis].append(counts)
-                    else:
-                        basis_table[basis] = [counts]
+                if basis in basis_table:
+                    basis_table[basis].append(counts)
+                else:
+                    basis_table[basis] = [counts]
 
         # evaluate the basis table using hyperrec algorithm
         not_coprime = []
@@ -355,7 +476,7 @@ class RootExpression:
         return linear_complexity
 
 
-    def lower(self):
+    def lower(self) -> float:
         """Statistical lower estimate of the linear complexity (not a bound).
 
         Each class is counted by `pessimistic_expected_value`, which leaves out
@@ -373,27 +494,20 @@ class RootExpression:
         linear_complexity = 0
         basis_table = {}
 
-        # Evaluate only the maximum coset?
-        # cleaned_terms = maximal_elements(
-        #     leq_ordering = is_embedded_set,
-        #     inputs = [self.terms]
-        # )
-
         # add each term into the basis table.
-        for field_tuple in self.root_table:
-            for term in self.root_table[field_tuple]:
-                pairs = sorted([
-                    (b,pessimistic_expected_value(b,c))
-                    for b,c in term.roots.items()
-                ])
+        for roots, max_mult in self._rows():
+            pairs = sorted([
+                (b,pessimistic_expected_value(b,c))
+                for b,c in roots
+            ])
 
-                basis = tuple([x[0] for x in pairs])
-                counts = tuple([max(term.mults)] + [x[1] for x in pairs])
+            basis = tuple([x[0] for x in pairs])
+            counts = tuple([max_mult] + [x[1] for x in pairs])
 
-                if basis in basis_table:
-                    basis_table[basis].append(counts)
-                else:
-                    basis_table[basis] = [counts]
+            if basis in basis_table:
+                basis_table[basis].append(counts)
+            else:
+                basis_table[basis] = [counts]
 
         #solve basis table using hyperrec algorithm:
         for basis, rectangle_list in basis_table.items():
@@ -404,12 +518,5 @@ class RootExpression:
         return linear_complexity
 
 
-    """    
-    ALTERNATE MULTIPLICATION (test speeds/profile as future work).
-
-    def __mul__(self, other):
-        new_root_expression = RootExpression()
-        for term_a, term_b in product(self.terms, other.terms):
-            new_root_expresion += (term_a * term_b)
-        return new_root_expression
-    """
+# registers the numba types of both classes; at the end, because it imports this module
+import FRLab.Tools.RootCounting.NumbaProfiles  # noqa: F401

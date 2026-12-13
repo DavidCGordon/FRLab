@@ -1,5 +1,9 @@
 import numpy as np
-from numba import njit
+from numba import njit, types
+from numba.core import cgutils
+from numba.extending import intrinsic
+
+from FRLab.BooleanLogic.GradedANF import popcount
 
 from FRLab.Compilation.Backends.LLVM import slice_words
 from FRLab.Compilation.Sliced import to_blocks
@@ -37,54 +41,13 @@ def _berlekamp_massey_bijective(seq):
     :rtype: tuple[int, numpy.ndarray]
     :raises ValueError: If no length below len(seq) admits a bijective fit.
     """
-    seq = [int(b) for b in seq]
-
-    for m in range(1, len(seq)):
-        rows = [[seq[t + 1 + j] for j in range(m - 1)] for t in range(len(seq) - m)]
-        targets = [seq[t + m] ^ seq[t] for t in range(len(seq) - m)]
-
-        # Gaussian elimination over GF(2) on [rows | targets]
-        width = m - 1
-        augmented = [row[:] + [targets[i]] for i, row in enumerate(rows)]
-        pivots, pivot_row = [], 0
-        for col in range(width):
-            candidate = next(
-                (i for i in range(pivot_row, len(augmented)) if augmented[i][col]), None
-            )
-            if candidate is None:
-                continue
-            augmented[pivot_row], augmented[candidate] = \
-                augmented[candidate], augmented[pivot_row]
-            for i in range(len(augmented)):
-                if i != pivot_row and augmented[i][col]:
-                    augmented[i] = [x ^ y for x, y in zip(augmented[i], augmented[pivot_row])]
-            pivots.append(col)
-            pivot_row += 1
-
-        # inconsistent iff some row reads 0 ... 0 | 1
-        if any(all(v == 0 for v in row[:width]) and row[width] for row in augmented):
-            continue
-
-        taps = [0] * width
-        for r, col in enumerate(pivots):
-            taps[col] = augmented[r][width]
-
-        # Coefficient convention: _from_poly taps bit (size - idx) for each
-        # nonzero P[idx] with idx >= 1, and drops the lowest-index entry, which
-        # is why P[0] is set. Bit 0 needs idx = m; window position j is state
-        # bit j+1, hence idx = m-1-j.
-        polynomial = np.zeros(m + 1, dtype='uint8')
-        polynomial[0] = 1
-        polynomial[m] = 1
-        for j, bit in enumerate(taps):
-            if bit:
-                polynomial[m - 1 - j] = 1
-
-        return m, polynomial
-
-    raise ValueError(
-        f"No bijective LFSR of length below {len(seq)} generates this sequence."
-    )
+    seq = _bit_array(seq)
+    m, polynomial = _bijective_fit(seq)
+    if m == 0:
+        raise ValueError(
+            f"No bijective LFSR of length below {len(seq)} generates this sequence."
+        )
+    return m, polynomial
 
 
 def berlekamp_massey(seq, bijective = False):
@@ -134,86 +97,268 @@ def berlekamp_massey(seq, bijective = False):
     if bijective:
         return _berlekamp_massey_bijective(seq)
 
-    N = len(seq)
-    if type(seq) != np.ndarray:
-        seq = np.asarray(seq, dtype='uint8')
-    return _berlekamp_massey(N,seq)
+    seq = _bit_array(seq)
+    return _berlekamp_massey(len(seq), seq)
 
-@njit
-def _berlekamp_massey(N,seq):
-    # N = total number of bits to process
-    # current connection polynomial guess
-    curr_guess = np.zeros(N, dtype='uint8')
-    curr_guess[0] = 1
-    # prev. connection polynomial guess
-    prev_guess = np.zeros(N, dtype='uint8')
-    prev_guess[0] = 1
 
-    # L = current linear complexity
-    L = 0
-    # m = index of last change
-    m = -1
+def _bit_array(seq) -> np.ndarray:
+    """A binary sequence as an array of bytes, one bit in each.
 
-    #n = index of bit we are correcting.
-    for n in range(N):
+    Only the lowest bit of each entry is read afterwards. A list of Python
+    ints goes through `bytes`, which reads it several times faster than
+    `numpy.asarray` does.
 
-        # calculate discrepancy from LFSR frame
-        d = 0
-        for i in range(L+1):
-            d ^= (curr_guess[i] & seq[n-i])
+    :param seq: The sequence.
+    :type seq: Iterable[int] | numpy.ndarray
+    :return: Its terms, as `uint8`.
+    :rtype: numpy.ndarray
+    """
+    if isinstance(seq, np.ndarray):
+        return np.ascontiguousarray(seq, dtype=np.uint8)
+    if not isinstance(seq, (list, tuple)):
+        seq = list(seq)
+    try:
+        return np.frombuffer(bytes(seq), np.uint8)
+    except (TypeError, ValueError):
+        # entries that are not ints from 0 to 255
+        return np.asarray(seq, dtype=np.uint8)
 
-        #handle discrepancy (if needed)
-        if d != 0:
 
-            #store copy of current guess
-            temp = curr_guess.copy()
+# ── One sequence, 64 bits to a word ─────────────────────────────────────────
+#
+# Berlekamp-Massey as in Massey's paper, with the sequence and both
+# polynomials held 64 coefficients to a word. At step n the discrepancy is
+#
+#     d = sum over i = 0 .. L of C[i] s[n - i]        (over GF(2))
+#
+# which pairs C read upward with s read downward. So the sequence is stored
+# reversed: s[n] is bit `top - n` of `rev`. Then s[n - i] is bit
+# (top - n) + i, the window of the sequence the step needs starts at bit
+# top - n and runs upward as C does, and d is the parity of the AND of C with
+# that window, a word at a time. The update C <- C + x^(n - m) B is a shifted
+# XOR of words. Nothing else of the algorithm changes: the same discrepancy,
+# the same update, the same rule 2L <= n for when the length grows.
+#
+# C has degree at most L and B, the polynomial before the last change of
+# length, degree at most the length it had then (`prev_L`), so each loop runs
+# over only the words those degrees reach.
 
-            #curr_guess = curr_guess - (x**(n-m) * prev_guess)
-            shift = n-m
-            for i in range(shift, N):
-                curr_guess[i] ^= prev_guess[i - shift]
 
-            #if 2L <= n, then the polynomial is unique
-            #it's safe to update the linear complexity.
-            if 2*L <= n:
+@intrinsic
+def _trailing_zeros(typingctx, word):
+    """The position of the lowest set bit of a nonzero 64-bit word."""
+    signature = types.uint64(types.uint64)
+
+    def codegen(context, builder, sig, args):
+        return builder.cttz(args[0], cgutils.false_bit)
+
+    return signature, codegen
+
+
+@njit(cache=True)
+def _write_reversed(rev, top, start, bits):
+    """Store terms `start`, `start + 1`, ... of a sequence in `rev`: term n as bit `top - n`."""
+    one = np.uint64(1)
+    for i in range(bits.shape[0]):
+        if bits[i] & 1:
+            at = top - start - i
+            rev[at >> 6] |= one << np.uint64(at & 63)
+
+
+@njit(cache=True)
+def _unpacked(words, count):
+    """The first `count` bits of packed words, one to a byte."""
+    out = np.empty(count, np.uint8)
+    one = np.uint64(1)
+    for i in range(count):
+        out[i] = (words[i >> 6] >> np.uint64(i & 63)) & one
+    return out
+
+
+@njit(cache=True)
+def _bm_words(rev, top, start, stop, curr, prev, spare, L, m, prev_L):
+    """Steps `start` to `stop - 1` of Berlekamp-Massey on packed words.
+
+    :param rev: The sequence reversed, term n as bit `top - n`, with one word
+        beyond the word of bit `top`.
+    :param curr: The connection polynomial C, coefficient i as bit i; it must
+        hold bit `stop` and one word beyond.
+    :param prev: The polynomial B from before the last change of length.
+    :param spare: Scratch of the same size, which becomes B when the length
+        changes.
+    :param L: The linear complexity so far.
+    :param m: The step of the last change of length, -1 if there was none.
+    :param prev_L: The linear complexity before that change, which bounds the
+        degree of B.
+    :return: `L`, `m`, `prev_L`, and the arrays now holding B and the scratch.
+    """
+    sixty_four = np.uint64(64)
+    for n in range(start, stop):
+        at = top - n
+        word = at >> 6
+        bit = np.uint64(at & 63)
+        last = L >> 6
+        d = np.uint64(0)
+        if bit == 0:
+            for k in range(last + 1):
+                d ^= curr[k] & rev[word + k]
+        else:
+            back = sixty_four - bit
+            for k in range(last + 1):
+                d ^= curr[k] & ((rev[word + k] >> bit) | (rev[word + k + 1] << back))
+        if popcount(d) & 1:
+            grows = 2 * L <= n
+            if grows:
+                # C as it is now is the next B
+                for k in range(last + 1):
+                    spare[k] = curr[k]
+            # C <- C + x^(n - m) B
+            shift = n - m
+            word = shift >> 6
+            bit = np.uint64(shift & 63)
+            if bit == 0:
+                for k in range((prev_L >> 6) + 1):
+                    curr[word + k] ^= prev[k]
+            else:
+                back = sixty_four - bit
+                for k in range((prev_L >> 6) + 1):
+                    value = prev[k]
+                    curr[word + k] ^= value << bit
+                    curr[word + k + 1] ^= value >> back
+            if grows:
+                prev, spare = spare, prev
+                prev_L = L
                 L = n + 1 - L
-                prev_guess = temp
                 m = n
+    return L, m, prev_L, prev, spare
 
-    #return the linear complexity and connection polynomial
-    return (L, curr_guess[:L+1])
 
-@njit
-def _bm_iterator_core(
-    start_idx,yield_rate,
-    arr,curr_guess,prev_guess,
-    linear_complexity,last_update):
+@njit(cache=True)
+def _berlekamp_massey(N, seq):
+    """The linear complexity and connection polynomial of the first `N` terms of `seq`."""
+    words = (N >> 6) + 2
+    rev = np.zeros(words, np.uint64)
+    _write_reversed(rev, N - 1, 0, seq[:N])
+    curr = np.zeros(words, np.uint64)
+    prev = np.zeros(words, np.uint64)
+    spare = np.zeros(words, np.uint64)
+    curr[0] = 1
+    prev[0] = 1
+    L, _, _, _, _ = _bm_words(rev, N - 1, 0, N, curr, prev, spare, 0, -1, 0)
+    return L, _unpacked(curr, L + 1)
 
-    # if it's time to resize (powers of 2)
-    for n in range(start_idx, start_idx + yield_rate):
 
-        #calculate discrepancy from LFSR frame
-        discrepancy = 0
-        for i in range(linear_complexity + 1):
-            discrepancy ^= (curr_guess[i] & arr[n-i])
+@njit(cache=True)
+def _bijective_fit(seq):
+    """The shortest bijective fit of `_berlekamp_massey_bijective`, by elimination on packed rows.
 
-        #handle discrepancy (if needed)
-        if discrepancy:
+    For each length m in turn, the equation of position t is the row of
+    m - 1 coefficients seq[t+1 .. t+m-1] with target seq[t+m] + seq[t]. A row
+    is one run of m bits of the packed sequence, the window and then
+    seq[t+m], with seq[t] added to its last bit. Rows are reduced as they
+    come against an echelon basis, each basis row kept under the lowest
+    column it has a 1 in. A row that reduces to the target bit alone reads
+    0 = 1: the system is inconsistent, and the length is given up at once,
+    without the rows that remain. When every row has been filed, the basis
+    is solved from the highest pivot column down with every free coefficient
+    0, which is the solution reduced row echelon form gives: the pivot
+    columns of a system do not depend on how it is eliminated (column c is a
+    pivot exactly when some combination of the rows has its lowest 1 in c),
+    and the solution with the other coefficients 0 is unique.
 
-            #store copy of current guess
-            temp = curr_guess.copy()
+    :param seq: The sequence, one bit to a byte.
+    :type seq: numpy.ndarray
+    :return: The length and the connection polynomial, or 0 and an empty
+        array when no length below `len(seq)` has a fit.
+    :rtype: tuple[int, numpy.ndarray]
+    """
+    N = seq.shape[0]
+    one = np.uint64(1)
+    sixty_four = np.uint64(64)
+    packed = np.zeros((N >> 6) + 3, np.uint64)
+    for n in range(N):
+        if seq[n] & 1:
+            packed[n >> 6] |= one << np.uint64(n & 63)
+    row = np.empty((N >> 6) + 1, np.uint64)
+    solution = np.empty((N >> 6) + 1, np.uint64)
+    basis = np.empty(64, np.uint64)
+    # for each column, the basis row whose lowest 1 is there; the columns filled, in order
+    row_of = np.full(N, -1, np.int64)
+    pivots = np.empty(N, np.int64)
+    for m in range(1, N):
+        width = m - 1
+        words = (width >> 6) + 1
+        target = np.uint64(width & 63)
+        keep = ~np.uint64(0) >> (np.uint64(63) - target)
+        rank = 0
+        consistent = True
+        for t in range(N - m):
+            first = (t + 1) >> 6
+            bit = np.uint64((t + 1) & 63)
+            if bit == 0:
+                for k in range(words):
+                    row[k] = packed[first + k]
+            else:
+                back = sixty_four - bit
+                for k in range(words):
+                    row[k] = (packed[first + k] >> bit) | (packed[first + k + 1] << back)
+            row[words - 1] &= keep
+            row[words - 1] ^= ((packed[t >> 6] >> np.uint64(t & 63)) & one) << target
+            k = 0
+            while True:
+                while k < words and row[k] == 0:
+                    k += 1
+                if k == words:
+                    # a combination of the rows before it
+                    break
+                column = 64 * k + np.int64(_trailing_zeros(row[k]))
+                if column == width:
+                    consistent = False
+                    break
+                held = row_of[column]
+                if held < 0:
+                    if (rank + 1) * words > basis.shape[0]:
+                        larger = np.empty(2 * (rank + 1) * words, np.uint64)
+                        larger[:rank * words] = basis[:rank * words]
+                        basis = larger
+                    for j in range(words):
+                        basis[rank * words + j] = row[j]
+                    row_of[column] = rank
+                    pivots[rank] = column
+                    rank += 1
+                    break
+                for j in range(k, words):
+                    row[j] ^= basis[held * words + j]
+            if not consistent:
+                break
+        if consistent:
+            # coefficient j is bit j; bit `width` is set so that a row's target joins its parity
+            for k in range(words):
+                solution[k] = 0
+            solution[words - 1] = one << target
+            for column in range(width - 1, -1, -1):
+                held = row_of[column]
+                if held >= 0:
+                    parity = np.uint64(0)
+                    for j in range(column >> 6, words):
+                        parity ^= basis[held * words + j] & solution[j]
+                    if popcount(parity) & 1:
+                        solution[column >> 6] |= one << np.uint64(column & 63)
+            # Coefficient convention: _from_poly taps bit (size - idx) for each
+            # nonzero P[idx] with idx >= 1, and drops the lowest-index entry, which
+            # is why P[0] is set. Bit 0 needs idx = m; window position j is state
+            # bit j+1, hence idx = m-1-j.
+            polynomial = np.zeros(m + 1, np.uint8)
+            polynomial[0] = 1
+            polynomial[m] = 1
+            for j in range(width):
+                if (solution[j >> 6] >> np.uint64(j & 63)) & one:
+                    polynomial[m - 1 - j] = 1
+            return m, polynomial
+        for i in range(rank):
+            row_of[pivots[i]] = -1
+    return 0, np.zeros(0, np.uint8)
 
-            #update current guess
-            shift = n-last_update
-            for i in range (shift, n+1):
-                curr_guess[i] ^= prev_guess[i - shift]
-
-            #update LC
-            if 2 * linear_complexity <= n:
-                linear_complexity = (n + 1) - linear_complexity
-                prev_guess = temp
-                last_update = n
-    return arr, curr_guess, prev_guess, linear_complexity, last_update
 
 def berlekamp_massey_iterator(seq, yield_rate = 1000, bijective = False):
     """Stream the Berlekamp-Massey fit, yielding the current result periodically.
@@ -249,56 +394,62 @@ def berlekamp_massey_iterator(seq, yield_rate = 1000, bijective = False):
     # first bit: without this, a list never runs out and the loop never ends.
     seq = iter(seq)
 
-    arr_size = 2**10
-    arr = np.zeros(arr_size, dtype='uint8')
-
-    curr_guess = np.zeros(arr_size, dtype='uint8')
+    # The fit of `_bm_words`, a chunk at a time. `capacity` bits of the
+    # sequence fit, term n as bit capacity - 1 - n of `rev`; the polynomials
+    # hold bit `capacity` and a word beyond.
+    capacity = 2**10
+    rev = np.zeros(capacity // 64 + 1, dtype=np.uint64)
+    curr_guess = np.zeros(capacity // 64 + 2, dtype=np.uint64)
     curr_guess[0] = 1
-
-    prev_guess = np.zeros(arr_size, dtype='uint8')
+    prev_guess = np.zeros(capacity // 64 + 2, dtype=np.uint64)
     prev_guess[0] = 1
+    spare = np.zeros(capacity // 64 + 2, dtype=np.uint64)
 
     linear_complexity = 0
     last_update = -1
+    previous_complexity = 0
 
     NotEnded = True
     start_idx = 0
 
     while NotEnded:
         # if it's time to resize (powers of 2)
-        while start_idx + yield_rate >= arr_size:
-            new_arr = np.zeros(arr_size * 2, dtype='uint8')
-            new_arr[:arr_size] = arr
-            arr = new_arr
+        while start_idx + yield_rate >= capacity:
+            # term n moves from bit capacity - 1 - n to bit 2 capacity - 1 - n:
+            # up by `capacity` bits, which is capacity / 64 whole words
+            new_rev = np.zeros(2 * capacity // 64 + 1, dtype=np.uint64)
+            new_rev[capacity // 64 : capacity // 64 + rev.shape[0]] = rev
+            rev = new_rev
 
-            new_curr_guess = np.zeros(arr_size * 2, dtype='uint8')
-            new_curr_guess[:arr_size] = curr_guess
+            new_curr_guess = np.zeros(2 * capacity // 64 + 2, dtype=np.uint64)
+            new_curr_guess[:curr_guess.shape[0]] = curr_guess
             curr_guess = new_curr_guess
 
-            new_prev_guess = np.zeros(arr_size * 2, dtype='uint8')
-            new_prev_guess[:arr_size] = prev_guess
+            new_prev_guess = np.zeros(2 * capacity // 64 + 2, dtype=np.uint64)
+            new_prev_guess[:prev_guess.shape[0]] = prev_guess
             prev_guess = new_prev_guess
 
-            arr_size *= 2
+            spare = np.zeros(2 * capacity // 64 + 2, dtype=np.uint64)
 
-        # grow arr:
-        new_chunk = [x for _,x in zip(range(yield_rate), seq)]
-        arr[start_idx : start_idx+len(new_chunk)] = new_chunk
+            capacity *= 2
+
+        # read the next chunk
+        new_chunk = _bit_array([x for _,x in zip(range(yield_rate), seq)])
         if len(new_chunk) < yield_rate:
             NotEnded = False
-
+        _write_reversed(rev, capacity - 1, start_idx, new_chunk)
 
         # update variables with JIT code
-        arr,curr_guess,prev_guess,linear_complexity,last_update \
-            = _bm_iterator_core(
-                start_idx, len(new_chunk),
-                arr,curr_guess,prev_guess,
-                linear_complexity,last_update
+        linear_complexity, last_update, previous_complexity, prev_guess, spare \
+            = _bm_words(
+                rev, capacity - 1, start_idx, start_idx + len(new_chunk),
+                curr_guess, prev_guess, spare,
+                linear_complexity, last_update, previous_complexity
             )
 
         # update the index and yield
         start_idx += yield_rate
-        yield(linear_complexity, curr_guess[:linear_complexity + 1])
+        yield(linear_complexity, _unpacked(curr_guess, linear_complexity + 1))
 
 
 # ── Several sequences at once ───────────────────────────────────────────────

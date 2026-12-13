@@ -194,18 +194,32 @@ class FeedbackRegister(Serializable):
             self._hold(state)
 
     # key forwards to the state array, so a slice is valid and yields an ndarray,
-    # copied so that it does not change with the register. A cell is a numpy
-    # scalar, already a copy: copying it again cost five times the read.
+    # copied so that it does not change with the register. A cell is a Python
+    # int, not the numpy scalar indexing the array gives: a numpy scalar keeps
+    # its width in arithmetic, so that `total += reg[0]` wraps at 256, and
+    # Python's own arithmetic is two to five times slower on one than on an int.
     def __getitem__(self, key: int | slice) -> Any:
-        value = self._state[key]
+        state = self._state
+        if type(key) is int and type(state) is np.ndarray:
+            # `item` reads the cell as an int without making the scalar
+            return state.item(key)
+        value = state[key]
         if isinstance(value, np.ndarray):
             return value.copy()
-        return value
+        return int(value)
     def __setitem__(self, key: int, val: int): self._state[key] = val
 
     #ITERATION THROUGH REGISTER BITS:
-    def __iter__(self): return iter(self._state)
-    def __reversed__(self): return reversed(self._state)
+    # the bits as Python ints, as `reg[i]` gives them; a batch's states one
+    # row at a time, as its matrix gives them
+    def __iter__(self):
+        if self._is_batch:
+            return iter(self._state)
+        return iter(self._state.tolist())
+    def __reversed__(self):
+        if self._is_batch:
+            return reversed(self._state)
+        return reversed(self._state.tolist())
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
         # every attribute goes through the shared memo, so the feedback

@@ -397,3 +397,38 @@ def test_deferred_stores_count_what_they_consume():
         store.queue_equation(XOR(VAR(1), CONST(1)))
         assert store.process_pending() == 2
         assert store.process_pending() == 0, "a drained queue has nothing left to consume"
+
+
+# ── Equations given as BooleanANFs ────────────────────────────────────────────
+
+@pytest.mark.parametrize("make_store", [
+    EqStore, LUEqStore, SymbolicEqStore, lambda: GroebnerEqStore(None), GroebnerEqStore2,
+], ids=["EqStore", "LUEqStore", "SymbolicEqStore", "GroebnerEqStore", "GroebnerEqStore2"])
+def test_a_store_holds_the_same_system_whether_given_functions_or_anfs(make_store):
+    # x0 + 1 pins x0, so the Groebner stores substitute it into the later
+    # equations: as a CONST node in a function, as the constant 1 in an ANF
+    equations = [
+        XOR(VAR(0), VAR(1)),
+        XOR(AND(VAR(1), VAR(2)), VAR(3), CONST(1)),
+        XOR(VAR(0), CONST(1)),
+        XOR(AND(VAR(0), VAR(4)), VAR(2)),
+        XOR(AND(VAR(3), VAR(4)), AND(VAR(0), VAR(1)), VAR(4)),
+    ]
+    as_functions, as_anfs = make_store(), make_store()
+    for t, equation in enumerate(equations):
+        as_functions.insert_equation(equation, identifier=t)
+        as_anfs.insert_equation(BooleanANF.from_BooleanFunction(equation), identifier=t)
+
+    if isinstance(as_functions, GroebnerEqStore | GroebnerEqStore2):
+        assert as_anfs.solved_vars == as_functions.solved_vars
+        assert as_anfs.unknown_vars == as_functions.unknown_vars
+        assert as_anfs.num_vars == as_functions.num_vars
+        assert set(as_anfs.equations) == set(as_functions.equations)
+    else:
+        # an indexed store numbers the monomials as it meets them, so it is
+        # compared monomial by monomial, not column by column
+        assert as_anfs.comb_to_idx.keys() == as_functions.comb_to_idx.keys()
+        assert as_anfs.num_eqs == as_functions.num_eqs
+        if isinstance(as_functions, LUEqStore):
+            assert as_anfs.rank == as_functions.rank
+

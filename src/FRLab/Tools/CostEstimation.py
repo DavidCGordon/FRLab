@@ -129,14 +129,15 @@ def estimate_cost_cube(
     def _safe_get(row: tuple[int, ...], d: int) -> int:
         return row[d] if d < len(row) else 0
 
-    rects = [_rect(term) for term in mp.terms]
+    terms = mp.terms
+    rects = [_rect(term) for term in terms]
     if not rects:
         return 0
 
     dim = max(len(r) for r in rects)
 
     totals = [0] * dim
-    for term in mp.terms:
+    for term in terms:
         for k, v in term.totals.items():
             totals[k] = v
 

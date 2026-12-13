@@ -120,7 +120,7 @@ def solve(
     else:
         grob_store = GroebnerEqStore(simplify_mode=simplify_mode)
         for eq in to_anf_list(equation_store):
-            grob_store.enqueue_equation(eq.to_BooleanFunction())
+            grob_store.enqueue_equation(eq)
 
     n = feedback_fn.size
     unsolved = sorted(grob_store.unknown_vars - set(grob_store.solved_vars.keys()))

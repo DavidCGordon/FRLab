@@ -1,7 +1,7 @@
 """Online-phase insertion adapter for algebraic attacks.
 
 The online phase streams coefficient vectors into a store one at a time.
-Different stores require different input formats (ndarray vs BooleanFunction),
+Different stores require different input formats (ndarray vs BooleanANF),
 different submission strategies (eager insert vs deferred queue), and different
 control flow (early stopping vs drain-then-process).
 
@@ -15,7 +15,7 @@ The two dispatch axes are:
 
 1. **Equation format** (``isinstance(store, IndexedEqStore)``):
    Indexed stores accept ndarray coefficient vectors directly.
-   Non-indexed stores (GroebnerEqStore) need conversion to BooleanFunction.
+   Non-indexed stores (GroebnerEqStore) need conversion to BooleanANF.
 
 2. **Early stopping** (``store.eager and store.filtering``):
    Eager+filtering stores (LUEqStore) know when the system is fully
@@ -28,10 +28,7 @@ contains only the logic relevant to that combination — no dead branches.
 """
 from FRLab.Reporting import get_logger
 
-from FRLab.Cryptanalysis.Components.Adapters.equation_repr import (
-    coef_vector_to_boolean_function,
-)
-from FRLab.Cryptanalysis.Components.EquationStores.IndexedEqStore import IndexedEqStore
+from FRLab.Cryptanalysis.Components.Adapters.equation_repr import coef_vector_to_anf
 
 log = get_logger(__name__)
 
@@ -69,6 +66,12 @@ def make_online_inserter(store, idx_to_comb, *, total_eqs, num_vars,
     :rtype: tuple[Callable, Callable]
     """
     # --- Dispatch axis 1: equation format ---
+    # imported here: the stores read equations through this package, which
+    # loads this module, so a store module may be loading when this one is
+    from FRLab.Cryptanalysis.Components.EquationStores.IndexedEqStore import (
+        IndexedEqStore,
+    )
+
     is_indexed = isinstance(store, IndexedEqStore)
 
     # --- Dispatch axis 2: early stopping ---
@@ -143,14 +146,13 @@ def make_online_inserter(store, idx_to_comb, *, total_eqs, num_vars,
         insert_fn = _insert_indexed_passive
 
     elif can_early_stop:
-        # Non-indexed, eager+filtering.  Convert to BooleanFunction.
+        # Non-indexed, eager+filtering.  Convert to BooleanANF.
         _stall_count = 0
         _last_solved = _get_solved()
 
         def _insert_converting_stopping(coef_vector, eq_idx):
             nonlocal _stall_count, _last_solved
-            bf = coef_vector_to_boolean_function(coef_vector, idx_to_comb)
-            store.queue_equation(bf)
+            store.queue_equation(coef_vector_to_anf(coef_vector, idx_to_comb))
 
             current = _get_solved()
             if current != _last_solved:
@@ -172,11 +174,10 @@ def make_online_inserter(store, idx_to_comb, *, total_eqs, num_vars,
         insert_fn = _insert_converting_stopping
 
     else:
-        # Typical case: GroebnerEqStore.  Convert to BooleanFunction,
+        # Typical case: GroebnerEqStore.  Convert to BooleanANF,
         # queue for batch processing, never stop early.
         def _insert_converting_passive(coef_vector, eq_idx):
-            bf = coef_vector_to_boolean_function(coef_vector, idx_to_comb)
-            store.queue_equation(bf)
+            store.queue_equation(coef_vector_to_anf(coef_vector, idx_to_comb))
             substituted.update()
             return False
 

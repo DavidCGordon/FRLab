@@ -622,8 +622,9 @@ class CMPR(FeedbackFunction):
 
         # write the first block directly:
         size = len(self.blocks[0])
+        first_profile = MonomialProfile([TermSet({0:size},{0:1})])
         for bit in self.blocks[0]:
-            expr_table[bit] = MonomialProfile([TermSet({0:size},{0:1})])
+            expr_table[bit] = first_profile.__copy__()
 
         # calculate the RE for each subsequent block:
         for block_id in range(1,len(self.blocks)):
@@ -839,12 +840,12 @@ class CMPR(FeedbackFunction):
 
         # write the first block directly (a locked source block has no roots):
         size = len(self.blocks[0])
+        if locked_list[0]:
+            first_expression = RootExpression({(size,): {JordanSet({size:1}, {1})}})
+        else:
+            first_expression = RootExpression({})
         for bit in self.blocks[0]:
-            if locked_list[0]:
-                js = JordanSet({size:1}, {1})
-                expr_table[bit] = RootExpression({(size,):{js}})
-            else:
-                expr_table[bit] = RootExpression({})
+            expr_table[bit] = first_expression.__copy__()
 
         # calculate the RE for each subsequent block:
         for block_id in range(1,len(self.blocks)):

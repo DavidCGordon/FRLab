@@ -295,16 +295,18 @@ class CrossJoin(FeedbackFunction):
         """
         REs = []
         comp_list = self.compensation_list()
+        # expressions do not change, so the bits with one weight share one
+        by_count: dict[int, RootExpression] = {}
 
         for bit in range(self.size):
             term_lengths = [len(term.args) for term in comp_list[bit].args if type(term) != CONST]
             count = max(term_lengths, default = 1)
             count = min(count,self.size)
-            REs.append(
-                RootExpression({
+            if count not in by_count:
+                by_count[count] = RootExpression({
                     (self.size,): {JordanSet({self.size: count}, {1})}
                 })
-            )
+            REs.append(by_count[count])
         return REs
 
     def monomial_profiles(self) -> list[MonomialProfile]:
@@ -318,14 +320,16 @@ class CrossJoin(FeedbackFunction):
         """
         MPs = []
         comp_list = self.compensation_list()
+        # profiles do not change, so the bits with one count share one
+        by_count: dict[int, MonomialProfile] = {}
 
         for bit in range(self.size):
             term_lengths = [len(term.args) for term in comp_list[bit].args if type(term) != CONST]
             count = max(term_lengths, default = 1)
             count = min(count,self.size)
-            MPs.append(
-                MonomialProfile(term_list=[TermSet({0:self.size},{0:count})])
-            )
+            if count not in by_count:
+                by_count[count] = MonomialProfile(term_list=[TermSet({0:self.size},{0:count})])
+            MPs.append(by_count[count])
         return MPs
 
     @property

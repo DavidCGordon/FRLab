@@ -3,6 +3,10 @@ bounds, for each kind of register that has them, and the Jordan-partition
 solver and cost estimates built on them."""
 import random
 
+import numba
+import numpy as np
+from numba.typed import List
+
 from FRLab.BooleanLogic import AND, VAR, XOR
 
 from FRLab.FeedbackFunctions import CMPR, MPR
@@ -87,6 +91,40 @@ def output_root_expressions():
             bounds.append((total.lower(), total.upper()))
         return bounds
     return same_every_time(compute)
+
+
+@benchmark("The monomial profiles of 2,000 seeded output functions of the 23-bit CMPR, each a sum of "
+           "three products of two or three bits' profiles, {where}; the two cases do the same arithmetic.",
+           cases={"python": {"where": "in a Python loop"},
+                  "numba": {"where": "in one numba.njit function"}})
+def profile_arithmetic(where):
+    cmpr = targets.cmpr("cmpr23")
+    profiles = cmpr.monomial_profiles()
+    rng = random.Random(15)
+    # one row per product: its bits, -1 where it has only two
+    products = np.array([(sorted(rng.sample(range(cmpr.size), rng.randint(2, 3)), reverse=True) + [-1])[:3]
+                         for _ in range(3 * 2000)])
+
+    def terms_of_all(profiles, products):
+        # the number of terms of every function's profile, added up
+        terms = 0
+        for function in range(products.shape[0] // 3):
+            total = profiles[products[3 * function, 0]] * profiles[products[3 * function, 1]]
+            if products[3 * function, 2] >= 0:
+                total = total * profiles[products[3 * function, 2]]
+            for row in range(3 * function + 1, 3 * function + 3):
+                product = profiles[products[row, 0]] * profiles[products[row, 1]]
+                if products[row, 2] >= 0:
+                    product = product * profiles[products[row, 2]]
+                total = total + product
+            terms += len(total)
+        return terms
+
+    if where == "in a Python loop":
+        return same_every_time(lambda: terms_of_all(profiles, products))
+    compiled = numba.njit(terms_of_all)
+    typed = List(profiles)
+    return same_every_time(lambda: compiled(typed, products))
 
 
 @benchmark("Jordan partitions JP_solve(s, t, 2) for every s, t from 1 to 40, from an empty cache.")

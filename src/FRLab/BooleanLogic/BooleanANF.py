@@ -201,6 +201,20 @@ def _small_product(a: frozenset, b: frozenset) -> frozenset:
     return frozenset(product)
 
 
+# The constant 1 as the bitsets of its monomials: the empty monomial, no bit set.
+_ONE_BITS = frozenset({0})
+
+
+def _times(product: "frozenset[int] | BooleanANF", image: "BooleanANF") -> "frozenset[int] | BooleanANF":
+    """`product` times `image`, in `BooleanANF.compose`: as bitsets over int variables while both are and their pairs are few enough to multiply in Python, otherwise as a `BooleanANF`."""
+    if type(product) is frozenset:
+        theirs = image._small
+        if theirs is not None and len(product) * len(theirs) <= SMALL_PAIRS:
+            return _small_product(product, theirs)
+        product = _of_ints(product)
+    return product & image
+
+
 def _split(flat: list, offsets: list[int]) -> frozenset[frozenset]:
     """The monomials whose variables are `flat[offsets[r]:offsets[r + 1]]`."""
     return frozenset(map(frozenset, map(flat.__getitem__, map(slice, offsets[:-1], offsets[1:]))))
@@ -391,11 +405,34 @@ class BooleanANF(Serializable):
             self._terms = terms
         return terms
 
+    def monomials(self) -> list[tuple[Any, ...]]:
+        """The monomials in graded order, each the tuple of its variables.
+
+        The order is the one the Gröbner stores use: by degree, then, within a
+        degree, a monomial is the larger when the highest variable that one
+        has and the other lacks is its own. Variables are ordered by their
+        keys: ints as ints, before every other variable, and other variables in
+        the order they were first seen. Each tuple lists its variables in
+        increasing order, so the constant monomial is `()`.
+
+        :return: The monomials.
+        :rtype: list[tuple[Any, ...]]
+        """
+        lists = self._int_lists()
+        if lists is not None:
+            return list(map(tuple, lists))
+        keyed = [sorted(map(_key, term)) for term in self.terms]
+        # within a degree, comparing the keys from the highest compares by the
+        # highest key in which two monomials differ
+        keyed.sort(key=lambda keys: (len(keys), keys[::-1]))
+        return [tuple(map(_variable, keys)) for keys in keyed]
+
     def _int_lists(self) -> list[list[int]] | None:
-        """Each monomial's variables, increasing, when they are all ints; None otherwise."""
+        """Each monomial's variables, increasing, in graded order, when they are all ints; None otherwise."""
         small = self._small
         if small is not None:
-            return [_bits(m) for m in small]
+            # the graded order of bitsets: by degree, then as integers (Graded ANF.md §1)
+            return [_bits(m) for m in sorted(small, key=lambda m: (m.bit_count(), m))]
         large = self._large
         if large is None or large[2][-1] >= NAMED_KEYS:
             return None
@@ -434,6 +471,74 @@ class BooleanANF(Serializable):
             return frozenset(keys.tolist())
         # named variables sort as themselves: only the monomials of the top degree can lead
         return max(_decode(terms[starts[-2]:], space), key=lambda t: (len(t), sorted(t, reverse=True)))
+
+    def compose(self, inputs: Any) -> "BooleanANF":
+        """The polynomial with each variable `v` replaced by the polynomial `inputs[v]`.
+
+        A variable that `inputs` does not hold (indexing it raises
+        `LookupError`, or `TypeError`, as a list indexed by a string does)
+        stays as it is, as in `BooleanFunction.compose`. A
+        monomial is the product of its variables, so its image is the product
+        of their images, and the polynomial's image is the sum of its
+        monomials' images. The monomials are taken in lexicographic order of
+        their variables' keys, so that consecutive monomials share a prefix
+        of variables, and the product of a shared prefix is formed once.
+
+        This is how a register's equations are clocked symbolically: if
+        `p` gives a state bit at time $`t`$ as a polynomial in the bits at
+        time 0, and `update[i]` gives bit $`i`$ at time 1, then
+        `p.compose(update)` gives that bit at time $`t + 1`$.
+
+        :param inputs: The image of each variable, indexed by the variable: a
+            list or tuple for int variables, or a dict.
+        :type inputs: Any
+        :return: The composed polynomial.
+        :rtype: BooleanANF
+        """
+        lists = self._int_lists()
+        if lists is None:
+            keyed = sorted(tuple(sorted(map(_key, term))) for term in self.terms)
+        else:
+            # int variables are their own keys, and each list is increasing already
+            keyed = sorted(map(tuple, lists))
+        images: dict[int, BooleanANF] = {}
+        # the products of the current monomial's prefixes, one for each
+        # variable; a product of few enough pairs is formed in Python and
+        # kept as its bitsets (`_times`), and those products are summed as
+        # one set, each monomial toggled in or out, the others through `^`
+        prefix_keys: list[int] = []
+        prefix_products: list[frozenset[int] | BooleanANF] = []
+        loose: set[int] = set()
+        total = _ZERO
+        for term in keyed:
+            shared = 0
+            limit = min(len(term), len(prefix_keys))
+            while shared < limit and term[shared] == prefix_keys[shared]:
+                shared += 1
+            del prefix_keys[shared:], prefix_products[shared:]
+            product = prefix_products[-1] if prefix_products else _ONE_BITS
+            for key in term[shared:]:
+                image = images.get(key)
+                if image is None:
+                    variable = _variable(key)
+                    try:
+                        image = inputs[variable]
+                    except (LookupError, TypeError):
+                        image = BooleanANF([[variable]])
+                    if not isinstance(image, BooleanANF):
+                        raise TypeError(f"the image of variable {variable!r} is a {type(image).__name__}, "
+                                        "not a BooleanANF")
+                    images[key] = image
+                product = _times(product, image)
+                prefix_keys.append(key)
+                prefix_products.append(product)
+            if type(product) is frozenset:
+                loose ^= product
+            else:
+                total = total ^ product
+        if loose:
+            total = total ^ _of_ints(frozenset(loose))
+        return total
 
     def degree(self) -> int:
         """Compute the algebraic degree of the ANF expression.
@@ -832,6 +937,11 @@ class BooleanANF(Serializable):
         :return: A BooleanANF which matches the ANF of the input function
         :rtype: BooleanANF
         """
+        terms = _anf_shaped_terms(fn)
+        if terms is not None:
+            # a sum of monomials, as `translate_ANF` writes one: its monomials
+            # go to the constructor in one call, which cancels repeats in pairs
+            return cls(terms)
 
         # the variables' ANFs, made as they are reached
         variables = _VariableANFs()
@@ -848,16 +958,15 @@ class BooleanANF(Serializable):
         """Convert to an equivalent `BooleanFunction`
 
         Every nonconstant term in the ANF will be converted to an AND (even
-        terms with only one variable). Constant terms will be converted to
-        CONST inputs. If the BooleanANF is empty, it will be filled with a CONST(0)
+        terms with only one variable), in the order `monomials` lists them.
+        Constant terms will be converted to CONST inputs. If the BooleanANF is empty, it will be filled with a CONST(0)
         to prevent a gate with no arguments.
 
         :return: A BooleanFunction which matches the given BooleanANF
         :rtype: BooleanFunction
         """
         top_node = XOR()
-        terms = self._int_lists()
-        for term in terms if terms is not None else self.terms:
+        for term in self.monomials():
             top_node.add_arguments(AND(*(VAR(i) for i in term)) if term else CONST(1))
 
         # don't return empty XORs:
@@ -1014,6 +1123,42 @@ def _merged(runs: tuple[BooleanANF, ...]) -> BooleanANF:
 _EMPTY: frozenset[int] = frozenset()
 _ZERO = BooleanANF()
 _ONE = BooleanANF([True])
+
+
+def _anf_shaped_terms(fn: BooleanFunction) -> list[list[Any]] | None:
+    """The monomials of a function written as a sum of monomials; None for any other function.
+
+    A sum of monomials is an `XOR` of at least one argument, each an `AND` of
+    at least one `VAR`, a `VAR`, or a `CONST` of 0 or 1: the form
+    `to_BooleanFunction` writes. Its value is the sum of its arguments over
+    GF(2), and an `AND` of variables is their monomial ($`x^2 = x`$), so the
+    monomials are the arguments' variables, the constant 1 the empty monomial
+    and the constant 0 none.
+    """
+    if type(fn) is not XOR or not fn.args:
+        return None
+    terms = []
+    for arg in fn.args:
+        kind = type(arg)
+        if kind is AND:
+            variables = arg.args
+            if not variables:
+                return None
+            for v in variables:
+                if type(v) is not VAR:
+                    return None
+            terms.append([v.index for v in variables])
+        elif kind is VAR:
+            terms.append([arg.index])
+        elif kind is CONST:
+            value = arg.value
+            if type(value) not in (int, bool) or value not in (0, 1):
+                return None
+            if value:
+                terms.append([])
+        else:
+            return None
+    return terms
 
 
 def _constant(value: Any) -> Any:

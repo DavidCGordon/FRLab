@@ -7,6 +7,9 @@ from FRLab.Reporting import settings as logging
 from FRLab.Threads import get_num_threads, set_num_threads
 from FRLab.FeedbackRegister import FeedbackRegister
 
+# FRLab.njit is numba.njit with one more compiler pass, FRLab.NumbaPipeline's
+from FRLab.Compilation import NumbaPipeline, njit
+
 # The version is written only in pyproject.toml; the installed distribution
 # ("FRLab") reports it. A source tree imported without being installed has no
 # distribution to ask.
@@ -17,4 +20,4 @@ try:
 except PackageNotFoundError:
     __version__ = "0+unknown"
 
-__all__ = ["FeedbackRegister", "get_num_threads", "set_num_threads"]
+__all__ = ["FeedbackRegister", "NumbaPipeline", "get_num_threads", "njit", "set_num_threads"]

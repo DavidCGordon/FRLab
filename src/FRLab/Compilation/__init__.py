@@ -19,3 +19,8 @@ from FRLab.Compilation.Runtime import (
 
 # registers the handles' numba types, so that numba.njit functions accept them
 from FRLab.Compilation import NumbaTypes
+
+# njit is numba.njit with NumbaPipeline, which compiles generator expressions
+# as loops; importing the module also teaches numba's array comprehensions
+# the length of a register's run
+from FRLab.Compilation.NumbaComprehensions import NumbaPipeline, njit
