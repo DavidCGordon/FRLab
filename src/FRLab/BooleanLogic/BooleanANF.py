@@ -965,15 +965,15 @@ class BooleanANF(Serializable):
         :return: A BooleanFunction which matches the given BooleanANF
         :rtype: BooleanFunction
         """
-        top_node = XOR()
-        for term in self.monomials():
-            top_node.add_arguments(AND(*(VAR(i) for i in term)) if term else CONST(1))
+        # the arguments are collected first: adding them one at a time copies
+        # the argument tuple on each, which is quadratic in the number of terms
+        args = [AND(*(VAR(i) for i in term)) if term else CONST(1) for term in self.monomials()]
 
         # don't return empty XORs:
-        if not top_node.args:
-            top_node.add_arguments(CONST(0))
+        if not args:
+            args.append(CONST(0))
 
-        return top_node
+        return XOR(*args)
 
 
 # ── building ANFs in their form ──────────────────────────────────────────────

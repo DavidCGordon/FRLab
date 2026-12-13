@@ -123,6 +123,24 @@ def nonlinear_synthesis(name, source, length):
     return same_every_time(lambda: BM_NL(sequence)[0])
 
 
+@benchmark("Invert the bijective nonlinear Fibonacci register fitted to {length:,} seeded random bits "
+           "({width} bits wide), checked by running it 8 steps backwards.",
+           cases={"random_800": {"length": 800, "width": 18}, "random_3000": {"length": 3_000, "width": 23}})
+def invert_nonlinear(length, width):
+    sequence = _random_bits(length)
+    _, register = Fibonacci.from_seq(sequence, nonlinear=True, bijective=True)
+    assert register.size == width
+    T = length - width
+
+    def run():
+        # inverting twice restores the forward register for the next repetition
+        register.invert()
+        backwards = [int(r[0]) for r in FeedbackRegister(sequence[T:], register).run(8, compiled=False)]
+        register.invert()
+        assert backwards == sequence[T:T - 8:-1]
+    return run
+
+
 @benchmark("2-adic synthesis (BM_FCSR) on {length:,} bits of {source}.",
            cases=_cases({"fcsr_16": 8_000, "fcsr_24": 8_000, "random": 3_000}))
 def fcsr_synthesis(name, source, length):

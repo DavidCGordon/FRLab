@@ -302,6 +302,8 @@ def _add_minterms(h, bits, at, length):
     Labels are reversed (VAR(idx) is the bit idx + 1 places back) so that they
     do not have to be updated when the frame grows.
     """
+    # added in one call: each call copies h's argument tuple
+    minterms = []
     for n, m in zip(at, length, strict=True):
         variables = []
         for idx in range(m):
@@ -309,7 +311,8 @@ def _add_minterms(h, bits, at, length):
                 variables.append(VAR(idx))
             else:
                 variables.append(NOT(VAR(idx)))
-        h.add_arguments(AND(*variables))
+        minterms.append(AND(*variables))
+    h.add_arguments(*minterms)
 
 
 def BM_NL(seq, bijective = False):

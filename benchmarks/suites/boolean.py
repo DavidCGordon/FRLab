@@ -210,6 +210,19 @@ def anf_product(threads):
     return same_every_time(compute)
 
 
+@benchmark("Write a BooleanANF of 50,000 seeded random monomials of degree up to 4 over 64 variables "
+           "as a BooleanFunction, one AND for each monomial.")
+def anf_to_function():
+    rng = random.Random(14)
+    anf = BooleanANF({frozenset(rng.sample(range(64), rng.randint(1, 4))) for _ in range(50_000)}, fast_init=True)
+
+    def compute():
+        function = anf.to_BooleanFunction()
+        assert len(function.args) == len(anf)
+        return len(function.args)
+    return same_every_time(compute)
+
+
 @benchmark("The same arithmetic as anf_arithmetic, on GradedANF: the product of 5 seeded random sums of 12 monomials of degree "
            "up to 2 over 20 variables, then its sum with 8 more.")
 def graded_anf_arithmetic():

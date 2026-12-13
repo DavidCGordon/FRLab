@@ -360,6 +360,15 @@ by `invert()`, and has preperiod $`0`$ from every seed. When no bijective regist
 shorter than the sequence generates it, the search raises `ValueError` rather
 than returning a register that does not.
 
+The nonlinear fit's feedback is $`s_0 \oplus B(s_1, \ldots, s_{m-1})`$ with $`B`$ a
+XOR of minterms, and `invert()` reads that form from the gates: the inverse's
+feedback is $`s'_{m-1} \oplus B(s'_0, \ldots, s'_{m-2})`$, built on the same
+minterms, so inverting costs time linear in the number of gates and the inverse
+compiles and clocks at the forward register's cost. The ANF of $`B`$ is no
+substitute: a minterm with $`k`$ negated literals expands to $`2^k`$ monomials,
+and the bijective fit of 1,600 random bits drawn after `random.seed(1600)` ($`m = 20`$) has a feedback of
+23,484 gates whose ANF has 239,539 monomials.
+
 ## Source
 
 | | |

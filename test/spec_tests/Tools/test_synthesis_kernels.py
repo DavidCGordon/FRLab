@@ -403,15 +403,18 @@ def test_registers_built_from_long_nonlinear_fits_reproduce_the_sequence():
         produced = [int(r[0]) for r in FeedbackRegister(state, register).run(len(sequence))]
         assert produced == sequence, bijective
 
-    # The bijective fit of 800 bits (17 bits wide), inverted, runs the
-    # sequence backwards, which only a bijection can. (Fibonacci.invert solves
-    # the feedback for the discarded bit over the register's states, so its
-    # cost grows quickly with the width: minutes at the 24 bits of the fit
-    # above.)
-    sequence = sequence[:800]
+    # The bijective fit (23 bits wide), inverted, runs the sequence backwards,
+    # which only a bijection can: started from the last window, bit 0 reads
+    # s[T], s[T-1], ..., s[0].
     state, register = Fibonacci.from_seq(sequence, nonlinear=True, bijective=True)
+    assert register.size > 20
     T = len(sequence) - len(state)
+    forward_nodes = register.fn_list[-1].num_nodes()
     register.invert()
+    # Its feedback is s[0] XOR B(s[1..m-1]) with B a XOR of minterms, so the
+    # inverse s'[m-1] XOR B(s'[0..m-2]) is built on the same gates, plus a XOR
+    # and a variable. The ANF of B would have up to 2^(m-1) monomials.
+    assert register.fn_list[0].num_nodes() <= forward_nodes + 2
     register.compile()
     backwards = [int(r[0]) for r in FeedbackRegister(sequence[T:], register).run(T + 1)]
     assert backwards == sequence[T::-1]

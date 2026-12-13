@@ -151,7 +151,8 @@ See `docs/architecture/registers/Bijective Register Synthesis.md`.
 `Fibonacci.invert()` raises `ValueError` when the register is not a bijection
 — the discarded bit must enter the feedback as a lone linear term. Registers
 from `from_seq(..., nonlinear=True)` generally fail this unless `bijective=True`
-was also passed.
+was also passed. The inverse is built on the feedback's own gates, so it is
+as large as the forward register and inverting is linear in its size.
 
 **Attribute:** `update_matrix: @cached_property ndarray` (on both `Fibonacci`
 and `Galois`; discarded by `invert()`, which rebuilds `fn_list`)
