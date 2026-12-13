@@ -13,14 +13,16 @@ the number of monomials alone:
 
 A bitset needs each variable to be an index, so:
 
-- an ANF whose variables are all non-negative ints (state bits, the common
-  case) uses them as the indices themselves;
+- an ANF whose variables are all ints from 0 to `INDEX_LIMIT - 1` (state bits,
+  the common case) uses them as the indices themselves;
 - any other ANF indexes its variables in `_NAMES`, one map shared by every such
   ANF in the process, so that two of them are always over the same indices.
+  A larger int is named too: as its own index, variable 2**40 would need a
+  bitset of 2**40 bits.
 
 Each polynomial therefore has exactly one form (an operation whose result has
-only non-negative int variables returns the first, and the tier follows from
-the size), so two ANFs are equal exactly when their forms are, with no
+only such int variables returns the first, and the tier follows from the
+size), so two ANFs are equal exactly when their forms are, with no
 conversion. `terms` is built from the bitsets the first time it is read.
 """
 import json
@@ -66,9 +68,13 @@ def _decode_variable(value: Any) -> Any:
     return value
 
 
-# Every variable of an ANF whose variables are not all non-negative ints, in
-# the order first seen; such ANFs all index their variables here.
+# Every variable of an ANF whose variables are not all ints below
+# `INDEX_LIMIT`, in the order first seen; such ANFs all index their variables here.
 _NAMES = Variables()
+
+# An int variable below this is its own bitset index: a monomial of such
+# variables takes at most 64 words.
+INDEX_LIMIT = 4096
 
 # The most monomials an ANF holds as a frozenset of ints, and the most pairs a
 # product of two such ANFs forms in Python; beyond either, the graded arrays
@@ -78,12 +84,12 @@ SMALL_PAIRS = 128
 
 
 def _is_index(variable: Any) -> bool:
-    """Whether a variable is its own bitset index: a non-negative int."""
-    return isinstance(variable, (int, np.integer)) and variable >= 0
+    """Whether a variable is its own bitset index: an int from 0 to `INDEX_LIMIT - 1`."""
+    return isinstance(variable, (int, np.integer)) and 0 <= variable < INDEX_LIMIT
 
 
 class _NotAnIndex(Exception):
-    """A variable that is not a non-negative int, so the ANF indexes its variables in `_NAMES`."""
+    """A variable that is not its own index, so the ANF indexes its variables in `_NAMES`."""
 
 
 def _index_bitset(term: Iterable[Any]) -> int:
@@ -92,7 +98,7 @@ def _index_bitset(term: Iterable[Any]) -> int:
     for v in term:
         if type(v) is not int and not isinstance(v, np.integer):
             raise _NotAnIndex
-        if v < 0:
+        if not 0 <= v < INDEX_LIMIT:
             raise _NotAnIndex
         monomial |= 1 << int(v)
     return monomial
@@ -236,16 +242,24 @@ class BooleanANF(Serializable):
             return anf
         anf._set(monomials, named)
         if named:
-            # a result whose variables are all non-negative ints takes the
-            # other form, so that each polynomial has only one
-            used = 0
-            for monomial in anf._integers():
-                used |= monomial
+            # a result whose variables are all ints below INDEX_LIMIT takes
+            # the other form, so that each polynomial has only one
+            used = anf._used()
             names = _NAMES.names
             if all(_is_index(names[i]) for i in _bits(used)):
                 anf._set(frozenset(sum(1 << int(names[i]) for i in _bits(m)) for m in anf._integers()),
                          named=False)
         return anf
+
+    def _used(self) -> int:
+        """The bitset of every variable the polynomial uses."""
+        if self._large is not None:
+            words = np.bitwise_or.reduce(self._large.terms, axis=0) if len(self._large) else ()
+            return sum(int(w) << (64 * i) for i, w in enumerate(words))
+        used = 0
+        for monomial in self._small:
+            used |= monomial
+        return used
 
     def _integers(self) -> Iterable[int]:
         """The monomials' bitsets."""
@@ -616,7 +630,7 @@ class _VariableANFs(dict):
     """The ANF of each variable, `x_i` at key `i`, made the first time it is read."""
 
     def __missing__(self, index: Any) -> BooleanANF:
-        if type(index) is int and index >= 0:
+        if type(index) is int and 0 <= index < INDEX_LIMIT:
             anf = BooleanANF._of(frozenset((1 << index,)))
         else:
             anf = BooleanANF([[index]])

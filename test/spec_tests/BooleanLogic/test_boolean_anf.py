@@ -366,7 +366,7 @@ def test_anf_membership_among_other_types():
 #
 # A BooleanANF holds its monomials as bitsets, as a frozenset of ints up to
 # SMALL_TERMS monomials and as graded arrays above it, and indexes variables
-# that are not non-negative ints in one process-wide map. None of that may
+# that are not ints below INDEX_LIMIT in one process-wide map. None of that may
 # show: every operation must agree with the frozenset-of-frozensets model,
 # whatever tier and form its operands and result are in.
 
@@ -375,6 +375,7 @@ def test_anf_membership_among_other_types():
     list(range(60, 140)),        # ints past one 64-bit word
     ["a", "b", ("s", 1), None],  # any hashable: indexed in the shared map
     [0, 1, 2, "k"],              # mixed: one non-int puts the whole ANF in the map
+    [0, 1, 4095, 4096, 2**40],   # ints too large to be bit indices are named
 ])
 def test_operations_agree_with_the_set_model_across_both_tiers(variables):
     from FRLab.BooleanLogic.BooleanANF import SMALL_TERMS
@@ -412,6 +413,26 @@ def test_a_result_over_int_variables_equals_one_built_from_ints():
     mixed = BooleanANF([[0, "k"], [1]]) + BooleanANF([[0, "k"]])
     assert mixed == BooleanANF([[1]])
     assert hash(mixed) == hash(BooleanANF([[1]]))
+
+
+def test_large_int_variables_are_named_not_bit_indices():
+    from FRLab.BooleanLogic.BooleanANF import INDEX_LIMIT
+    from FRLab.BooleanLogic.GradedANF import GradedANF
+
+    # as its own index, 2**40 would need a bitset of 2**40 bits; named, it
+    # costs one bit, and the polynomial is the same however it was reached
+    big = BooleanANF([[2**40, 3], [INDEX_LIMIT]])
+    assert big.terms == {frozenset({2**40, 3}), frozenset({INDEX_LIMIT})}
+    assert big * big == big
+    assert big + BooleanANF([[2**40, 3], [INDEX_LIMIT]]) == BooleanANF()
+    cancelled = big + BooleanANF([[2**40, 3], [INDEX_LIMIT], [INDEX_LIMIT - 1]])
+    assert cancelled == BooleanANF([[INDEX_LIMIT - 1]])
+    assert hash(cancelled) == hash(BooleanANF([[INDEX_LIMIT - 1]]))
+
+    # GradedANF takes ints as indices however large; back in a BooleanANF,
+    # one past the limit is named again
+    wide = GradedANF.from_anf(BooleanANF([[5000], [1]]))
+    assert wide.to_anf() == BooleanANF([[5000], [1]])
 
 
 def test_the_lead_term_is_the_largest_in_the_graded_order():

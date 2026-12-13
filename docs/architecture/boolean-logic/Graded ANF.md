@@ -169,6 +169,19 @@ So `multiply` inserts while $`p \cdot (\text{words} + 1) \le`$
 and three words, below the crossover at every width, and sorts above it. A tree of sorted blocks was slower than sorting at every size
 measured.
 
+**A sorted product is built in blocks.** Sorting all $`p`$ ORs at once
+holds all of them, $`8 \cdot \text{words}`$ bytes each and about 24 more for
+`normalize`'s index, however few survive: a product of 48 million pairs over
+26 variables needed 1.15 GB for a result of 8 million monomials.
+`_multiply_by_sorting` sorts the ORs of a block of $`f`$'s rows at a time,
+`SORT_BLOCK_PAIRS` $`= 2^{20}`$ pairs or as many as the product so far has
+monomials if that is more, and `add`s each block into the product. A block
+holds at least as many ORs as the product it is added to has rows, so each
+addition copies at most twice as many rows as its block has ORs; memory stays
+within a few times the larger of a block and the result. On the products of
+§5 the peak fell by 19% to 54% where most pairs survive and by 82% where few
+do; one-word products took 3% to 9% longer, two-word ones 17% to 23% less.
+
 **Building the product as it is formed.** A product is a stream of
 single-monomial additions into the result, so the result can be a structure
 that takes them one at a time, with a sort only of what survives. Two were
@@ -408,12 +421,18 @@ The product limit sits above the crossover because small operands must first
 be converted to arrays (about 2 µs each).
 
 **Two forms of variable.** A bitset needs each variable to be an index. An
-ANF whose variables are all non-negative ints uses them as the indices
-themselves; any other ANF indexes its variables in `_NAMES`, one `Variables`
-map shared by the whole process, so any two such ANFs are over the same
-indices and combine directly. An operation between the two forms moves the
-int-form operand into `_NAMES` first; a result whose remaining variables are
-all non-negative ints moves back. So each polynomial has exactly one form,
+ANF whose variables are all ints from 0 to `INDEX_LIMIT - 1` (4,096, so a
+bitset is at most 64 words) uses them as the indices themselves; any other ANF
+indexes its variables in `_NAMES`, one `Variables` map shared by the whole
+process, so any two such ANFs are over the same indices and combine directly.
+The limit is what keeps a large int from costing its value in bits: as its
+own index, the variable $`2^{40}`$ needed a bitset of $`2^{40}`$ bits, and
+`BooleanANF([[2**40]])` ran out of memory after 32 s; named, it is one bit.
+An operation between the two forms moves the int-form operand into `_NAMES`
+first; a result whose remaining variables are all ints below the limit moves
+back. `GradedANF` itself takes any non-negative int as an index, so
+`GradedANF.from_anf` with no map still accepts large ints, and `to_anf`
+names any index at or above the limit. So each polynomial has exactly one form,
 and one tier (the size decides it): two ANFs are equal exactly when their
 forms, tiers and bitsets are, and `==` and `hash` compare bitsets with no
 conversion.
@@ -606,6 +625,20 @@ them. Of the 54 benchmarks compared, three moved by more than 2%:
 | `boolean.translate_anf[majority_11]` | 66.4 ms | 60.9 ms | −8% |
 
 The other 51 moved by 2% or less.
+
+**Products sorted in blocks** (§2), against `de8308d`, the commit before
+them: `multiply` on random monomials of degree 1 to the given bound over $`v`$
+variables (more than 24, so every product is sorted), best of three, with
+the growth of the process's peak working set during the calls. The results
+were identical.
+
+| Pairs | $`v`$ (words), degree | Result | Before | After | Peak before | Peak after |
+|---|---|---|---|---|---|---|
+| 3.5 million | 100 (2), ≤ 3 | 3.1 million | 318 ms | 246 ms | 187 MB | 151 MB |
+| 9.8 million | 100 (2), ≤ 3 | 8.4 million | 1,053 ms | 873 ms | 516 MB | 406 MB |
+| 23.8 million | 28 (1), ≤ 10 | 13.7 million | 1,189 ms | 1,259 ms | 710 MB | 330 MB |
+| 32.2 million | 60 (1), ≤ 20 | 29.8 million | 1,599 ms | 1,741 ms | 1,232 MB | 717 MB |
+| 48.0 million | 26 (1), ≤ 6 | 8.0 million | 2,242 ms | 2,309 ms | 1,153 MB | 213 MB |
 
 **Inside `numba.njit`** (§3), the same loop run as Python and compiled, over
 random ANFs:

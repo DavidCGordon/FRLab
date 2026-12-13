@@ -17,6 +17,7 @@ from FRLab.BooleanLogic.GradedANF import (
     GradedANF,
     Variables,
     _multiply_by_insertion,
+    _multiply_by_sorting,
     _multiply_dense,
     _multiply_mobius,
     _variable_masks,
@@ -186,10 +187,37 @@ def test_every_product_method_gives_the_product(words):
             masks, offsets = _variable_masks(a.terms, b.terms)
             for product in (multiply(a.terms, b.terms),
                             _multiply_by_insertion(a.terms, b.terms),
+                            _multiply_by_sorting(a.terms, b.terms),
                             _multiply_dense(a.terms, b.terms, masks, offsets),
                             _multiply_mobius(a.terms, b.terms, masks, offsets)):
                 assert GradedANF.from_arrays(*product) == expected
                 assert np.array_equal(product[1], expected.starts)
+
+
+@pytest.mark.parametrize(("variables", "degree", "a_count", "b_count"), [(20, 4, 2300, 1000), (100, 3, 6000, 400)])
+def test_a_product_of_more_pairs_than_a_block_is_the_sum_of_its_blocks(variables, degree, a_count, b_count):
+    from FRLab.BooleanLogic.GradedANF import SORT_BLOCK_PAIRS
+
+    # past SORT_BLOCK_PAIRS pairs the ORs are sorted a block of a's rows at a
+    # time and the blocks added; the product is the same as sorting them all.
+    # Over 20 variables the product, of degree at most 8, has fewer monomials
+    # than a block and every block is the same size; over 100 it outgrows
+    # one, and the blocks grow with it.
+    rng = random.Random(variables)
+    words = (variables + 63) // 64
+    monomials = set()
+    while len(monomials) < a_count + b_count:
+        monomials.add(frozenset(rng.sample(range(variables), rng.randint(1, degree))))
+    monomials = sorted(sorted(m) for m in monomials)
+    rng.shuffle(monomials)
+    a, b = GradedANF(monomials[:a_count], words), GradedANF(monomials[a_count:], words)
+    assert len(a) * len(b) > 2 * SORT_BLOCK_PAIRS
+    ors = (a.terms[:, None, :] | b.terms[None, :, :]).reshape(-1, words)
+    expected = GradedANF.from_arrays(*normalize(ors.copy()))
+    assert (len(expected) < SORT_BLOCK_PAIRS) == (variables == 20)
+    product = GradedANF.from_arrays(*_multiply_by_sorting(a.terms, b.terms))
+    assert product == expected
+    assert np.array_equal(product.starts, expected.starts)
 
 
 def test_the_mobius_transform_turns_coefficients_into_the_truth_table():

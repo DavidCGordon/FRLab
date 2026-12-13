@@ -567,6 +567,47 @@ def _multiply_mobius(a_terms, b_terms, masks, offsets):
     return _from_bits(a_bits, masks, offsets)
 
 
+# A product of more pairs than this is sorted in blocks of `a`'s rows, each
+# block's sum added into the product so far, so that the ORs held at once
+# number about this many (8 MB a word) and not all of the pairs.
+SORT_BLOCK_PAIRS = 1 << 20
+
+
+@njit(cache=True)
+def _multiply_by_sorting(a_terms, b_terms):
+    """The product of two polynomials, by sorting the ORs of each block of pairs and adding the blocks.
+
+    A block holds the pairs of as many rows of `a` as make `SORT_BLOCK_PAIRS`
+    pairs, or as many as the product so far has rows if that is more, so
+    adding each block costs no more than sorting it; memory then stays within
+    a few times the larger of the block and the product, however many pairs
+    there are.
+    """
+    a_count, b_count = a_terms.shape[0], b_terms.shape[0]
+    width = a_terms.shape[1]
+    terms = np.empty((0, width), np.uint64)
+    starts = np.zeros(1, np.int64)
+    i = 0
+    while True:
+        block = max(1, max(SORT_BLOCK_PAIRS, terms.shape[0]) // max(1, b_count))
+        end = min(i + block, a_count)
+        rows = np.empty(((end - i) * b_count, width), np.uint64)
+        k = 0
+        for r in range(i, end):
+            for j in range(b_count):
+                for w in range(width):
+                    rows[k, w] = a_terms[r, w] | b_terms[j, w]
+                k += 1
+        block_terms, block_starts = normalize(rows)
+        if i == 0:
+            terms, starts = block_terms, block_starts
+        else:
+            terms, starts = add(terms, starts, block_terms, block_starts)
+        i = end
+        if i >= a_count:
+            return terms, starts
+
+
 # The cost model `multiply` chooses by, in nanoseconds (Zen 5; fitted to the
 # products of docs/architecture/boolean-logic/Graded ANF.md §2): sorting the
 # ORs costs about 10 ns a pair while they fit in cache and 35 ns beyond; a
@@ -586,7 +627,7 @@ def multiply(a_terms, b_terms):
     cancels repeats in pairs; they differ in how:
 
     - small products insert each OR into a sorted array as it is formed;
-    - others collect every OR and `normalize` them;
+    - others `normalize` the ORs, a block of pairs at a time, and add the blocks;
     - when the operands use few variables, $`v`$ in all, a vector of $`2^v`$
       bits holds the product, one bit per monomial, and each pair flips one;
     - or the product is taken on truth tables, by three Möbius transforms,
@@ -609,14 +650,7 @@ def multiply(a_terms, b_terms):
     if sort_ns <= dense_ns and sort_ns <= mobius_ns:
         if pairs * (width + 1) <= INSERT_PAIR_WORDS:
             return _multiply_by_insertion(a_terms, b_terms)
-        rows = np.empty((pairs, width), np.uint64)
-        k = 0
-        for i in range(a_terms.shape[0]):
-            for j in range(b_terms.shape[0]):
-                for w in range(width):
-                    rows[k, w] = a_terms[i, w] | b_terms[j, w]
-                k += 1
-        return normalize(rows)
+        return _multiply_by_sorting(a_terms, b_terms)
     if dense_ns <= mobius_ns:
         return _multiply_dense(a_terms, b_terms, masks, offsets)
     return _multiply_mobius(a_terms, b_terms, masks, offsets)
@@ -1162,13 +1196,18 @@ class GradedANF:
             with any it does not have; None when the variables are already
             non-negative ints, used as the indices themselves.
         :type variables: Variables | None
+        :raises ValueError: If no map is given and a variable is not a non-negative int.
         :return: The polynomial.
         :rtype: Self
         """
         if variables is None:
-            if anf._named:
+            if not anf._named:
+                return anf._graded()
+            # ints at or above INDEX_LIMIT, which the ANF names but the caller
+            # asked to be used as indices all the same
+            if not all(isinstance(v, (int, np.integer)) and v >= 0 for term in anf.terms for v in term):
                 raise ValueError("an ANF whose variables are not all non-negative ints needs a Variables map")
-            return anf._graded()
+            return cls(anf.terms)
         indexed = [[variables.index(v) for v in term] for term in anf.terms]
         return cls(indexed, variables.words)
 
@@ -1185,7 +1224,10 @@ class GradedANF:
         boolean_anf = import_module("FRLab.BooleanLogic.BooleanANF")
 
         if variables is None:
-            return boolean_anf.BooleanANF._of(self)
+            if self.words <= boolean_anf.INDEX_LIMIT // 64:
+                return boolean_anf.BooleanANF._of(self)
+            # an index at or above INDEX_LIMIT is a named variable of a BooleanANF
+            return boolean_anf.BooleanANF(frozenset(frozenset(m) for m in index_sets(self.terms)), fast_init=True)
         names = variables.names
         return boolean_anf.BooleanANF(frozenset(frozenset(names[i] for i in m) for m in index_sets(self.terms)),
                                       fast_init=True)
