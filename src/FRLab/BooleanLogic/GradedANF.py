@@ -10,11 +10,11 @@ linearization:
   contiguous, strings, tuples), so a monomial is a **bitset** of `words` 64-bit
   words, variable `i` at bit `i mod 64` of word `i // 64`. In the Boolean ring
   $`x^2 = x`$, so a monomial is exactly its set of variables, the product of two
-  monomials is the OR of their bitsets, and $`m`$ divides $`m'`$ exactly when
-  $`m \\wedge \\lnot m' = 0`$.
+  monomials is the OR of their bitsets, and $`m`$ divides $`n`$ exactly when
+  $`m \\wedge \\lnot n = 0`$.
 - **Monomials are sorted, by degree and then by value.** The monomials sit in
   one array, `terms`, of shape `(count, words)`, ascending in the order
-  $`m < m'`$ when $`\\deg m < \\deg m'`$, or the degrees are equal and $`m`$'s
+  $`m < n`$ when $`\\deg m < \\deg n`$, or the degrees are equal and $`m`$'s
   bitset is the smaller integer (word `words - 1` most significant). The
   monomials of degree $`d`$ are the rows `starts[d]` to `starts[d + 1] - 1`:
   the graded arrays, laid out one after another as one allocation. For sets of
@@ -44,6 +44,8 @@ from numba.core import cgutils
 from numba.extending import intrinsic
 
 if TYPE_CHECKING:
+    from concurrent.futures import Executor
+
     from FRLab.BooleanLogic.BooleanANF import BooleanANF
 
 u64 = types.uint64
@@ -77,7 +79,7 @@ def _bmi2_instruction(name):
     return instruction
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def pext_portable(word, mask):
     """The bits of `word` where `mask` has a 1, packed into the low bits in order: `pext`, one bit at a time."""
     out = np.uint64(0)
@@ -91,7 +93,7 @@ def pext_portable(word, mask):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def pdep_portable(word, mask):
     """The low bits of `word`, in order, placed where `mask` has a 1: `pdep`, one bit at a time."""
     out = np.uint64(0)
@@ -209,7 +211,7 @@ def compare_rows(a, i, b, j):
     return 0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _starts_of(degrees, count):
     """The `starts` of `count` rows sorted by degree, whose degrees are `degrees`."""
     highest = -1
@@ -224,12 +226,38 @@ def _starts_of(degrees, count):
 
 
 # From this many one-word rows, `normalize` moves the rows into their degrees
-# and sorts each degree's words with `np.sort`; below it, and for wider rows,
-# it merge-sorts an index of the rows (docs/architecture/boolean-logic/Graded ANF.md §2).
+# and sorts each degree's words with `np.sort`; below it, it merge-sorts an
+# index of the rows (docs/architecture/boolean-logic/Graded ANF.md §2).
 SORT_WORDS_FROM = 512
 
+# From this many wider rows of one degree, `normalize` sorts them as one word
+# each, the positions of the row's variables packed side by side, when those
+# fit in 64 bits; fewer rows, or rows of too high a degree, are merge-sorted.
+PACK_ROWS_FROM = 128
 
-@njit(cache=True)
+
+@njit(inline="always")
+def _packed(rows, i, bits):
+    """The positions of row `i`'s variables, `bits` bits each, the highest the most significant.
+
+    Two rows of one degree compare as these words do: the words first differ,
+    from the top, at the highest variable that only one of the rows has, and
+    the row that has it is the larger there and in the graded order.
+    """
+    key = np.uint64(0)
+    shift = np.uint64(0)
+    one = np.uint64(1)
+    for w in range(rows.shape[1]):
+        word = rows[i, w]
+        while word:
+            low = word & (~word + one)
+            key |= np.uint64(64 * w + popcount(low - one)) << shift
+            shift += np.uint64(bits)
+            word ^= low
+    return key
+
+
+@njit(cache=True, nogil=True)
 def _cancel_pairs(rows):
     """Rows sorted into the graded order, with each run of equal rows kept once if its length is odd."""
     count = rows.shape[0]
@@ -249,19 +277,26 @@ def _cancel_pairs(rows):
     return terms[:k].copy(), _starts_of(degrees, k)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def normalize(rows):
     """Sort monomials into the graded order, cancelling repeats in pairs.
 
-    Both ways sort by degree first, with a counting sort. Within a degree,
+    Every way sorts by degree first, with a counting sort. Within a degree,
     one-word rows, once there are `SORT_WORDS_FROM` of them, are moved into
-    place and their words sorted directly; otherwise an index of the rows is
-    merge-sorted, which moves no row until the end.
+    place and their words sorted directly. Wider rows of a degree, once there
+    are `PACK_ROWS_FROM` of them, are sorted as one word each (`_packed`) when
+    the positions of that many variables fit in a word. Otherwise an index of
+    the rows is merge-sorted, which moves no row until the end.
 
     :param rows: Monomials in any order, each possibly repeated.
     :return: `(terms, starts)`: the polynomial they sum to.
     """
     count, width = rows.shape
+    if count == 1:
+        # one monomial is its own polynomial
+        starts = np.zeros(row_degree(rows, 0) + 2, np.int64)
+        starts[-1] = 1
+        return rows.copy(), starts
     degrees = np.empty(count, np.int64)
     for i in range(count):
         degrees[i] = row_degree(rows, i)
@@ -277,15 +312,46 @@ def normalize(rows):
             words[starts[d]:starts[d + 1]] = np.sort(words[starts[d]:starts[d + 1]])
         return _cancel_pairs(words.reshape(count, 1))
 
-    # counting sort by degree, then a merge sort of each degree's rows by value
+    # counting sort by degree, then a sort of each degree's rows by value
     order = np.empty(count, np.int64)
     fill = starts[:-1].copy()
     for i in range(count):
         order[fill[degrees[i]]] = i
         fill[degrees[i]] += 1
+    # the bits that hold the position of a variable, for `_packed`
+    bits = 1
+    while (64 * width - 1) >> bits:
+        bits += 1
+    one = np.uint64(1)
     scratch = np.empty(count, np.int64)
+    terms = np.empty((count, width), np.uint64)
+    kept_degrees = np.empty(count, np.int64)
+    kept = 0
     for d in range(starts.shape[0] - 1):
         low, high = starts[d], starts[d + 1]
+        if width > 1 and high - low >= PACK_ROWS_FROM and d * bits <= 64:
+            # each row as one word, sorted; a word kept once if it occurs an
+            # odd number of times, and unpacked into the row it stands for
+            keys = np.empty(high - low, np.uint64)
+            for i in range(low, high):
+                keys[i - low] = _packed(rows, order[i], bits)
+            keys = np.sort(keys)
+            i = 0
+            while i < keys.shape[0]:
+                j = i + 1
+                while j < keys.shape[0] and keys[j] == keys[i]:
+                    j += 1
+                if (j - i) % 2 == 1:
+                    for w in range(width):
+                        terms[kept, w] = 0
+                    for v in range(d):
+                        p = (keys[i] >> np.uint64(bits * v)) & ((one << np.uint64(bits)) - one)
+                        terms[kept, p >> np.uint64(6)] |= one << (p & np.uint64(63))
+                    kept_degrees[kept] = d
+                    kept += 1
+                i = j
+            continue
+        # a merge sort of an index of the rows, which moves no row
         size = 1
         while size < high - low:
             for left in range(low, high, 2 * size):
@@ -310,25 +376,21 @@ def normalize(rows):
                     k += 1
             order[low:high] = scratch[low:high]
             size *= 2
-
-    # keep each monomial that occurs an odd number of times
-    terms = np.empty((count, width), np.uint64)
-    kept_degrees = np.empty(count, np.int64)
-    kept = 0
-    i = 0
-    while i < count:
-        j = i + 1
-        while j < count and compare_rows(rows, order[i], rows, order[j]) == 0:
-            j += 1
-        if (j - i) % 2 == 1:
-            copy_row(terms, kept, rows, order[i])
-            kept_degrees[kept] = degrees[order[i]]
-            kept += 1
-        i = j
+        # keep each monomial that occurs an odd number of times
+        i = low
+        while i < high:
+            j = i + 1
+            while j < high and compare_rows(rows, order[i], rows, order[j]) == 0:
+                j += 1
+            if (j - i) % 2 == 1:
+                copy_row(terms, kept, rows, order[i])
+                kept_degrees[kept] = d
+                kept += 1
+            i = j
     return terms[:kept].copy(), _starts_of(kept_degrees, kept)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def add(a_terms, a_starts, b_terms, b_starts):
     """The sum of two polynomials: each degree's rows merged, equal monomials cancelling."""
     width = a_terms.shape[1]
@@ -363,6 +425,9 @@ def add(a_terms, a_starts, b_terms, b_starts):
             j += 1
             k += 1
         starts[d + 1] = k
+    if k == terms.shape[0] and k > 0:
+        # nothing cancelled: the arrays are full, and the highest degree has a row
+        return terms, starts
     # the highest degrees may have cancelled entirely
     top = degrees
     while top > 0 and starts[top] == starts[top - 1]:
@@ -380,7 +445,7 @@ INSERT_PAIR_WORDS = 768
 DENSE_VARIABLES = 24
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _multiply_by_insertion(a_terms, b_terms):
     """The product, each pair's OR inserted in order: found by binary search, and
     inserted, or cancelled against an equal monomial, by one `memmove` of the rows after it."""
@@ -417,7 +482,7 @@ def _multiply_by_insertion(a_terms, b_terms):
     return terms[:size].copy(), _starts_of(degrees, size)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _variable_masks(a_terms, b_terms):
     """The variables two polynomials use, as one mask per word, and the number
     of them in the words below each word (`offsets`, with the total last).
@@ -442,7 +507,7 @@ def _variable_masks(a_terms, b_terms):
     return masks, offsets
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _indices(terms, masks, offsets):
     """Each monomial's index over the variables of `masks` (see `_variable_masks`)."""
     out = np.empty(terms.shape[0], np.uint64)
@@ -454,7 +519,7 @@ def _indices(terms, masks, offsets):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _from_bits(bits, masks, offsets):
     """The graded `(terms, starts)` of the monomials whose index bits are set in `bits`.
 
@@ -498,7 +563,7 @@ _LOW_HALVES = np.array([0x5555555555555555, 0x3333333333333333, 0x0F0F0F0F0F0F0F
                         0x00FF00FF00FF00FF, 0x0000FFFF0000FFFF, 0x00000000FFFFFFFF], np.uint64)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def mobius(bits, variables):
     """In place, the Möbius transform over GF(2) of a vector of $`2^v`$ bits.
 
@@ -529,7 +594,7 @@ def mobius(bits, variables):
         stride *= 2
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _multiply_dense(a_terms, b_terms, masks, offsets):
     """The product in a vector of one bit per monomial over the operands' variables:
     each pair's OR flips the bit at its index, which is the OR of the two indices."""
@@ -546,7 +611,7 @@ def _multiply_dense(a_terms, b_terms, masks, offsets):
     return _from_bits(bits, masks, offsets)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _multiply_mobius(a_terms, b_terms, masks, offsets):
     """The product by truth tables: $`c_{fg} = M(M c_f \\wedge M c_g)`$, since a
     product of functions is pointwise and the Möbius transform $`M`$ is its own inverse."""
@@ -573,7 +638,7 @@ def _multiply_mobius(a_terms, b_terms, masks, offsets):
 SORT_BLOCK_PAIRS = 1 << 20
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _multiply_by_sorting(a_terms, b_terms):
     """The product of two polynomials, by sorting the ORs of each block of pairs and adding the blocks.
 
@@ -619,28 +684,40 @@ DENSE_SETUP_NS, DENSE_NS_PER_PAIR, DENSE_NS_PER_WORD = 400.0, 1.0, 1.5
 MOBIUS_SETUP_NS, MOBIUS_NS_PER_WORD_PASS = 500.0, 0.25
 
 
-@njit(cache=True)
-def multiply(a_terms, b_terms):
-    """The product of two polynomials, by whichever of four methods costs least.
+# A product whose operands use more variables than a vector can hold may still
+# have many of its pairs among a few of them: the pairs of monomials inside the
+# `CORE_VARIABLES` variables in the most monomials are then multiplied in a
+# vector, the rest sorted, and the parts added, when that costs less. Below
+# `SPLIT_FROM_PAIRS` pairs the split is not considered; adding the parts costs
+# about `JOIN_NS_PER_ROW` a row.
+CORE_VARIABLES = DENSE_VARIABLES
+SPLIT_FROM_PAIRS = 1 << 14
+JOIN_NS_PER_ROW = 3.0
 
-    Every method forms the product of each pair of monomials, their OR, and
-    cancels repeats in pairs; they differ in how:
 
-    - small products insert each OR into a sorted array as it is formed;
-    - others `normalize` the ORs, a block of pairs at a time, and add the blocks;
-    - when the operands use few variables, $`v`$ in all, a vector of $`2^v`$
-      bits holds the product, one bit per monomial, and each pair flips one;
-    - or the product is taken on truth tables, by three Möbius transforms,
-      at a cost that depends on $`v`$ and not on the number of pairs.
+@njit(cache=True, nogil=True)
+def _sort_ns(pairs):
+    """The estimated time to sort the ORs of this many pairs."""
+    return pairs * (SORT_NS_PER_PAIR if pairs < SORT_CACHED_PAIRS else SORT_NS_PER_PAIR_BEYOND_CACHE)
 
-    The choice estimates each method's time (the constants above), so every
-    method gives the same result and only the time differs.
-    """
+
+@njit(cache=True, nogil=True)
+def _vector_ns(pairs, variables):
+    """The estimated time of the cheaper of a dense and a Möbius product over this many variables."""
+    vector_words = max(1, (1 << variables) >> 6)
+    dense_ns = DENSE_SETUP_NS + pairs * DENSE_NS_PER_PAIR + vector_words * DENSE_NS_PER_WORD
+    mobius_ns = MOBIUS_SETUP_NS + vector_words * (3 * variables * MOBIUS_NS_PER_WORD_PASS + DENSE_NS_PER_WORD)
+    return min(dense_ns, mobius_ns)
+
+
+@njit(cache=True, nogil=True)
+def _multiply_whole(a_terms, b_terms):
+    """The product by whichever of four methods costs least, all the pairs one way (see `multiply`)."""
     width = a_terms.shape[1]
     pairs = a_terms.shape[0] * b_terms.shape[0]
     masks, offsets = _variable_masks(a_terms, b_terms)
     variables = offsets[width]
-    sort_ns = pairs * (SORT_NS_PER_PAIR if pairs < SORT_CACHED_PAIRS else SORT_NS_PER_PAIR_BEYOND_CACHE)
+    sort_ns = _sort_ns(pairs)
     dense_ns = sort_ns + 1.0
     mobius_ns = sort_ns + 1.0
     if variables <= DENSE_VARIABLES:
@@ -656,14 +733,325 @@ def multiply(a_terms, b_terms):
     return _multiply_mobius(a_terms, b_terms, masks, offsets)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
+def _core(a_terms, b_terms):
+    """The mask of the `CORE_VARIABLES` variables in the most monomials of the two, one word per word."""
+    width = a_terms.shape[1]
+    counts = np.zeros(64 * width, np.int64)
+    one = np.uint64(1)
+    for i in range(a_terms.shape[0] + b_terms.shape[0]):
+        for w in range(width):
+            word = a_terms[i, w] if i < a_terms.shape[0] else b_terms[i - a_terms.shape[0], w]
+            while word:
+                low = word & (~word + one)
+                counts[64 * w + np.int64(popcount(low - one))] += 1
+                word ^= low
+    # the variable in the most monomials, `CORE_VARIABLES` times over; the
+    # lowest of several in equally many. (No `np.argsort`: see `_sorted_distinct`.)
+    mask = np.zeros(width, np.uint64)
+    for _ in range(CORE_VARIABLES):
+        best = -1
+        for bit in range(counts.shape[0]):
+            if counts[bit] > 0 and (best < 0 or counts[bit] > counts[best]):
+                best = bit
+        if best < 0:
+            break
+        mask[best >> 6] |= one << np.uint64(best & 63)
+        counts[best] = 0
+    return mask
+
+
+@njit(cache=True, nogil=True)
+def _inside(terms, mask):
+    """Whether each monomial's variables are all in the mask."""
+    inside = np.empty(terms.shape[0], np.bool_)
+    for i in range(terms.shape[0]):
+        inside[i] = True
+        for w in range(terms.shape[1]):
+            if terms[i, w] & ~mask[w]:
+                inside[i] = False
+                break
+    return inside
+
+
+@njit(cache=True, nogil=True)
+def _part(terms, inside, wanted):
+    """The monomials whose `inside` is `wanted`, still in the graded order."""
+    count = 0
+    for i in range(terms.shape[0]):
+        if inside[i] == wanted:
+            count += 1
+    part = np.empty((count, terms.shape[1]), np.uint64)
+    k = 0
+    for i in range(terms.shape[0]):
+        if inside[i] == wanted:
+            copy_row(part, k, terms, i)
+            k += 1
+    return part
+
+
+@njit(cache=True, nogil=True)
+def multiply(a_terms, b_terms):
+    """The product of two polynomials, by whichever of four methods costs least, or by parts.
+
+    Every method forms the product of each pair of monomials, their OR, and
+    cancels repeats in pairs; they differ in how:
+
+    - small products insert each OR into a sorted array as it is formed;
+    - others `normalize` the ORs, a block of pairs at a time, and add the blocks;
+    - when the operands use few variables, $`v`$ in all, a vector of $`2^v`$
+      bits holds the product, one bit per monomial, and each pair flips one;
+    - or the product is taken on truth tables, by three Möbius transforms,
+      at a cost that depends on $`v`$ and not on the number of pairs.
+
+    When the operands use too many variables for a vector, each may be split
+    into the monomials inside a core of few variables and the rest,
+    $`f = f_1 + f_2`$ and $`g = g_1 + g_2`$, and then
+    $`fg = f_1 g_1 + f_1 g_2 + f_2 g_1 + f_2 g_2`$ by distributivity. Each of
+    the four is a product by whichever method costs least for it, which for
+    $`f_1 g_1`$, over the core alone, may be a vector; the four are added.
+
+    The choice estimates each way's time (the constants above), so every
+    way gives the same result and only the time differs.
+    """
+    width = a_terms.shape[1]
+    pairs = a_terms.shape[0] * b_terms.shape[0]
+    if pairs >= SPLIT_FROM_PAIRS and 64 * width > CORE_VARIABLES:
+        variables = _variable_masks(a_terms, b_terms)[1][width]
+        if variables > DENSE_VARIABLES:
+            mask = _core(a_terms, b_terms)
+            a_inside, b_inside = _inside(a_terms, mask), _inside(b_terms, mask)
+            core_pairs = np.count_nonzero(a_inside) * np.count_nonzero(b_inside)
+            core_variables = 0
+            for w in range(width):
+                core_variables += popcount(mask[w])
+            rest = pairs - core_pairs
+            split_ns = (_vector_ns(core_pairs, core_variables) + _sort_ns(rest)
+                        + JOIN_NS_PER_ROW * (rest + min(core_pairs, 1 << core_variables)))
+            if split_ns < _sort_ns(pairs):
+                a_core, a_rest = _part(a_terms, a_inside, True), _part(a_terms, a_inside, False)
+                b_core, b_rest = _part(b_terms, b_inside, True), _part(b_terms, b_inside, False)
+                terms, starts = _multiply_whole(a_core, b_core)
+                for x, y in ((a_core, b_rest), (a_rest, b_core), (a_rest, b_rest)):
+                    part_terms, part_starts = _multiply_whole(x, y)
+                    terms, starts = add(terms, starts, part_terms, part_starts)
+                return terms, starts
+    return _multiply_whole(a_terms, b_terms)
+
+
+# ── Products on threads ──────────────────────────────────────────────────────
+
+# A product on threads is cut into sub-products of about this many pairs at
+# least (handing one to a thread costs about what 1,000 pairs do), and into
+# about `PIECES_PER_THREAD` of them for each thread, so that a thread that
+# finishes early has more to take.
+PIECE_PAIRS = 1 << 14
+PIECES_PER_THREAD = 4
+
+
+@njit(inline="always")
+def _slot(terms, i):
+    """One more than the index of the row's highest variable; 0 for the constant monomial."""
+    for w in range(terms.shape[1] - 1, -1, -1):
+        word = terms[i, w]
+        if word:
+            # every bit below the highest set as well: their number is its index plus one
+            word |= word >> np.uint64(1)
+            word |= word >> np.uint64(2)
+            word |= word >> np.uint64(4)
+            word |= word >> np.uint64(8)
+            word |= word >> np.uint64(16)
+            word |= word >> np.uint64(32)
+            return 64 * w + np.int64(popcount(word))
+    return 0
+
+
+@njit(cache=True, nogil=True)
+def by_highest(terms):
+    """The rows grouped by highest variable, the lowest first, each group in the order it had.
+
+    :return: `(rows, offsets)`: `rows[offsets[s]:offsets[s + 1]]` are the
+        monomials whose highest variable is variable `s - 1`, and for `s = 0`
+        the constant monomial.
+    """
+    count, width = terms.shape
+    slots = 64 * width + 1
+    slot = np.empty(count, np.int64)
+    offsets = np.zeros(slots + 1, np.int64)
+    for i in range(count):
+        slot[i] = _slot(terms, i)
+        offsets[slot[i] + 1] += 1
+    for s in range(slots):
+        offsets[s + 1] += offsets[s]
+    at = offsets[:slots].copy()
+    rows = np.empty((count, width), np.uint64)
+    for i in range(count):
+        copy_row(rows, at[slot[i]], terms, i)
+        at[slot[i]] += 1
+    return rows, offsets
+
+
+@njit(inline="always")
+def _cut(pieces, k, chunk, a_low, a_high, b_low, b_high, pairs_each):
+    """Write the sub-products of rows `a_low:a_high` by rows `b_low:b_high`, of about `pairs_each` pairs."""
+    a_count, b_count = a_high - a_low, b_high - b_low
+    if a_count == 0 or b_count == 0:
+        return k
+    # the operand with more rows is cut, into slices of equal length
+    cut_a = a_count >= b_count
+    longer = a_count if cut_a else b_count
+    slices = min(longer, (a_count * b_count + pairs_each - 1) // pairs_each)
+    for i in range(slices):
+        low, high = longer * i // slices, longer * (i + 1) // slices
+        pieces[k, 0] = chunk
+        if cut_a:
+            pieces[k, 1], pieces[k, 2], pieces[k, 3], pieces[k, 4] = a_low + low, a_low + high, b_low, b_high
+        else:
+            pieces[k, 1], pieces[k, 2], pieces[k, 3], pieces[k, 4] = a_low, a_high, b_low + low, b_low + high
+        k += 1
+    return k
+
+
+@njit(cache=True, nogil=True)
+def pieces_by_highest(a_offsets, b_offsets, pairs_each):
+    """The sub-products a product is cut into, by the highest variable of what they produce.
+
+    The slots (`by_highest`) are taken in runs $`[u, v)`$, each long enough
+    to hold `pairs_each` pairs; the pairs of monomials whose product has its
+    highest variable in the run are those of two rectangles (see
+    `multiply_on_threads`), and each rectangle is cut into slices of about
+    `pairs_each` pairs.
+
+    :return: One row `(chunk, a_low, a_high, b_low, b_high)` for each
+        sub-product, of rows `a_low:a_high` of one operand's grouped rows by
+        rows `b_low:b_high` of the other's; `chunk` numbers the runs that
+        have a pair, in increasing order.
+    """
+    slots = a_offsets.shape[0] - 1
+    total = a_offsets[slots] * b_offsets[slots]
+    pieces = np.empty((2 * slots + total // pairs_each + 2, 5), np.int64)
+    k = 0
+    chunk = 0
+    u = 0
+    while u < slots:
+        v = u + 1
+        while v < slots and ((a_offsets[v] - a_offsets[u]) * b_offsets[v]
+                             + a_offsets[u] * (b_offsets[v] - b_offsets[u])) < pairs_each:
+            v += 1
+        before = k
+        k = _cut(pieces, k, chunk, a_offsets[u], a_offsets[v], 0, b_offsets[v], pairs_each)
+        k = _cut(pieces, k, chunk, 0, a_offsets[u], b_offsets[u], b_offsets[v], pairs_each)
+        if k > before:
+            chunk += 1
+        u = v
+    return pieces[:k].copy()
+
+
+@njit(cache=True, nogil=True)
+def place(terms, part, part_starts, at):
+    """Copy each degree's rows of `part` into `terms`, degree $`d`$'s from row `at[d]`.
+
+    :return: The OR of the rows copied: the variables they use.
+    """
+    width = terms.shape[1]
+    used = np.zeros(width, np.uint64)
+    for d in range(part_starts.shape[0] - 1):
+        k = at[d]
+        for i in range(part_starts[d], part_starts[d + 1]):
+            for w in range(width):
+                terms[k, w] = part[i, w]
+                used[w] |= part[i, w]
+            k += 1
+    return used
+
+
+def multiply_on_threads(a_terms: np.ndarray, b_terms: np.ndarray, pool: "Executor",
+                        threads: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The product of two polynomials, cut by distributivity into sub-products that run on threads.
+
+    The slot of a monomial is one more than the index of its highest
+    variable, and 0 for the constant monomial (`by_highest`). Write
+    $`f_{[u,v)}`$ for the sum of the monomials of $`f`$ whose slot is in
+    $`[u, v)`$, and $`f_{<u}`$ for $`f_{[0,u)}`$. The product of two
+    monomials is their union, whose slot is the larger of theirs. So the
+    pairs of monomials whose product has its slot in $`[u, v)`$ are those
+    with one monomial in $`[u, v)`$ and the other below $`v`$, which is two
+    rectangles of pairs, and the monomials of $`fg`$ with their slot in
+    $`[u, v)`$ are those of
+
+    $`(fg)_{[u,v)} = f_{[u,v)}\\, g_{<v} + f_{<u}\\, g_{[u,v)}.`$
+
+    Equal monomials have the same slot, so nothing cancels
+    between two such chunks of the product, and they are never added to each
+    other. Within one degree the graded order puts a monomial with a higher
+    highest variable later, so each degree of $`fg`$ is the rows of that
+    degree of the chunks, one chunk after another: they are copied into
+    place, with no comparison.
+
+    Only the sub-products of one chunk are added: its two rectangles, and
+    the slices a rectangle of many pairs is cut into (`pieces_by_highest`).
+    They are added in pairs, then the sums in pairs, until the chunk has one.
+    When most of the monomials share their highest variable, most of the
+    pairs are in one chunk, and its last sums are each one thread's work.
+
+    Every sub-product is `multiply` on slices of the rows grouped by highest
+    variable; it does not need its operands' rows in the graded order. The
+    sub-products, then each round of sums, then the copies run on the pool,
+    with the GIL released in each.
+
+    :param a_terms: One polynomial's rows.
+    :type a_terms: np.ndarray
+    :param b_terms: The other's, of the same width.
+    :type b_terms: np.ndarray
+    :param pool: The executor whose threads to use.
+    :type pool: Executor
+    :param threads: The number of its threads, which sets how finely the product is cut.
+    :type threads: int
+    :return: `(terms, starts, used)`: the arrays `multiply` returns, and the
+        OR of the product's rows, the variables it uses.
+    :rtype: tuple[np.ndarray, np.ndarray, np.ndarray]
+    """
+    a, a_offsets = by_highest(a_terms)
+    b, b_offsets = by_highest(b_terms)
+    pairs_each = max(PIECE_PAIRS, a.shape[0] * b.shape[0] // (PIECES_PER_THREAD * threads))
+    pieces = pieces_by_highest(a_offsets, b_offsets, pairs_each).tolist()
+    products = pool.map(lambda piece: multiply(a[piece[1]:piece[2]], b[piece[3]:piece[4]]), pieces)
+    chunks: list[list[tuple[np.ndarray, np.ndarray]]] = []
+    for piece, product in zip(pieces, products, strict=True):
+        if piece[0] == len(chunks):
+            chunks.append([])
+        chunks[piece[0]].append(product)
+    while any(len(parts) > 1 for parts in chunks):
+        pairs = [(parts[i], parts[i + 1]) for parts in chunks for i in range(0, len(parts) - 1, 2)]
+        added = pool.map(lambda pair: add(*pair[0], *pair[1]), pairs)
+        # each chunk's sums in order, then the part an odd number left over
+        chunks = [[next(added) for _ in range(len(parts) // 2)] + parts[len(parts) - len(parts) % 2:]
+                  for parts in chunks]
+    sums = [parts[0] for parts in chunks]
+
+    # counts[c, d]: the rows of degree d in chunk c; each degree's are placed chunk after chunk
+    degrees = max((starts.shape[0] - 1 for _, starts in sums), default=0)
+    counts = np.zeros((len(sums), degrees), np.int64)
+    for c, (_, part_starts) in enumerate(sums):
+        counts[c, :part_starts.shape[0] - 1] = np.diff(part_starts)
+    starts = np.zeros(degrees + 1, np.int64)
+    np.cumsum(counts.sum(axis=0), out=starts[1:])
+    at = starts[:degrees] + np.cumsum(counts, axis=0) - counts
+    terms = np.empty((starts[degrees], a.shape[1]), np.uint64)
+    used = np.zeros(a.shape[1], np.uint64)
+    for part_used in pool.map(lambda c: place(terms, sums[c][0], sums[c][1], at[c]), range(len(sums))):
+        used |= part_used
+    return terms, starts, used
+
+
+@njit(cache=True, nogil=True)
 def multiply_monomial(terms, monomial):
     """The product of a polynomial and one monomial $`m`$, a bitset of the same width.
 
     The rows $`t`$ that share no variable with $`m`$ keep their order: for two
-    of them, $`t \\vee m`$ and $`t' \\vee m`$ differ in degree by what $`t`$
-    and $`t'`$ do, and in the same variables, so they compare as $`t`$ and
-    $`t'`$ do (docs/architecture/boolean-logic/Graded ANF.md §2). They are
+    of them, $`s`$ and $`t`$, the rows $`s \\vee m`$ and $`t \\vee m`$ differ in
+    degree by what $`s`$ and $`t`$ do, and in the same variables, so they
+    compare as $`s`$ and $`t`$ do (docs/architecture/boolean-logic/Graded ANF.md §2). They are
     already in place, with no search and no sort. Only the rows that meet
     $`m`$ (whose degree drops) are sorted, and the two parts are merged, the
     merge cancelling products that coincide.
@@ -699,7 +1087,7 @@ def multiply_monomial(terms, monomial):
     return add(kept[:n_kept], kept_starts, met_terms, met_starts)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def find(terms, starts, monomial):
     """The row holding `monomial`, by binary search within its degree; -1 if it is absent."""
     single = monomial.reshape(1, -1)
@@ -719,7 +1107,7 @@ def find(terms, starts, monomial):
     return -1
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def evaluate(terms, point):
     """The polynomial's value where the variables set in the bitset `point` are 1 and the rest 0.
 
@@ -738,7 +1126,7 @@ def evaluate(terms, point):
     return value
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def assign(terms, zeros, ones):
     """The polynomial with the variables in the bitset `zeros` set to 0 and those in `ones` set to 1.
 
@@ -761,7 +1149,7 @@ def assign(terms, zeros, ones):
     return normalize(rows[:k])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def assign_each(rows, offsets, zeros, ones):
     """`assign` applied to each of a list of polynomials held as one array.
 
@@ -831,7 +1219,7 @@ def _merge_graded(a, a_degrees, n_a, b, b_degrees, n_b, out, out_degrees):
     return k
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sort_graded(rows, degrees, count):
     """Put the first `count` rows in graded order in place, each run of equal
     rows kept once if its length is odd; the number of rows left.
@@ -878,7 +1266,7 @@ def divides(a, i, b, j):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def reduce_by(terms, starts, basis_rows, basis_offsets, leads):
     """Top-reduce a polynomial by a list of polynomials, the first whose leading monomial divides first.
 
@@ -973,6 +1361,450 @@ def reduce_by(terms, starts, basis_rows, basis_offsets, leads):
     return rows[:count].copy(), _starts_of(degrees, count)
 
 
+# ── Index spaces ─────────────────────────────────────────────────────────────
+#
+# A polynomial may hold its rows over a space of its own: bit i of a row
+# stands for the variable whose key is `space[i]`, the keys increasing and
+# each one used by some row (the space is then compact). Two polynomials meet
+# in the union of their spaces. A renumbering that keeps the variables in
+# order keeps the graded order: the highest bit in which two rows differ moves
+# to the highest bit in which their images differ, and the degrees stay. So
+# the rows of a polynomial stay sorted when its space grows or shrinks.
+
+@njit(cache=True, nogil=True)
+def remap(terms, positions, words):
+    """Each row with its bit i moved to bit `positions[i]`, in rows of `words` words.
+
+    :param terms: The rows.
+    :param positions: The new index of each bit a row may have set, increasing
+        over the bits that are set, so that the rows keep their order.
+    :param words: The width of the new rows.
+    :return: The renumbered rows.
+    """
+    count, width = terms.shape
+    out = np.zeros((count, words), np.uint64)
+    one = np.uint64(1)
+    for r in range(count):
+        for w in range(width):
+            word = terms[r, w]
+            while word:
+                low = word & (~word + one)
+                p = positions[64 * w + np.int64(popcount(low - one))]
+                out[r, p >> 6] |= one << np.uint64(p & 63)
+                word ^= low
+    return out
+
+
+@njit(cache=True, nogil=True)
+def union_space(a, b):
+    """The sorted union of two sorted arrays of keys, and where each key of either lands in it.
+
+    :param a: Keys, increasing.
+    :param b: Keys, increasing.
+    :return: `(union, in_a, in_b)`: the union, and the position in it of each
+        key of `a` and of `b`, increasing as `remap` needs them.
+    """
+    union = np.empty(a.shape[0] + b.shape[0], np.int64)
+    in_a = np.empty(a.shape[0], np.int64)
+    in_b = np.empty(b.shape[0], np.int64)
+    i = j = k = 0
+    while i < a.shape[0] or j < b.shape[0]:
+        if j == b.shape[0] or (i < a.shape[0] and a[i] < b[j]):
+            union[k] = a[i]
+            in_a[i] = k
+            i += 1
+        elif i == a.shape[0] or b[j] < a[i]:
+            union[k] = b[j]
+            in_b[j] = k
+            j += 1
+        else:
+            union[k] = a[i]
+            in_a[i] = k
+            in_b[j] = k
+            i += 1
+            j += 1
+        k += 1
+    return union[:k].copy(), in_a, in_b
+
+
+@njit(cache=True, nogil=True)
+def compact(terms, space):
+    """The rows over only the variables they use, and the keys of those.
+
+    :param terms: The rows, over `space`.
+    :param space: The key of each bit's variable.
+    :return: `(terms, space)` with every unused variable dropped; the rows
+        keep their order, and are returned as they are if every variable is used.
+    """
+    width = terms.shape[1]
+    used = np.zeros(width, np.uint64)
+    for r in range(terms.shape[0]):
+        for w in range(width):
+            used[w] |= terms[r, w]
+    kept = 0
+    for w in range(width):
+        kept += popcount(used[w])
+    if kept == space.shape[0]:
+        return terms, space
+    positions = np.empty(space.shape[0], np.int64)
+    new_space = np.empty(kept, np.int64)
+    k = 0
+    for i in range(space.shape[0]):
+        if (used[i >> 6] >> np.uint64(i & 63)) & np.uint64(1):
+            positions[i] = k
+            new_space[k] = space[i]
+            k += 1
+    return remap(terms, positions, max(1, (kept + 63) >> 6)), new_space
+
+
+@njit(cache=True, nogil=True)
+def same_space(a, b):
+    """Whether two spaces hold the same keys."""
+    if a.shape[0] != b.shape[0]:
+        return False
+    for i in range(a.shape[0]):
+        if a[i] != b[i]:
+            return False
+    return True
+
+
+@njit(cache=True, nogil=True)
+def aligned(a_terms, a_space, b_terms, b_space):
+    """Two polynomials' rows over the union of their spaces, and the union.
+
+    A polynomial whose space is the union already keeps its rows as they are.
+    """
+    if same_space(a_space, b_space) and a_terms.shape[1] == b_terms.shape[1]:
+        return a_terms, b_terms, a_space
+    union, in_a, in_b = union_space(a_space, b_space)
+    words = max(1, (union.shape[0] + 63) >> 6)
+    a = a_terms
+    if union.shape[0] != a_space.shape[0] or a_terms.shape[1] != words:
+        a = remap(a_terms, in_a, words)
+    b = b_terms
+    if union.shape[0] != b_space.shape[0] or b_terms.shape[1] != words:
+        b = remap(b_terms, in_b, words)
+    return a, b, union
+
+
+@njit(cache=True, nogil=True)
+def spaced_add(a_terms, a_starts, a_space, b_terms, b_starts, b_space):
+    """The sum of two polynomials over compact spaces of their own, over the compact space of the sum.
+
+    :return: `(terms, starts, space)`.
+    """
+    a, b, space = aligned(a_terms, a_space, b_terms, b_space)
+    terms, starts = add(a, a_starts, b, b_starts)
+    if terms.shape[0] < a.shape[0] + b.shape[0]:
+        # a variable leaves the sum only with a monomial that cancelled
+        terms, space = compact(terms, space)
+    return terms, starts, space
+
+
+@njit(cache=True, nogil=True)
+def spaced_multiply(a_terms, a_starts, a_space, b_terms, b_starts, b_space):
+    """The product of two polynomials over spaces of their own, over the compact space of the product.
+
+    :return: `(terms, starts, space)`.
+    """
+    a, b, space = aligned(a_terms, a_space, b_terms, b_space)
+    if b.shape[0] == 1:
+        terms, starts = multiply_monomial(a, b[0])
+    elif a.shape[0] == 1:
+        terms, starts = multiply_monomial(b, a[0])
+    else:
+        terms, starts = multiply(a, b)
+    terms, space = compact(terms, space)
+    return terms, starts, space
+
+
+def spaced_multiply_on_threads(a_terms: np.ndarray, a_space: np.ndarray, b_terms: np.ndarray, b_space: np.ndarray,
+                               pool: "Executor", threads: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`spaced_multiply`, the product's parts multiplied on the pool's threads (`multiply_on_threads`).
+
+    Over `DENSE_VARIABLES` variables or fewer the product is one vector, on one thread.
+
+    :return: `(terms, starts, space)`.
+    """
+    a, b, space = aligned(a_terms, a_space, b_terms, b_space)
+    if space.shape[0] <= DENSE_VARIABLES:
+        terms, starts = multiply(a, b)
+    else:
+        terms, starts, used = multiply_on_threads(a, b, pool, threads)
+        if sum(word.bit_count() for word in used.tolist()) == space.shape[0]:
+            # every variable is still in some monomial: the space is compact as it is
+            return terms, starts, space
+    terms, space = compact(terms, space)
+    return terms, starts, space
+
+
+@njit(inline="always")
+def _position(space, key):
+    """The first position in a space whose key is not below `key`: where the key is, if it is there."""
+    p, high = 0, space.shape[0]
+    while p < high:
+        middle = (p + high) >> 1
+        if space[middle] < key:
+            p = middle + 1
+        else:
+            high = middle
+    return p
+
+
+@njit(cache=True, nogil=True)
+def _into_space(rows, space, words):
+    """Rows whose bit i is the variable with key i, renumbered into a space that may lack some of them.
+
+    :param rows: The rows, in any order.
+    :param space: The keys of the space, increasing.
+    :param words: The width of the rows over the space.
+    :return: `(rows, inside)`: the rows over `space`, in the same order, and
+        whether every variable they use is in it; the rows mean nothing when it is not.
+    """
+    out = np.zeros((rows.shape[0], words), np.uint64)
+    one = np.uint64(1)
+    size = space.shape[0]
+    for r in range(rows.shape[0]):
+        for w in range(rows.shape[1]):
+            word = rows[r, w]
+            while word:
+                low = word & (~word + one)
+                key = 64 * w + np.int64(popcount(low - one))
+                p = _position(space, key)
+                if p == size or space[p] != key:
+                    return out, False
+                out[r, p >> 6] |= one << np.uint64(p & 63)
+                word ^= low
+    return out, True
+
+
+@njit(cache=True, nogil=True)
+def spaced_add_rows(terms, starts, space, rows):
+    """The sum of a polynomial over a compact space of its own with a few monomials over variables that are their own keys.
+
+    When the polynomial already uses the monomials' variables, they are
+    renumbered into its space and merged in; no array of the polynomial is
+    renumbered, and none but the sum is as long as it.
+
+    :param rows: The monomials, bit i the variable with key i, in any order;
+        one given twice cancels.
+    :return: `(terms, starts, space)`.
+    """
+    b, inside = _into_space(rows, space, terms.shape[1])
+    if not inside:
+        b_terms, b_starts, b_space = spaced_from_rows(rows)
+        return spaced_add(terms, starts, space, b_terms, b_starts, b_space)
+    b_terms, b_starts = normalize(b)
+    out, out_starts = add(terms, starts, b_terms, b_starts)
+    if out.shape[0] < terms.shape[0] + b_terms.shape[0]:
+        out, space = compact(out, space)
+    return out, out_starts, space
+
+
+@njit(cache=True, nogil=True)
+def spaced_multiply_rows(terms, starts, space, rows):
+    """The product of a polynomial over a compact space of its own with a few monomials over variables that are their own keys.
+
+    :param rows: The other factor's monomials, as `spaced_add_rows` takes them.
+    :return: `(terms, starts, space)`.
+    """
+    b, inside = _into_space(rows, space, terms.shape[1])
+    if not inside:
+        b_terms, b_starts, b_space = spaced_from_rows(rows)
+        return spaced_multiply(terms, starts, space, b_terms, b_starts, b_space)
+    if b.shape[0] == 1:
+        out, out_starts = multiply_monomial(terms, b[0])
+    else:
+        b_terms, _ = normalize(b)
+        out, out_starts = multiply(terms, b_terms)
+    out, space = compact(out, space)
+    return out, out_starts, space
+
+
+@njit(cache=True, nogil=True)
+def _ranked_in_range(keys, low, span):
+    """The space of keys that lie within a short range, and each key's position in it.
+
+    A key's position is the number of distinct keys below it, counted in a
+    table over the range.
+
+    :param low: The least key.
+    :param span: The length of the range the keys lie in, from `low`.
+    :return: `(space, positions)`: the distinct keys, increasing, and the
+        position in them of each of `keys`.
+    """
+    rank = np.zeros(span, np.int64)
+    for k in range(keys.shape[0]):
+        rank[keys[k] - low] = 1
+    distinct = 0
+    for i in range(span):
+        present = rank[i]
+        rank[i] = distinct
+        distinct += present
+    space = np.empty(distinct, np.int64)
+    positions = np.empty(keys.shape[0], np.int64)
+    for k in range(keys.shape[0]):
+        positions[k] = rank[keys[k] - low]
+        space[positions[k]] = keys[k]
+    return space, positions
+
+
+@njit(cache=True, nogil=True)
+def _sorted_distinct(keys):
+    """The distinct values of an array, increasing: a bottom-up merge sort, then each run of equal values once.
+
+    Written out, where `np.unique` would do: numba's sorts are closures made
+    per call site, and a kernel loaded from the cache has been seen to run
+    another cached kernel's sort of the same element type (`np.argsort` in
+    one, `np.sort` in the other) in place of its own. No kernel here uses
+    `np.argsort` or `np.unique`, and `normalize`'s `np.sort` is the only numba
+    sort among them (docs/architecture/boolean-logic/Graded ANF.md §2).
+    """
+    count = keys.shape[0]
+    values = keys.copy()
+    scratch = np.empty(count, np.int64)
+    size = 1
+    while size < count:
+        for left in range(0, count, 2 * size):
+            middle = min(left + size, count)
+            right = min(left + 2 * size, count)
+            a, b, k = left, middle, left
+            while a < middle and b < right:
+                if values[b] < values[a]:
+                    scratch[k] = values[b]
+                    b += 1
+                else:
+                    scratch[k] = values[a]
+                    a += 1
+                k += 1
+            while a < middle:
+                scratch[k] = values[a]
+                a += 1
+                k += 1
+            while b < right:
+                scratch[k] = values[b]
+                b += 1
+                k += 1
+        values, scratch = scratch, values
+        size *= 2
+    distinct = 0
+    for i in range(count):
+        if i == 0 or values[i] != values[i - 1]:
+            scratch[distinct] = values[i]
+            distinct += 1
+    return scratch[:distinct].copy()
+
+
+# The table `_ranked_far_apart` remembers recent keys in has two to this many
+# slots; a key's slot is the top bits of its product with an odd constant
+# (2^64 over the golden ratio), which spreads keys that share their low bits.
+RECENT_KEY_BITS = 12
+_SPREAD = np.uint64(0x9E3779B97F4A7C15)
+
+
+@njit(cache=True, nogil=True)
+def _ranked_far_apart(keys):
+    """The space of keys spread over too long a range for a table, and each key's position in it.
+
+    The distinct keys are few among many occurrences (variables among
+    monomials), so sorting every occurrence would cost most of the call. A
+    table remembers the key last seen at each of its slots: a key found
+    there is skipped the first time round (the keys that are left hold every
+    distinct key, some more than once, and are sorted), and has its position
+    there the second.
+
+    :return: `(space, positions)`, as `_ranked_in_range` gives them.
+    """
+    count = keys.shape[0]
+    shift = np.uint64(64 - RECENT_KEY_BITS)
+    recent = np.full(1 << RECENT_KEY_BITS, -1, np.int64)
+    candidates = np.empty(count, np.int64)
+    found = 0
+    for k in range(count):
+        slot = (np.uint64(keys[k]) * _SPREAD) >> shift
+        if recent[slot] != keys[k]:
+            recent[slot] = keys[k]
+            candidates[found] = keys[k]
+            found += 1
+    space = _sorted_distinct(candidates[:found])
+    recent[:] = -1
+    where = np.empty(1 << RECENT_KEY_BITS, np.int64)
+    positions = np.empty(count, np.int64)
+    for k in range(count):
+        slot = (np.uint64(keys[k]) * _SPREAD) >> shift
+        if recent[slot] != keys[k]:
+            recent[slot] = keys[k]
+            where[slot] = _position(space, keys[k])
+        positions[k] = where[slot]
+    return space, positions
+
+
+@njit(cache=True, nogil=True)
+def spaced_from_keys(keys, lengths):
+    """The sum of monomials given by their variables' keys, over the compact space of the sum.
+
+    Monomial `r` is the next `lengths[r]` keys of `keys`; a key may repeat
+    within a monomial, and a monomial given twice cancels.
+
+    :return: `(terms, starts, space)`.
+    """
+    count = keys.shape[0]
+    low = keys.min() if count else 0
+    span = keys.max() - low + 1 if count else 0
+    if span <= 4 * count + 4096:
+        space, positions = _ranked_in_range(keys, low, span)
+    else:
+        space, positions = _ranked_far_apart(keys)
+    words = max(1, (space.shape[0] + 63) >> 6)
+    rows = np.zeros((lengths.shape[0], words), np.uint64)
+    one = np.uint64(1)
+    k = 0
+    for r in range(lengths.shape[0]):
+        for _ in range(lengths[r]):
+            p = positions[k]
+            rows[r, p >> 6] |= one << np.uint64(p & 63)
+            k += 1
+    terms, starts = normalize(rows)
+    terms, space = compact(terms, space)
+    return terms, starts, space
+
+
+@njit(cache=True, nogil=True)
+def spaced_from_rows(rows):
+    """The sum of rows whose bit i is the variable with key i, in any order, over its compact space.
+
+    :return: `(terms, starts, space)`.
+    """
+    terms, starts = normalize(rows)
+    terms, space = compact(terms, np.arange(64 * rows.shape[1]))
+    return terms, starts, space
+
+
+@njit(cache=True, nogil=True)
+def keys_of(terms, space):
+    """Each row's variables' keys, increasing, one row after another.
+
+    :return: `(keys, offsets)`: row `r`'s keys are `keys[offsets[r]:offsets[r + 1]]`.
+    """
+    count = terms.shape[0]
+    offsets = np.empty(count + 1, np.int64)
+    offsets[0] = 0
+    for r in range(count):
+        offsets[r + 1] = offsets[r] + row_degree(terms, r)
+    keys = np.empty(offsets[count], np.int64)
+    one = np.uint64(1)
+    k = 0
+    for r in range(count):
+        for w in range(terms.shape[1]):
+            word = terms[r, w]
+            while word:
+                low = word & (~word + one)
+                keys[k] = space[64 * w + np.int64(popcount(low - one))]
+                word ^= low
+                k += 1
+    return keys, offsets
+
+
 # ── The variable map ─────────────────────────────────────────────────────────
 
 
@@ -984,6 +1816,10 @@ class Variables:
     the order of the indices, so a system that compares leading monomials with
     another representation indexes its variables in that representation's
     order.
+
+    A map is not locked. Threads that add variables to one map take turns
+    themselves: two that looked up the same new variable at once could each
+    give it an index.
 
     :ivar names: The variable of each index.
     :vartype names: list[Hashable]
@@ -1080,9 +1916,17 @@ def _rows_of(integers: list[int], words: int | None) -> np.ndarray:
     width = max(1, -(-highest // 64)) if words is None else words
     if width == 1:
         return np.array(integers, np.uint64).reshape(len(integers), 1)
-    mask = (1 << 64) - 1
-    return np.array([[(x >> (64 * w)) & mask for w in range(width)] for x in integers],
-                    np.uint64).reshape(len(integers), width)
+    # each int as its little-endian bytes, which are its words in order
+    size = 8 * width
+    data = b"".join([x.to_bytes(size, "little") for x in integers])
+    return np.frombuffer(data, "<u8").astype(np.uint64).reshape(len(integers), width)
+
+
+def integers_of(terms: np.ndarray) -> list[int]:
+    """Each row as a bitset in a Python int, in the rows' order."""
+    if terms.shape[1] == 1:
+        return terms[:, 0].tolist()
+    return [sum(word << (64 * w) for w, word in enumerate(row)) for row in terms.tolist()]
 
 
 def _widen(terms: np.ndarray, words: int) -> np.ndarray:
@@ -1146,10 +1990,7 @@ class GradedANF:
 
     def integers(self) -> list[int]:
         """Each monomial as a bitset in a Python int, in the graded order."""
-        rows = self.terms.tolist()
-        if self.words == 1:
-            return [row[0] for row in rows]
-        return [sum(word << (64 * w) for w, word in enumerate(row)) for row in rows]
+        return integers_of(self.terms)
 
     @classmethod
     def from_arrays(cls, terms: np.ndarray, starts: np.ndarray) -> Self:
@@ -1196,18 +2037,22 @@ class GradedANF:
             with any it does not have; None when the variables are already
             non-negative ints, used as the indices themselves.
         :type variables: Variables | None
-        :raises ValueError: If no map is given and a variable is not a non-negative int.
+        :raises ValueError: If no map is given and a variable is not an int
+            from 0 to `BooleanANF.NAMED_KEYS - 1`.
         :return: The polynomial.
         :rtype: Self
         """
         if variables is None:
-            if not anf._named:
-                return anf._graded()
-            # ints at or above INDEX_LIMIT, which the ANF names but the caller
-            # asked to be used as indices all the same
-            if not all(isinstance(v, (int, np.integer)) and v >= 0 for term in anf.terms for v in term):
-                raise ValueError("an ANF whose variables are not all non-negative ints needs a Variables map")
-            return cls(anf.terms)
+            small = anf._small
+            if small is not None:
+                # bitsets over the ints themselves already
+                return cls.from_integers(small)
+            terms, starts, space = anf._spaced()
+            if space.shape[0] and space[-1] >= import_module("FRLab.BooleanLogic.BooleanANF").NAMED_KEYS:
+                raise ValueError("an ANF whose variables are not all ints from 0 to 2**61 - 2 needs a Variables map")
+            # the ints are the indices: bit i of a row moves to bit space[i]
+            words = (int(space[-1]) >> 6) + 1 if space.shape[0] else 1
+            return cls.from_arrays(remap(terms, space, words), starts)
         indexed = [[variables.index(v) for v in term] for term in anf.terms]
         return cls(indexed, variables.words)
 
@@ -1224,10 +2069,11 @@ class GradedANF:
         boolean_anf = import_module("FRLab.BooleanLogic.BooleanANF")
 
         if variables is None:
-            if self.words <= boolean_anf.INDEX_LIMIT // 64:
-                return boolean_anf.BooleanANF._of(self)
-            # an index at or above INDEX_LIMIT is a named variable of a BooleanANF
-            return boolean_anf.BooleanANF(frozenset(frozenset(m) for m in index_sets(self.terms)), fast_init=True)
+            if self.terms.shape[0] <= boolean_anf.SMALL_TERMS and self.words <= boolean_anf.INDEX_LIMIT // 64:
+                # few monomials over small ints: the bitsets a small ANF holds are these rows
+                return boolean_anf._of_ints(frozenset(integers_of(self.terms)))
+            terms, space = compact(self.terms, np.arange(64 * self.words))
+            return boolean_anf._of_spaced((terms, self.starts, space))
         names = variables.names
         return boolean_anf.BooleanANF(frozenset(frozenset(names[i] for i in m) for m in index_sets(self.terms)),
                                       fast_init=True)
@@ -1284,6 +2130,8 @@ class GradedANF:
 
     def __add__(self, other: "GradedANF") -> "GradedANF":
         """The sum, which is the XOR of the two functions."""
+        if self.terms.shape[1] == other.terms.shape[1]:
+            return GradedANF.from_arrays(*add(self.terms, self.starts, other.terms, other.starts))
         mine, theirs = self._aligned(other)
         return GradedANF.from_arrays(*add(mine, self.starts, theirs, other.starts))
 

@@ -334,6 +334,15 @@ Terms are `frozenset[frozenset]`. Empty frozenset = constant 1 term.
 BooleanANF.from_BooleanFunction(bf)   # convert BooleanFunction → BooleanANF
 ```
 
+**Threads:**
+```python
+import FRLab
+
+FRLab.set_num_threads(8)   # one operation may use 8 threads (default 1); raises ValueError unless an int >= 1
+FRLab.get_num_threads()    # → int
+```
+With more than one thread allowed, a product of two large `BooleanANF`s (65,536 pairs of monomials or more) is cut into sub-products that run on that many threads; the result is the same. The compiled ANF kernels release the GIL, so operations on different polynomials also run in parallel on a caller's own threads (`ThreadPoolExecutor`) whatever the setting.
+
 ---
 
 ## Chaining Templates

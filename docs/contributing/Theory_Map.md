@@ -91,7 +91,7 @@ BooleanLogic/BooleanFunction.py → architecture/boolean-logic/BooleanFunction T
 BooleanLogic/Latex.py           → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md §4
 BooleanLogic/Dependents.py      → architecture/registers/Compiled Evaluation.md §1 "Changing a compiled update discards it" (what is recorded, which changes are seen)
 BooleanLogic/Optimization.py    → architecture/boolean-logic/Logic Optimization.md (network, passes and their sources, guarantees)
-BooleanLogic/GradedANF.py       → architecture/boolean-logic/Graded ANF.md (layout, order and invariants every kernel relies on, top reduction, how products are chosen); theory/boolean-functions/Algebraic Normal Form.md (the Möbius transform between coefficients and truth table, behind the dense product)
+BooleanLogic/GradedANF.py       → architecture/boolean-logic/Graded ANF.md (layout, order and invariants every kernel relies on, top reduction, how products are chosen, how a product is cut into sub-products for threads); theory/boolean-functions/Algebraic Normal Form.md (the Möbius transform between coefficients and truth table, behind the dense product)
 BooleanLogic/BooleanANF.py      → architecture/boolean-logic/Graded ANF.md §3 (the two tiers, the two forms of variable, why each polynomial has one form)
 BooleanLogic/NumbaANF.py        → architecture/boolean-logic/Graded ANF.md §3 "Inside numba.njit" (what crosses the boundary, reference ownership)
 BooleanLogic/Gates.py, BooleanLogic/FunctionInputs.py → architecture/boolean-logic/BooleanFunction Traversal and Code Generation.md §2 (hooks a node class provides)
@@ -112,4 +112,5 @@ Interleaved and clock-controlled constructions → theory/sequence-operations/In
 ```text
 FeedbackRegister.py             → architecture/registers/Compiled Evaluation.md (the compiled loops, what each path costs, and why the update is not inlined into them); architecture/compilation/compilation-design/Interface Changes.md "A register holding a batch" (why a batch stays sliced between clocks, what each method and period() mean for a batch)
 JSON_Serialization.py           → (no required theory docs — mechanical serialization code)
+Threads.py                      → architecture/boolean-logic/Graded ANF.md §2 "Products on threads" (what runs on the pool, and what the kernels must not share for it to be safe)
 ```

@@ -4,20 +4,20 @@ Importing `FRLab.Compilation` registers a numba type for `CompiledUpdate` and
 for `CompiledFunction`. From then on, any function compiled with plain
 `numba.njit` accepts a handle as an argument and calls it the way Python does:
 
-```python
-@numba.njit
-def ones_in_cell_0(F, start, clocks):
-    a = start.copy()
-    b = np.empty_like(a)
-    total = 0
-    for _ in range(clocks):
-        F(a, out=b)          # one clock, written into b
-        a, b = b, a
-        total += a[0]
-    return total
+.. code-block:: python
 
-ones_in_cell_0(fn._compiled, reg._state, 10**8)
-```
+    @numba.njit
+    def ones_in_cell_0(F, start, clocks):
+        a = start.copy()
+        b = np.empty_like(a)
+        total = 0
+        for _ in range(clocks):
+            F(a, out=b)          # one clock, written into b
+            a, b = b, a
+            total += a[0]
+        return total
+
+    ones_in_cell_0(fn._compiled, reg._state, 10**8)
 
 Inside numba a handle is a small struct holding its kernel's address and the
 length of the states it reads, copied out of the Python object when the

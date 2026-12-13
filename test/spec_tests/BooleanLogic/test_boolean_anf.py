@@ -364,18 +364,18 @@ def test_anf_membership_among_other_types():
 
 # ── The bitset backend ────────────────────────────────────────────────────────
 #
-# A BooleanANF holds its monomials as bitsets, as a frozenset of ints up to
-# SMALL_TERMS monomials and as graded arrays above it, and indexes variables
-# that are not ints below INDEX_LIMIT in one process-wide map. None of that may
-# show: every operation must agree with the frozenset-of-frozensets model,
-# whatever tier and form its operands and result are in.
+# A BooleanANF holds up to SMALL_TERMS monomials as a frozenset (of int
+# bitsets when every variable is an int below INDEX_LIMIT, of frozensets
+# otherwise) and more as graded arrays of bitsets over the variables that
+# polynomial uses. None of that may show: every operation must agree with the
+# frozenset-of-frozensets model, whatever form its operands and result are in.
 
 @pytest.mark.parametrize("variables", [
     list(range(12)),             # ints: the variables are their own bit indices
     list(range(60, 140)),        # ints past one 64-bit word
-    ["a", "b", ("s", 1), None],  # any hashable: indexed in the shared map
-    [0, 1, 2, "k"],              # mixed: one non-int puts the whole ANF in the map
-    [0, 1, 4095, 4096, 2**40],   # ints too large to be bit indices are named
+    ["a", "b", ("s", 1), None],  # any hashable: frozensets while small, bits of its own space when large
+    [0, 1, 2, "k"],              # mixed: one variable that is not a small int decides the small form
+    [0, 1, 4095, 4096, 2**40],   # ints too large to be their own bit in a small ANF
 ])
 def test_operations_agree_with_the_set_model_across_both_tiers(variables):
     from FRLab.BooleanLogic.BooleanANF import SMALL_TERMS
@@ -415,12 +415,13 @@ def test_a_result_over_int_variables_equals_one_built_from_ints():
     assert hash(mixed) == hash(BooleanANF([[1]]))
 
 
-def test_large_int_variables_are_named_not_bit_indices():
+def test_large_int_variables_are_not_bit_indices():
     from FRLab.BooleanLogic.BooleanANF import INDEX_LIMIT
     from FRLab.BooleanLogic.GradedANF import GradedANF
 
-    # as its own index, 2**40 would need a bitset of 2**40 bits; named, it
-    # costs one bit, and the polynomial is the same however it was reached
+    # as its own index, 2**40 would need a bitset of 2**40 bits; as one of
+    # the polynomial's own variables it costs one bit, and the polynomial is
+    # the same however it was reached
     big = BooleanANF([[2**40, 3], [INDEX_LIMIT]])
     assert big.terms == {frozenset({2**40, 3}), frozenset({INDEX_LIMIT})}
     assert big * big == big
@@ -430,9 +431,106 @@ def test_large_int_variables_are_named_not_bit_indices():
     assert hash(cancelled) == hash(BooleanANF([[INDEX_LIMIT - 1]]))
 
     # GradedANF takes ints as indices however large; back in a BooleanANF,
-    # one past the limit is named again
+    # one past the limit is no bit index again
     wide = GradedANF.from_anf(BooleanANF([[5000], [1]]))
     assert wide.to_anf() == BooleanANF([[5000], [1]])
+
+
+def test_variables_that_are_equal_are_one_variable_in_every_form():
+    from fractions import Fraction
+
+    # a frozenset holds equal objects once, whatever their types, and so must
+    # the bitsets: 5000, 5000.0, Fraction(5000) and complex(5000) are one
+    # variable, in a small polynomial (frozensets) and a large one (keys)
+    for size in (3, 40):
+        as_ints = BooleanANF([[5000, i] for i in range(size)])
+        for same in (5000.0, Fraction(5000), complex(5000)):
+            other = BooleanANF([[same, i] for i in range(size)])
+            assert other == as_ints
+            assert hash(other) == hash(as_ints)
+            assert as_ints + other == BooleanANF()
+            assert other.terms == as_ints.terms
+            assert [same, 1] in as_ints
+    # a number equal to no int is a variable of its own
+    assert BooleanANF([[5000.5, i] for i in range(40)]) != BooleanANF([[5000, i] for i in range(40)])
+
+
+@pytest.mark.parametrize("size", [3, 40])
+def test_a_monomial_may_be_given_as_an_iterator(size):
+    # an iterator can be read once: the constructor must not consume one on
+    # a path it then abandons (a later variable that is not a small int)
+    variables = [[0, 1], [2, "a"], *([i, i + 3] for i in range(size))]
+    assert BooleanANF(iter(v) for v in variables) == BooleanANF(variables)
+    assert BooleanANF([iter(v) for v in variables]) == BooleanANF(variables)
+    assert BooleanANF([(x for x in v) for v in variables]).terms == {frozenset(v) for v in variables}
+
+
+@pytest.mark.parametrize("size", [3, 40])
+def test_a_variable_of_a_subclass_of_int_is_the_variable_its_equality_says(size):
+    # a frozenset tells variables apart by == and hash, so the bitset forms
+    # must too: an int subclass that redefines them is not its int value
+    class Tag(int):
+        __hash__ = object.__hash__
+
+        def __eq__(self, other):
+            return self is other
+
+    tag = Tag(3)
+    variables = [[0], [tag], *([i] for i in range(2, size))]
+    anf = BooleanANF(variables)
+    assert len(anf) == size                      # [tag] and [3] did not cancel
+    assert anf.terms == {frozenset(v) for v in variables}
+    assert [tag] in anf
+    assert BooleanANF([[tag]]) != BooleanANF([[3]])
+
+
+def test_a_large_polynomial_is_as_wide_as_the_variables_it_uses():
+    # a large polynomial's bitsets are over its own variables, in increasing
+    # order of their keys: neither the size of an int variable nor the number
+    # of other variables the process has seen widens them
+    for i in range(300):
+        BooleanANF([[("seen before", i)]])
+    rng = random.Random(31)
+    variables = [("late", i) for i in range(10)] + [2**40 + i for i in range(10)] + list(range(10))
+    monomials = {frozenset(rng.sample(variables, rng.randint(0, 3))) for _ in range(200)}
+    anf = BooleanANF(monomials, fast_init=True)
+    rows, _, space = anf._numba_parts()
+    assert rows.shape == (len(monomials), 1)
+    assert space.shape[0] == len(variables)
+    assert anf.terms == monomials
+    # a product is over the variables of both factors, and no more
+    others = [("later", i) for i in range(30)]
+    factor = BooleanANF([[v] for v in others])
+    rows, _, space = (anf * factor)._numba_parts()
+    assert space.shape[0] == len(variables) + len(others)
+    assert rows.shape[1] == 1
+
+
+@pytest.mark.parametrize("variables", [
+    list(range(40)),                                  # one word, the few monomials given as ints
+    list(range(60, 140)),                             # past one word
+    [("k", i) for i in range(20)] + list(range(20)),  # a large polynomial with named variables
+])
+def test_a_large_polynomial_combines_with_a_few_monomials_as_the_set_model_does(variables):
+    # a few monomials over small ints are merged into a large polynomial's
+    # arrays directly: over variables it has or lacks, cancelling its own
+    # monomials or not, on either side of the operator
+    rng = random.Random(len(variables))
+    ints = [v for v in variables if isinstance(v, int)]
+    for _ in range(40):
+        large_terms = {frozenset(rng.sample(variables, rng.randint(0, 3))) for _ in range(60)}
+        few_terms = ({frozenset(rng.sample(ints + [141, 142], rng.randint(0, 3))) for _ in range(rng.randint(0, 3))}
+                     | set(rng.sample(sorted(t for t in large_terms if all(isinstance(v, int) for v in t)),
+                                      rng.randint(0, 2))))
+        large, few = BooleanANF(large_terms, fast_init=True), BooleanANF(few_terms, fast_init=True)
+        product = set()
+        for x in large_terms:
+            for y in few_terms:
+                product ^= {x | y}
+        assert (large + few).terms == (few + large).terms == large_terms ^ few_terms
+        assert (large * few).terms == (few * large).terms == product
+        assert large + few == BooleanANF(large_terms ^ few_terms, fast_init=True)
+        assert large * few == BooleanANF(product, fast_init=True)
 
 
 def test_the_lead_term_is_the_largest_in_the_graded_order():
@@ -459,3 +557,226 @@ def test_anfs_pickle_and_copy_as_their_terms():
                 BooleanANF([["x", 3], [("t", 2)]])):
         assert pickle.loads(pickle.dumps(anf)) == anf
         assert copy.deepcopy(anf) == anf
+
+
+@pytest.mark.parametrize("variables", [
+    list(range(200)),                                # ints, past three words
+    [("k", i) for i in range(40)] + list(range(20)),  # named and int variables mixed
+])
+def test_a_sum_built_a_term_at_a_time_reads_as_the_sum_of_its_terms(variables):
+    import pickle
+
+    from FRLab.BooleanLogic.GradedANF import GradedANF
+
+    # a sum of a large polynomial and a smaller one is held unmerged, as
+    # sorted runs, until it is read; however and whenever it is read, it must
+    # be the set model's sum, and sums built on one prefix must not touch it
+    # or each other
+    rng = random.Random(len(variables))
+    model, total = set(), BooleanANF()
+    for step in range(600):
+        term = {frozenset(rng.sample(variables, rng.randint(0, 3)))
+                for _ in range(rng.choice((1, 1, 3, 40)))}
+        total = total + BooleanANF(term, fast_init=True)
+        model ^= term
+        if step % 151 == 0:
+            # reading in the middle merges this sum, and the next ones build on it
+            assert total.terms == model
+    prefix = frozenset(model)
+    branch = total + BooleanANF([[variables[0]]])
+    other_branch = total + BooleanANF([[variables[1]]])
+
+    assert other_branch.terms == prefix ^ {frozenset({variables[1]})}
+    assert branch.terms == prefix ^ {frozenset({variables[0]})}
+    assert total.terms == prefix
+    assert total == BooleanANF(prefix, fast_init=True)
+    assert hash(total + BooleanANF()) == hash(BooleanANF(prefix, fast_init=True))
+    assert len(branch) == len(prefix ^ {frozenset({variables[0]})})
+    assert (total + BooleanANF([[variables[2]]])).degree() == max(len(t) for t in prefix)
+    assert (frozenset({variables[0]}) in total + BooleanANF()) == (frozenset({variables[0]}) in prefix)
+    assert (total + BooleanANF([[variables[3]]])) * BooleanANF([[]]) == total + BooleanANF([[variables[3]]])
+    assert ~(total + BooleanANF([[variables[4]]])) == BooleanANF(prefix ^ {frozenset({variables[4]}), frozenset()},
+                                                                fast_init=True)
+    assert BooleanANF.from_JSON((total + BooleanANF([[variables[5]]])).to_JSON()) == \
+        BooleanANF(prefix ^ {frozenset({variables[5]})}, fast_init=True)
+    assert pickle.loads(pickle.dumps(total + BooleanANF())) == total
+    assert not hasattr(total + BooleanANF([[variables[6]]]), "no_such_attribute")
+
+    # cancelling every monomial with a named variable leaves a polynomial over
+    # ints, which has the int form and equals one built from ints
+    int_terms = {t for t in prefix if all(isinstance(v, int) for v in t)}
+    over_ints = total + BooleanANF(prefix - int_terms, fast_init=True)
+    assert over_ints == BooleanANF(int_terms, fast_init=True)
+    assert hash(over_ints) == hash(BooleanANF(int_terms, fast_init=True))
+    assert total + BooleanANF(prefix, fast_init=True) == BooleanANF()
+    if variables == list(range(200)):
+        assert GradedANF.from_anf(total + BooleanANF()).to_anf() == total
+
+
+@pytest.mark.parametrize("variables", [
+    list(range(200)),                                # ints, past three words
+    [("k", i) for i in range(40)] + list(range(20)),  # named and int variables mixed
+])
+def test_a_sum_of_many_small_terms_reads_as_the_sum_of_its_terms(variables):
+    from FRLab.BooleanLogic.BooleanANF import LOOSE_TERMS, UNMERGED_FROM
+
+    # the small terms added to a sum not yet merged are only noted, and summed
+    # `LOOSE_TERMS` at a time: past that many, and when two such sums are
+    # added, the result must still be the set model's sum, and a sum that
+    # later ones were built on must stay what it was
+    rng = random.Random(len(variables) + 1)
+    large = {frozenset(rng.sample(variables, 3)) for _ in range(UNMERGED_FROM + 200)}
+    model, total = set(large), BooleanANF(large, fast_init=True)
+    for step in range(2 * LOOSE_TERMS + 100):
+        term = {frozenset(rng.sample(variables, rng.randint(0, 3))) for _ in range(rng.choice((1, 2, 5)))}
+        total = total + BooleanANF(term, fast_init=True)
+        model ^= term
+        if step == LOOSE_TERMS // 2:
+            early_model, early = frozenset(model), total
+        if step == LOOSE_TERMS + 50:
+            later_model, later = frozenset(model), total
+
+    assert (early + later).terms == early_model ^ later_model
+    assert (later + total).terms == later_model ^ model
+    assert total.terms == model
+    assert later.terms == later_model
+    assert early.terms == early_model
+
+
+@pytest.mark.parametrize("variables", [
+    list(range(200)),                                # ints, past three words
+    [("k", i) for i in range(40)] + list(range(20)),  # named and int variables mixed
+])
+def test_a_product_on_threads_is_the_product_on_one(variables, monkeypatch):
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    import FRLab
+
+    # with more than one thread allowed, a product of many pairs is cut into
+    # sub-products that run on them; it must be the set model's product, in
+    # the same form, whichever thread asks for it. A low threshold and small
+    # pieces, so that these small products are cut into many; the product
+    # with a single monomial has pairs enough, and is the one never cut.
+    monkeypatch.setattr(sys.modules[BooleanANF.__module__], "THREADED_FROM_PAIRS", 300)
+    monkeypatch.setattr(sys.modules["FRLab.BooleanLogic.GradedANF"], "PIECE_PAIRS", 256)
+    rng = random.Random(len(variables))
+    operands = []
+    for size in (60, 60, 400, 3, 1):
+        operands.append({frozenset(rng.sample(variables, rng.randint(1, 3))) for _ in range(size)})
+    # the constant is the monomial with no highest variable, on either side
+    operands[0].add(frozenset())
+    operands[1].add(frozenset())
+    pairs = [(operands[0], operands[1]), (operands[2], operands[1]), (operands[2], operands[3]),
+             (operands[2], operands[2]), (operands[2], operands[4])]
+    models = []
+    for f, g in pairs:
+        model = set()
+        for s in f:
+            for t in g:
+                model ^= {s | t}
+        models.append(model)
+    on_one = [BooleanANF(f, fast_init=True) * BooleanANF(g, fast_init=True) for f, g in pairs]
+    FRLab.set_num_threads(3)
+    try:
+        on_three = [BooleanANF(f, fast_init=True) * BooleanANF(g, fast_init=True) for f, g in pairs]
+        # the same products asked for from four threads of the caller's at once
+        with ThreadPoolExecutor(4) as callers:
+            at_once = list(callers.map(lambda fg: BooleanANF(fg[0], fast_init=True) * BooleanANF(fg[1], fast_init=True),
+                                       pairs * 3))
+    finally:
+        FRLab.set_num_threads(1)
+    for product, one, model in zip(on_three, on_one, models, strict=True):
+        assert product.terms == model
+        assert product == one
+        assert hash(product) == hash(one)
+    for product, one in zip(at_once, on_one * 3, strict=True):
+        assert product == one
+
+
+def test_a_variable_first_met_by_several_threads_at_once_is_one_variable():
+    import sys
+    import threading
+
+    # a variable that is not a small int is given a key when first met, and a
+    # large polynomial holds its monomials over keys: two threads that met a
+    # new variable at once and gave it a key each would build polynomials in
+    # which it does not cancel against itself. The variables' hash is Python
+    # code, as a user's class has, so a thread can be switched out in the
+    # middle of the lookup; a short switch interval makes that frequent.
+    class Named:
+        def __init__(self, name):
+            self.name = name
+
+        def __hash__(self):
+            return hash(self.name)
+
+        def __eq__(self, other):
+            return isinstance(other, Named) and self.name == other.name
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for trial in range(40):
+            names = [Named(("met at once", trial, i)) for i in range(40)]
+            together = threading.Barrier(8)
+            built = [None] * 8
+
+            def build(slot, names=names, together=together, built=built):
+                together.wait()
+                built[slot] = BooleanANF([[name] for name in names])
+
+            threads = [threading.Thread(target=build, args=(slot,)) for slot in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            for polynomial in built:
+                assert len(polynomial) == 40
+                assert polynomial == built[0]
+                assert len(polynomial + built[0]) == 0
+    finally:
+        sys.setswitchinterval(interval)
+
+
+def test_a_sum_not_yet_merged_reads_as_the_sum_from_several_threads_at_once():
+    import sys
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    # a sum grown a term at a time is merged when first read (`_pending_sum`).
+    # Threads that share it as an operand read it at the same time: each must
+    # see the merged sum, whichever of them merges it, and none a sum that is
+    # half merged. A short switch interval puts the threads inside each
+    # other's reads.
+    random.seed(7)
+    twice = BooleanANF([[201], [202, 5]])
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(5):
+            total = BooleanANF([random.sample(range(200), 2) for _ in range(1200)])
+            model = set(total.terms)
+            for _ in range(1500):
+                term = BooleanANF([random.sample(range(200), random.randint(1, 3))])
+                total = total + term
+                model ^= term.terms
+            together = threading.Barrier(8)
+
+            def read(reader, total=total, together=together):
+                together.wait()
+                if reader % 4 == 0:
+                    return len(total)
+                if reader % 4 == 1:
+                    return ((total + twice) + twice).terms
+                if reader % 4 == 2:
+                    return total.terms
+                return (total * BooleanANF([[]])).terms
+
+            with ThreadPoolExecutor(8) as readers:
+                seen = list(readers.map(read, range(8)))
+            for reader, value in enumerate(seen):
+                assert value == (len(model) if reader % 4 == 0 else model)
+            assert total.terms == model
+    finally:
+        sys.setswitchinterval(interval)

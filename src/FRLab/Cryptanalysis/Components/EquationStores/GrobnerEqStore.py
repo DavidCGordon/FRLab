@@ -6,15 +6,16 @@ the basis, a nonzero remainder joins it, and its S-polynomials with every
 basis element whose leading monomial shares a variable with its own are
 queued. Variables driven to a constant are propagated by `_simplify`.
 
-Polynomials are held as `GradedANF`s, with the store's variables (state bit
+Polynomials are held as `GradedANF` polynomials, with the store's variables (state bit
 indices) as the bitset indices themselves, and leading monomials as Python
-integers holding the same bitset. A monomial $`m`$ divides $`m'`$ when
-$`m \\wedge m' = m`$, and the monomial order, by degree and then by the
+integers holding the same bitset. A monomial $`m`$ divides $`n`$ when
+$`m \\wedge n = m`$, and the monomial order, by degree and then by the
 variables sorted in decreasing order compared lexicographically, is
 `(m.bit_count(), m)` on those integers (`BooleanLogic/GradedANF.py`). The
 order of the basis, and so which element reduces a monomial first, is
-exactly the order this store kept when it held `BooleanANF`s; the public
-`equations` and `lead_terms` still read as `BooleanANF`s and frozensets.
+exactly the order this store kept when it held `BooleanANF` polynomials; the
+public `equations` and `lead_terms` still read as `BooleanANF` polynomials
+and frozensets.
 
 Every polynomial in the store has the same width, the words that hold the
 highest variable seen, and the basis is mirrored in three arrays (its
@@ -180,7 +181,7 @@ class GroebnerEqStore(FilteringEqStore):
 
     @property
     def equations(self) -> list[BooleanANF]:
-        """The basis, as `BooleanANF`s."""
+        """The basis, as `BooleanANF` polynomials."""
         return [poly.to_anf() for poly in self._polys]
 
     @property

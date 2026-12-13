@@ -6,6 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
+import FRLab
+
 from FRLab.BooleanLogic import AND, VAR, XOR
 from FRLab.BooleanLogic.BooleanANF import BooleanANF
 from FRLab.BooleanLogic.ChainingGeneration.Templates import (
@@ -186,6 +188,24 @@ def anf_arithmetic():
         for extra in extras:
             product = product + extra
         assert product.degree() <= 10
+        return len(product)
+    return same_every_time(compute)
+
+
+@benchmark("The product of two seeded random BooleanANFs of 1,500 monomials of degree up to 3 over 128 "
+           "variables, on up to {threads} thread(s) (FRLab.set_num_threads).",
+           cases={"1_thread": {"threads": 1}, "4_threads": {"threads": 4}})
+def anf_product(threads):
+    rng = random.Random(8)
+    f, g = (BooleanANF({frozenset(rng.sample(range(128), rng.randint(1, 3))) for _ in range(1500)}, fast_init=True)
+            for _ in range(2))
+    pairs = len(f) * len(g)
+    # a fresh process runs each benchmark, so the setting ends with it
+    FRLab.set_num_threads(threads)
+
+    def compute():
+        product = f * g
+        assert pairs // 2 < len(product) <= pairs
         return len(product)
     return same_every_time(compute)
 

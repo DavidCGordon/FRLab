@@ -9,10 +9,10 @@ in the update and the ANF its fact gives it (the whole function, for a bit no
 fact covers). The residue is lowered gate by gate, on bits read out of the
 word, and XORed in. Bit `i` of the result is then
 
-```math
-\\mathrm{fact}_i(v) \\oplus \\mathrm{residue}_i(v)
-  = \\mathrm{fact}_i(v) \\oplus \\mathrm{fact}_i(v) \\oplus f_i(v) = f_i(v),
-```
+.. math::
+
+    \\mathrm{fact}_i(v) \\oplus \\mathrm{residue}_i(v)
+      = \\mathrm{fact}_i(v) \\oplus \\mathrm{fact}_i(v) \\oplus f_i(v) = f_i(v),
 
 by the uniqueness of the ANF, whatever the fact claims. The facts decide only
 the speed; a CMPR's chaining, a CrossJoin's nonlinear terms and a nonlinear

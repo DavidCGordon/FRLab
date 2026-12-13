@@ -4,14 +4,14 @@
 on a plain `numba.njit` function takes a register whose feedback function is
 compiled, and uses it as Python does:
 
-```python
-@numba.njit
-def ones_in_cell_0(reg, clocks):
-    total = 0
-    for r in reg.run(clocks):
-        total += r[0]
-    return total
-```
+.. code-block:: python
+
+    @numba.njit
+    def ones_in_cell_0(reg, clocks):
+        total = 0
+        for r in reg.run(clocks):
+            total += r[0]
+        return total
 
 Inside numba a register supports `clock()`, `run()` and `run(n)` (in a `for`
 loop), `reg[i]` and `reg[i] = v` for an integer `i`, `len(reg)` and

@@ -220,9 +220,9 @@ class Shift(LinearFact):
 
     The next value is
 
-    ```math
-    b' = (b \\gg 1) \\oplus (T \\wedge -(b \\wedge 1)) \\oplus (\\operatorname{parity}(b \\wedge J) \\ll (w-1)),
-    ```
+    .. math::
+
+        b' = (b \\gg 1) \\oplus (T \\wedge -(b \\wedge 1)) \\oplus (\\operatorname{parity}(b \\wedge J) \\ll (w-1)),
 
     $`w`$ the width: each bit takes the bit above it; bit 0 leaving the block
     is added to the bits set in the tap word $`T`$ (a Galois LFSR); and the top
@@ -260,7 +260,7 @@ class Product(LinearFact):
 
     The product $`U s`$ is the XOR of $`s \\ll j`$ over the bits $`j`$ of $`U`$.
     It is reduced by folding: writing it as $`l + x^w h`$, with $`l`$ its low
-    $`w`$ bits, $`x^w \\equiv P - x^w = P'`$ gives $`l + h P'`$, of lower degree
+    $`w`$ bits, $`P' = P - x^w \\equiv x^w`$ gives $`l + P' h`$, of lower degree
     when $`\\deg P' < w`$, and the fold repeats until the high part is empty.
     When that would take more operations than one masked XOR per column of the
     map, the map is applied by its columns $`x^j U \\bmod P`$ instead.

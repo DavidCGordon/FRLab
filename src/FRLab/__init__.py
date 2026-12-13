@@ -4,6 +4,7 @@
 # and __all__ leaves it out so `from FRLab import *` cannot shadow a caller's
 # own `import logging`.
 from FRLab.Reporting import settings as logging
+from FRLab.Threads import get_num_threads, set_num_threads
 from FRLab.FeedbackRegister import FeedbackRegister
 
 # The version is written only in pyproject.toml; the installed distribution
@@ -16,4 +17,4 @@ try:
 except PackageNotFoundError:
     __version__ = "0+unknown"
 
-__all__ = ["FeedbackRegister"]
+__all__ = ["FeedbackRegister", "get_num_threads", "set_num_threads"]

@@ -174,7 +174,7 @@ All feedback functions hold a `fn_list: list[BooleanFunction]` and support `.com
 - Composition via gate nodes (`XOR`, `AND`, `OR`, `NOT` in `Gates.py`)
 - SAT solving integration (`SAT.py`)
 
-**`BooleanANF`** (`src/FRLab/BooleanLogic/BooleanANF.py`) — a polynomial in ANF over any hashable variables. It reads as `terms`, a frozenset of frozensets, but holds each monomial as a bitset: up to 32 monomials a frozenset of Python ints, above that a **`GradedANF`** (`GradedANF.py`), numpy arrays sorted by degree and value whose arithmetic runs in numba kernels. A `BooleanANF` passes into a user's `numba.njit` function and computes there (`NumbaANF.py`). `GroebnerEqStore` holds its basis as `GradedANF`s and reduces against it in one compiled call (`docs/architecture/boolean-logic/Graded ANF.md`).
+**`BooleanANF`** (`src/FRLab/BooleanLogic/BooleanANF.py`) — a polynomial in ANF over any hashable variables. It reads as `terms`, a frozenset of frozensets, but holds each monomial as a bitset: up to 32 monomials a frozenset of Python ints (of frozensets, over variables that are not small ints), above that the arrays of a **`GradedANF`** (`GradedANF.py`), numpy arrays sorted by degree and value over the variables that polynomial uses, whose arithmetic runs in numba kernels. A `BooleanANF` passes into a user's `numba.njit` function and computes there (`NumbaANF.py`). The kernels release the GIL, so operations on different polynomials run at once on a caller's threads; one operation uses one thread unless `FRLab.set_num_threads(n)` allows more (`Threads.py`), and then a product of many pairs of monomials is cut by distributivity into sub-products that run on `n` threads. `GroebnerEqStore` holds its basis as `GradedANF`s and reduces against it in one compiled call (`docs/architecture/boolean-logic/Graded ANF.md`).
 
 ### Module Map
 
@@ -197,7 +197,8 @@ src/FRLab/
 │   ├── RegisterSynthesis/       # Berlekamp-Massey, LFSR/NLFSR/FCSR synthesis
 │   ├── AlgClosure/              # discrete log, number theory
 │   └── RootCounting/            # root enumeration (Jordan partition, etc.)
-└── JSON_Serialization.py        # custom serialization framework
+├── JSON_Serialization.py        # custom serialization framework
+└── Threads.py                   # the threads one operation may use (set_num_threads)
 ```
 
 Documentation lives in `docs/` at the project root:

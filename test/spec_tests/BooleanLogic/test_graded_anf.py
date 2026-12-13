@@ -16,23 +16,35 @@ from FRLab.BooleanLogic.BooleanANF import BooleanANF
 from FRLab.BooleanLogic.GradedANF import (
     GradedANF,
     Variables,
+    _core,
     _multiply_by_insertion,
     _multiply_by_sorting,
     _multiply_dense,
     _multiply_mobius,
+    _multiply_whole,
     _variable_masks,
     add,
     assign_each,
     bitset,
+    by_highest,
+    keys_of,
     mobius,
     multiply,
     multiply_monomial,
+    multiply_on_threads,
     normalize,
     pdep,
     pdep_portable,
     pext,
     pext_portable,
+    pieces_by_highest,
     reduce_by,
+    spaced_add,
+    spaced_add_rows,
+    spaced_from_keys,
+    spaced_from_rows,
+    spaced_multiply,
+    spaced_multiply_rows,
 )
 
 from FRLab.Cryptanalysis.Components.EquationStores.GrobnerEqStore import lead_term
@@ -220,6 +232,141 @@ def test_a_product_of_more_pairs_than_a_block_is_the_sum_of_its_blocks(variables
     assert np.array_equal(product.starts, expected.starts)
 
 
+def test_a_product_over_a_dense_core_and_a_sparse_tail_is_the_product():
+    from FRLab.BooleanLogic.GradedANF import DENSE_VARIABLES, SPLIT_FROM_PAIRS
+
+    # each operand is many monomials over 12 variables (the core) and a few
+    # over 100 others: too many variables for one vector, so multiply may
+    # split f = f1 + f2, g = g1 + g2 and add f1 g1 (in a vector) to the three
+    # other products (sorted), which by distributivity is fg
+    rng = random.Random(41)
+    core, tail = list(range(12)), list(range(12, 112))
+    a, b = (GradedANF([rng.sample(core, rng.randint(0, 6)) for _ in range(500)]
+                      + [rng.sample(tail, rng.randint(1, 3)) for _ in range(100)], 2) for _ in range(2))
+    assert len(a) * len(b) >= SPLIT_FROM_PAIRS
+    assert _variable_masks(a.terms, b.terms)[1][-1] > DENSE_VARIABLES
+    # the core is the variables in the most monomials, which takes in all 12
+    mask = _core(a.terms, b.terms)
+    assert all(int(mask[0]) >> v & 1 for v in core)
+    ors = (a.terms[:, None, :] | b.terms[None, :, :]).reshape(-1, 2)
+    expected = GradedANF.from_arrays(*normalize(ors.copy()))
+    for product in (multiply(a.terms, b.terms), _multiply_whole(a.terms, b.terms)):
+        assert GradedANF.from_arrays(*product) == expected
+        assert np.array_equal(product[1], expected.starts)
+
+
+@pytest.mark.parametrize("keys", [
+    list(range(30)),                             # one word; the keys' positions come from a table
+    list(range(0, 400, 3)),                      # 134 variables: up to three words
+    [3, 64, 5000, 2**40, 2**61 + 1, 2**61 + 9],  # keys far apart: six bits all the same, found by search
+    [2**40 * (i % 7) + 3 * i for i in range(300)],  # far apart, and many: some share a slot of the table of recent keys
+])
+def test_polynomials_over_spaces_of_their_own_combine_as_their_monomials_do(keys):
+    # bit i of a row is the variable whose key is space[i]. Renumbering the
+    # bits in increasing order keeps degrees and the highest differing bit of
+    # two rows, so the graded order survives moving to the union of two spaces
+    rng = random.Random(len(keys))
+
+    def spaced(monomials):
+        flat = np.array([key for monomial in monomials for key in monomial], np.int64)
+        return spaced_from_keys(flat, np.array([len(monomial) for monomial in monomials], np.int64))
+
+    def read(terms, starts, space):
+        # the keys increase and each is used; the rows are in the graded order
+        assert np.array_equal(space, np.unique(space))
+        used = np.bitwise_or.reduce(terms, axis=0) if terms.shape[0] else np.zeros(1, np.uint64)
+        assert sum(int(word).bit_count() for word in used) == space.shape[0]
+        assert terms.shape[1] == max(1, -(-space.shape[0] // 64))
+        ordered, ordered_starts = normalize(terms)
+        assert np.array_equal(ordered, terms)
+        assert np.array_equal(ordered_starts, starts)
+        flat, offsets = keys_of(terms, space)
+        return {frozenset(flat[offsets[r]:offsets[r + 1]].tolist()) for r in range(terms.shape[0])}
+
+    # a key repeated within a monomial counts once; a monomial given twice cancels
+    assert read(*spaced([[keys[1], keys[1], keys[4]], [keys[4], keys[1]], [keys[2]]])) == {frozenset({keys[2]})}
+    for _ in range(30):
+        # each polynomial over a few of the keys, so the two spaces differ and overlap
+        a, b = ({frozenset(rng.sample(own, rng.randint(0, min(3, len(own))))) for _ in range(rng.randint(1, 50))}
+                for own in (rng.sample(keys, rng.randint(1, min(len(keys), 40))) for _ in range(2)))
+        product = set()
+        for x in a:
+            for y in b:
+                product ^= {x | y}
+        assert read(*spaced(list(a))) == a
+        assert read(*spaced_add(*spaced(list(a)), *spaced(list(b)))) == a ^ b
+        assert read(*spaced_add(*spaced(list(a)), *spaced(list(a)))) == set()
+        assert read(*spaced_multiply(*spaced(list(a)), *spaced(list(b)))) == product
+
+
+@pytest.mark.parametrize(("variables", "degree"), [(100, 4), (200, 3), (100, 12)])
+def test_many_wide_rows_sort_into_the_graded_order(variables, degree):
+    from collections import Counter
+
+    from FRLab.BooleanLogic.GradedANF import PACK_ROWS_FROM
+
+    # wide rows of one degree are sorted as one word each, the positions of
+    # their variables side by side, when there are enough of them and the
+    # positions fit: over 100 variables a position takes 7 bits, so degrees up
+    # to 9 are packed and 10 to 12 merge-sorted. Either way the result is the
+    # monomials that occur an odd number of times, by (degree, integer)
+    rng = random.Random(variables + degree)
+    monomials = [rng.sample(range(variables), rng.randint(0, degree)) for _ in range(4000)]
+    monomials += monomials[:500] + monomials[:100]   # given twice they cancel, three times they stay
+    counts = Counter(sum(1 << v for v in m) for m in monomials)
+    expected = sorted((m for m, times in counts.items() if times % 2), key=lambda m: (m.bit_count(), m))
+    assert max(Counter(m.bit_count() for m in expected).values()) >= PACK_ROWS_FROM
+
+    words = -(-variables // 64)
+    terms, starts = normalize(np.array([bitset(m, words) for m in monomials]))
+    assert [sum(word << (64 * w) for w, word in enumerate(row)) for row in terms.tolist()] == expected
+    assert starts.tolist() == [sum(m.bit_count() < d for m in expected) for d in range(expected[-1].bit_count() + 2)]
+
+
+def test_the_kernels_call_one_numba_sort():
+    import inspect
+    import re
+    import sys
+
+    # numba compiles `np.sort`, `np.argsort` and `np.unique` from closures
+    # whose symbol names carry a counter of the compiling process, so two
+    # kernels cached by different processes can name different sorts of one
+    # element type alike, and a process that loads both runs one's sort in
+    # the other: `np.unique` on int64 keys returned an argsort's indices that
+    # way. The kernels therefore call a single numba sort, `np.sort` of
+    # uint64 words (both in `normalize`), and sort anything else in code of
+    # their own.
+    source = inspect.getsource(sys.modules[GradedANF.__module__])
+    calls = re.findall(r"np\.(sort|argsort|lexsort|unique|searchsorted|partition|argpartition|median)\(", source)
+    assert set(calls) == {"sort"}
+    assert re.findall(r"np\.sort\((\w+)", source) == ["words", "keys"]
+
+
+def test_a_few_monomials_join_a_polynomial_over_its_own_space_in_one_call():
+    # `spaced_add_rows` and `spaced_multiply_rows` take the other operand as
+    # rows whose bit i is the variable with key i, and renumber only those
+    # into the polynomial's space. They must give the arrays that converting
+    # the rows to a polynomial first does, whether the rows' variables are in
+    # the space or not, and when a cancelled monomial takes a variable with it
+    rng = random.Random(77)
+    for trial in range(120):
+        keys = rng.sample(range(70), rng.randint(1, 30))
+        monomials = [rng.sample(keys, rng.randint(0, min(3, len(keys)))) for _ in range(rng.randint(1, 40))]
+        terms, starts, space = spaced_from_keys(np.array([key for m in monomials for key in m], np.int64),
+                                                np.array([len(m) for m in monomials], np.int64))
+        # some of the polynomial's own monomials, and some over any variables below 64
+        few = ([m for m in monomials if all(key < 64 for key in m)][:rng.randint(0, 2)]
+               + [rng.sample(range(64), rng.randint(0, 3)) for _ in range(rng.randint(0, 3))])
+        if trial % 3 == 0:
+            few = few[:1]
+        rows = np.array([sum(1 << key for key in set(m)) for m in few], np.uint64).reshape(len(few), 1)
+        other = spaced_from_rows(rows)
+        for fused, general in ((spaced_add_rows, spaced_add), (spaced_multiply_rows, spaced_multiply)):
+            expected = general(terms, starts, space, *other)
+            for got, wanted in zip(fused(terms, starts, space, rows), expected, strict=True):
+                assert np.array_equal(got, wanted)
+
+
 def test_the_mobius_transform_turns_coefficients_into_the_truth_table():
     # bit k of the coefficient vector is the monomial of the variables in k;
     # the transform gives bit x = f(x), the parity of the monomials whose
@@ -273,6 +420,121 @@ def test_products_small_and_large_match_sorting_every_pair(words):
         product = GradedANF.from_arrays(*multiply(a.terms, b.terms))
         assert product == expected
         assert np.array_equal(product.starts, expected.starts)
+
+
+@pytest.mark.parametrize(("words", "variables", "rows"), [
+    (1, 9, 6),        # inserted
+    (3, 150, 60),     # sorted
+    (1, 12, 300),     # a vector, one bit per monomial
+    (1, 20, 2500),    # truth tables and Möbius transforms
+    (3, 150, 400),    # by parts: a dense core and a tail
+])
+def test_a_product_does_not_depend_on_the_order_of_its_operands_rows(words, variables, rows):
+    # a product on threads multiplies slices of rows grouped by highest
+    # variable, which are not in the graded order: every method must form
+    # the same product from the rows in any order
+    rng = random.Random(variables + rows)
+    core = rng.sample(range(variables), min(variables, 14))
+    a, b = (GradedANF([rng.sample(core, rng.randint(0, 6)) for _ in range(rows)]
+                      + [rng.sample(range(variables), rng.randint(1, 3)) for _ in range(rows // 8)], words)
+            for _ in range(2))
+    expected_terms, expected_starts = multiply(a.terms, b.terms)
+    for _ in range(3):
+        shuffled_a = a.terms[np.array(rng.sample(range(len(a)), len(a)))]
+        shuffled_b = b.terms[np.array(rng.sample(range(len(b)), len(b)))]
+        terms, starts = multiply(shuffled_a, shuffled_b)
+        assert np.array_equal(terms, expected_terms)
+        assert np.array_equal(starts, expected_starts)
+
+
+def test_rows_are_grouped_by_their_highest_variable_in_the_order_they_had():
+    rng = random.Random(77)
+    anf = GradedANF([rng.sample(range(150), rng.randint(0, 4)) for _ in range(300)] + [[], [149], [0]], 3)
+    rows, offsets = by_highest(anf.terms)
+    # slot s holds the monomials whose highest variable is s - 1; slot 0 the constant
+    assert offsets.shape[0] == 64 * 3 + 2
+    assert offsets[0] == 0
+    assert offsets[-1] == len(anf)
+    order = {tuple(row): i for i, row in enumerate(anf.terms.tolist())}
+    for slot in range(64 * 3 + 1):
+        group = rows[offsets[slot]:offsets[slot + 1]].tolist()
+        for row in group:
+            value = sum(word << (64 * w) for w, word in enumerate(row))
+            assert value.bit_length() == slot
+        # the graded order within a group is the order the rows came in
+        came = [order[tuple(row)] for row in group]
+        assert came == sorted(came)
+
+
+def test_the_pieces_of_a_product_hold_each_pair_once_in_the_chunk_of_its_highest_variable():
+    rng = random.Random(5)
+    for _ in range(40):
+        slots = rng.randint(1, 30)
+        a_offsets, b_offsets = (np.cumsum([0] + [rng.choice((0, 0, 1, 3, 20)) for _ in range(slots)])
+                                for _ in range(2))
+        pieces = pieces_by_highest(a_offsets, b_offsets, rng.choice((1, 7, 50, 10_000))).tolist()
+        a_slot, b_slot = (np.repeat(np.arange(slots), np.diff(offsets)) for offsets in (a_offsets, b_offsets))
+        covered = np.zeros((a_offsets[-1], b_offsets[-1]), np.int64)
+        chunk_of = np.full(covered.shape, -1)
+        for chunk, a_low, a_high, b_low, b_high in pieces:
+            covered[a_low:a_high, b_low:b_high] += 1
+            chunk_of[a_low:a_high, b_low:b_high] = chunk
+        assert (covered == 1).all()
+        # a product's highest variable is the higher of its factors': chunks
+        # take the pairs in runs of it, so a later chunk's are all higher
+        highest = np.maximum(a_slot[:, None], b_slot[None, :])
+        chunks = [chunk for chunk, *_ in pieces]
+        assert chunks == sorted(chunks)
+        assert sorted(set(chunks)) == list(range(len(set(chunks))))
+        for chunk in range(len(set(chunks)) - 1):
+            assert highest[chunk_of == chunk].max() < highest[chunk_of == chunk + 1].min()
+
+
+@pytest.mark.parametrize(("variables", "degree", "rows"), [
+    (150, 3, 120),     # highest variables spread over three words
+    (40, 5, 150),      # few variables: many products cancel
+    (150, 3, 1),       # one monomial by many
+])
+def test_a_product_cut_into_sub_products_on_threads_is_the_product(variables, degree, rows, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from FRLab.BooleanLogic import GradedANF as graded
+
+    # (fg) with highest variable in [u, v) is f_[u,v) g_<v + f_<u g_[u,v): the
+    # chunks are multiplied apart and each degree's rows laid chunk after
+    # chunk. Small pieces, so that small products are cut into many.
+    monkeypatch.setattr(graded, "PIECE_PAIRS", 64)
+    rng = random.Random(variables + rows)
+    with ThreadPoolExecutor(3) as pool:
+        for trial in range(12):
+            a = GradedANF([rng.sample(range(variables), rng.randint(0, degree)) for _ in range(rows)], 3)
+            b = GradedANF([rng.sample(range(variables), rng.randint(0, degree)) for _ in range(120)], 3)
+            if trial == 0:
+                # every monomial has the same highest variable: one chunk, cut into slices
+                a, b = (GradedANF.from_arrays(*multiply_monomial(p.terms, bitset([149], 3))) for p in (a, b))
+            if trial == 1:
+                b = GradedANF([], 3)
+            expected_terms, expected_starts = multiply(a.terms, b.terms)
+            terms, starts, used = multiply_on_threads(a.terms, b.terms, pool, 3)
+            assert np.array_equal(terms, expected_terms)
+            assert np.array_equal(starts, expected_starts)
+            assert np.array_equal(used, np.bitwise_or.reduce(expected_terms, axis=0, initial=np.uint64(0)))
+
+
+def test_every_kernel_releases_the_gil():
+    import sys
+
+    from numba.core.dispatcher import Dispatcher
+
+    # operations on different polynomials run at once on a caller's threads,
+    # and a product's own sub-products on FRLab's, only while no kernel that
+    # Python calls holds the GIL (the helpers inlined into kernels are never
+    # called from Python)
+    module = sys.modules[GradedANF.__module__]
+    kernels = {name: value for name, value in vars(module).items()
+               if isinstance(value, Dispatcher) and value.targetoptions.get("inline") != "always"}
+    assert len(kernels) > 40
+    assert [name for name, kernel in kernels.items() if not kernel.targetoptions.get("nogil")] == []
 
 
 @pytest.mark.parametrize("words", [1, 3])
