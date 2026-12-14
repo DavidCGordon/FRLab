@@ -591,3 +591,33 @@ def test_chaining_into_an_earlier_block_is_rejected():
     forward = chained({0: AND(VAR(3), VAR(4))})
     assert forward.estimate_LC(0)[1] == 18
 
+
+
+def test_mesh_iterator_yields_the_pruning_example():
+    """The mesh yields the nine vectors of the pruning example, in traversal order.
+
+    Sizes [5, 3, 2, 7] with degree list [1, 2, 3, 2] (the Pruning Example in
+    docs/architecture/root-counting/mesh-optimization/The Iterator.md): every
+    vector k of R_3 has k_0 + 2 k_1 + 6 k_2 + 12 k_3 = 12. Of its thirteen
+    vectors, the jump rule never visits [2, 5, 0, 0] and [4, 4, 0, 0], and the
+    fillable space rule rejects [8, 2, 0, 0] and [10, 1, 0, 0]. The compiled
+    collector the wrappers read returns the generator's vectors, copied as
+    they are yielded (the generator yields a view of a row it goes on to change).
+    """
+    import FRLab.Tools.RootCounting.MeshOptimization as mesh_optimization
+
+    expected = [
+        [0, 0, 0, 1], [0, 0, 2, 0], [0, 3, 1, 0], [2, 2, 1, 0], [4, 1, 1, 0],
+        [6, 0, 1, 0], [0, 6, 0, 0], [6, 3, 0, 0], [12, 0, 0, 0],
+    ]
+    sizes, degrees = [5, 3, 2, 7], [1, 2, 3, 2]
+    collected = mesh_optimization._re_mesh_outputs(
+        np.array(sizes, dtype=np.int32), np.array(degrees, dtype=np.int32), np.ones(4, dtype=np.int32),
+    )
+    yielded = [row.tolist() for row in mesh_optimization._re_mesh_iterator(
+        np.array(sizes, dtype=np.int32), np.array(degrees, dtype=np.int32), np.ones(4, dtype=np.int32),
+    )]
+    assert collected.tolist() == expected
+    assert yielded == expected
+    # every vector keeps the value of one unit at the driven block
+    assert all(k0 + 2 * k1 + 6 * k2 + 12 * k3 == 12 for k0, k1, k2, k3 in expected)

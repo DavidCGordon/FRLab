@@ -2,7 +2,7 @@
 
 The vectors, trades and values below, and the sets $`R_j`$ of Lemma 1, are defined in [Weight Vectors and Their Value](The%20Recursion%20and%20Weight%20Vectors.md#weight-vectors-and-their-value).
 
-The mesh iterator (`_re_mesh_iterator` in `MeshOptimization.py`) enumerates the vectors of $`R_m`$ for the driven block $`m`$ by a depth-first traversal of trades, skips some of them, and yields those that pass two further checks. It is a generator compiled with `numba.njit`. Its inputs are the block sizes, the degree list, and the lock flags. [Correctness of the Iterator](Correctness%20of%20the%20Iterator.md) proves that, when no block is locked, it yields each maximal term of $`T_m`$ exactly once, and [Locked Blocks and Tests](Locked%20Blocks%20and%20Tests.md) states what it computes when blocks are locked.
+The mesh iterator (`_re_mesh_iterator` in `MeshOptimization.py`) enumerates the vectors of $`R_m`$ for the driven block $`m`$ by a depth-first traversal of trades, skips some of them, and yields those that pass two further checks. It is a generator compiled with `numba.njit`. Its inputs are the block sizes, the degree list, and the lock flags. `re_compute_single_mesh` and `mp_compute_single_mesh` read it through `_re_mesh_outputs`, a compiled function that returns the yielded vectors in order as the rows of one array; it copies each one, since the generator yields a view of a row it goes on to change. [Correctness of the Iterator](Correctness%20of%20the%20Iterator.md) proves that, when no block is locked, it yields each maximal term of $`T_m`$ exactly once, and [Locked Blocks and Tests](Locked%20Blocks%20and%20Tests.md) states what it computes when blocks are locked.
 
 ## Degree Extraction
 
