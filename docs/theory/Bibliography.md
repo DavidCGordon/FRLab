@@ -128,9 +128,17 @@ Willi Meier and Othmar Staffelbach. *The Self-Shrinking Generator*. Advances in 
 
 Nele Möller. *On the Annihilators of Boolean Functions*. 2006.
 
+## Odlyzko1985
+
+Andrew M. Odlyzko. *Discrete Logarithms in Finite Fields and Their Cryptographic Significance*. Advances in Cryptology: EUROCRYPT '84, Lecture Notes in Computer Science vol. 209, pp. 224–314, 1985. [doi:10.1007/3-540-39757-4_20](https://doi.org/10.1007/3-540-39757-4_20)
+
 ## Paar1997
 
 Christof Paar. *Optimized Arithmetic for Reed-Solomon Encoders*. Proceedings of the IEEE International Symposium on Information Theory (ISIT), 1997. [doi:10.1109/ISIT.1997.613165](https://doi.org/10.1109/ISIT.1997.613165)
+
+## PohligHellman1978
+
+Stephen C. Pohlig and Martin E. Hellman. *An Improved Algorithm for Computing Logarithms over GF(p) and Its Cryptographic Significance*. IEEE Transactions on Information Theory, vol. 24, no. 1, pp. 106–110, 1978. [doi:10.1109/TIT.1978.1055817](https://doi.org/10.1109/TIT.1978.1055817)
 
 ## RajskiVasudevamurthy1992
 
@@ -147,6 +155,10 @@ Rainer A. Rueppel. *Analysis and Design of Stream Ciphers*. Springer, 1986.
 ## SalamonSimon2006
 
 Peter Salamon and András Simon. *On Partitions of $`\mathbb{F}_q`$ into Arithmetic Progressions and Generalized Jordan Forms*. 2006. <https://arxiv.org/pdf/math/0612437.pdf>
+
+## Shanks1971
+
+Daniel Shanks. *Class Number, a Theory of Factorization, and Genera*. 1969 Number Theory Institute, Proceedings of Symposia in Pure Mathematics vol. 20, pp. 415–440, 1971. [doi:10.1090/pspum/020](https://doi.org/10.1090/pspum/020)
 
 ## Todo2015
 

@@ -615,6 +615,30 @@ functions cannot be stages; they log lines.
 
 ## Tools
 
+### Orders and discrete logarithms (`FRLab.Tools.AlgClosure`)
+
+```python
+from FRLab.Tools.AlgClosure.NumberTheory import order, get_field, carmichael_lambda
+order(num, mod, multiple=None)   # -> int: least k >= 1 with num^k = 1 mod `mod`
+get_field(q)                     # -> int: degree n of the least GF(2^n) holding period q
+carmichael_lambda(m)             # -> int: the lcm of the orders of the units mod m
+
+from FRLab.Tools.AlgClosure.DLP import discrete_logarithm, DLP_brute_force
+dlp = discrete_logarithm(polynomial, base)   # polynomial: n+1 coefficients, base: n
+dlp(element)                     # -> int in [0, order of base), or None if not a power
+```
+
+`order` starts from Carmichael's lambda (or `multiple`, an exponent known
+to give 1, when factoring the modulus is out of reach) and strips its primes
+while the power stays 1; a number sharing a factor with the modulus raises
+`ValueError`. `discrete_logarithm` reduces to the prime factors of the base's
+order, searches each by baby steps and giant steps (primes up to about 2^44),
+and by index calculus for a larger prime in a field of at most 63 bits
+(GF(2^61) takes 0.75 s to prepare and 4 ms per logarithm). GF(2^89) and
+GF(2^127) with the base x raise `ValueError`. `DLP_brute_force` clocks a
+register and is the reference. Theory:
+`docs/theory/foundations/roots-and-the-algebraic-closure/Orders and Discrete Logarithms.md`.
+
 ### Register Synthesis (Berlekamp-Massey and variants)
 
 ```python

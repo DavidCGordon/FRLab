@@ -53,6 +53,7 @@ Tools/RegisterSynthesis/lfsrSynthesis.py  → architecture/registers/Bijective R
 Tools/RegisterSynthesis/nlfsrSynthesis.py → architecture/registers/Bijective Register Synthesis.md
 Tools/RegisterSynthesis/fcsrSynthesis.py  → theory/2-adic-sequences/, architecture/registers/FCSR Implementation.md
 Tools/AlgClosure/*              → theory/foundations/Roots and the Algebraic Closure.md, theory/2-adic-sequences/, theory/sequence-operations/Decimation Expansion and Linear Complexity.md
+Tools/AlgClosure/NumberTheory.py, DLP.py → theory/foundations/roots-and-the-algebraic-closure/Orders and Discrete Logarithms.md (for order, get_field, carmichael_lambda and discrete_logarithm)
 Tools/CostEstimation.py         → theory/attacks/Cube Equation Generation.md
 Tools/ClockControlled.py        → theory/sequence-operations/Interleaving and Clock-Controlled Registers.md
 Tools/MersenneTools.py          → (no theory doc yet — the CMPR period formulas are stated and argued in the docstrings of max_period and expected_period here and of CMPR.expected_period)
