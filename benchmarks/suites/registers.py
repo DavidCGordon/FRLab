@@ -11,12 +11,6 @@ from FRLab.BooleanLogic import BooleanFunction
 
 from FRLab.FeedbackRegister import FeedbackRegister
 
-from FRLab.Tools.ClockControlled import (
-    alternating_step_generator,
-    self_shrinking_generator,
-    shrinking_generator,
-)
-
 from benchmarks import targets
 from benchmarks.harness import benchmark, same_every_time
 
@@ -510,21 +504,3 @@ def reverse_clock_cmpr_23():
             state = cmpr.reverse_clock(state)
         assert int(FeedbackRegister([int(b) for b in state], cmpr)) == (1 << cmpr.size) - 1
     return run
-
-
-def _lfsr_bits(size: int, count: int) -> list[int]:
-    fn = targets.fibonacci(size)
-    fn.compile()
-    return [int(r[0]) for r in FeedbackRegister(1, fn).run(count)]
-
-
-@benchmark("The {kind} clock-controlled generator on 2,000,000 bits of LFSR output.",
-           cases={"shrinking": {"kind": "shrinking"}, "self_shrinking": {"kind": "self_shrinking"},
-                  "alternating_step": {"kind": "alternating_step"}})
-def clock_controlled(kind):
-    a, b, c = _lfsr_bits(17, 2_000_000), _lfsr_bits(19, 2_000_000), _lfsr_bits(23, 2_000_000)
-    if kind == "shrinking":
-        return same_every_time(lambda: sum(shrinking_generator(a, b)))
-    if kind == "self_shrinking":
-        return same_every_time(lambda: sum(self_shrinking_generator(c)))
-    return same_every_time(lambda: sum(alternating_step_generator(a, b, c)))
