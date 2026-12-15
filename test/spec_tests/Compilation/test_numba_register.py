@@ -46,6 +46,7 @@ def test_clock_in_numba_matches_python(clocks):
         in_python.clock()
 
     assert int(in_numba) == int(in_python)
+
     # the register goes on clocking from Python where numba left it
     in_numba.clock()
     in_python.clock()
@@ -108,6 +109,7 @@ def test_an_index_out_of_range_raises():
 
     fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
     fn.compile()
+
     with pytest.raises(IndexError):
         read(FeedbackRegister(1, fn), 5)
     with pytest.raises(IndexError):
@@ -128,6 +130,7 @@ def test_a_register_passed_on_is_the_same_register():
     in_python = FeedbackRegister(1, fn)
     for _ in range(3):
         in_python.clock()
+
     assert int(in_numba) == int(in_python)
 
 
@@ -145,6 +148,7 @@ def test_the_state_is_handed_back_when_numba_raises():
 
     in_python = FeedbackRegister(1, fn)
     in_python.clock()
+
     assert int(in_numba) == int(in_python)
 
 
@@ -167,6 +171,7 @@ def test_returning_the_register_returns_the_object_passed_in():
 
     in_python = FeedbackRegister(1, fn)
     in_python.clock()
+
     assert int(reg) == int(in_python)
 
 
@@ -197,6 +202,7 @@ def test_the_update_runs_from_the_handle_as_from_the_register():
     fn.compile()
     reg = FeedbackRegister(1, fn)
     expected = by_hand(fn._compiled, reg._state, 11)
+
     clock_times(reg, 11)
     assert np.array_equal(reg._state, expected)
 
@@ -229,10 +235,13 @@ def test_a_function_reads_the_states_run_yields_in_numba(backend):
     in_numba = FeedbackRegister(19, fn)
     assert keystream(in_numba, f, 40).tolist() == expected
     assert as_a_list(FeedbackRegister(19, fn), f, 40) == expected
-    # as in Python, the register is left where run(40) leaves it, and stands for that state
+
+    # as in Python, the register is left where run(40) leaves it, and stands for
+    # that state
     reference = FeedbackRegister(19, fn)
     for _ in reference.run(40):
         pass
+
     assert np.array_equal(in_numba._state, reference._state)
     assert of_the_register(in_numba, f) == output.eval(reference._state)
 
@@ -272,7 +281,9 @@ LAYOUT_FAMILIES = {
     "mpr": lambda: MPR(5, [1, 0, 1, 0, 0, 1], [1, 1, 0, 0, 1]),
     "tfunction": lambda: TFunction(6),
     "cmpr": lambda: CMPR([MPR(5, [1, 0, 1, 0, 0, 1], [1, 1, 0, 0, 1]), MPR(3, [1, 1, 0, 1], [1, 0, 1])]),
-    "wide_mpr": lambda: MPR(70, [1] + [0] * 8 + [1] + [0] * 60 + [1], [1, 1, 0, 1] + [0] * 60 + [1, 0, 0, 0, 0, 1]),
+    "wide_mpr": lambda: MPR(
+        70, [1] + [0] * 8 + [1] + [0] * 60 + [1], [1, 1, 0, 1] + [0] * 60 + [1, 0, 0, 0, 0, 1]
+    ),
     "wide_fibonacci": lambda: Fibonacci(100, [1] + [0] * 36 + [1] + [0] * 62 + [1]),
 }
 
@@ -282,12 +293,15 @@ LAYOUT_FAMILIES = {
 def test_a_register_held_packed_or_as_bytes_runs_as_in_python(family, packed):
     fn = LAYOUT_FAMILIES[family]()
     if family == "cmpr":
-        # chain the blocks: gates no fact of the family describes, left to the packed residue
+        # chain the blocks: gates no fact of the family describes, left to the
+        # packed residue
         fn[0].add_arguments(BooleanFunction.from_ANF([[5, 6], [7]]))
         fn[1].add_arguments(BooleanFunction.from_ANF([[0, 2]]))
+
     fn.compile()
     # hold the layout under test, whichever the timing would choose
     fn._compiled._clock_packed = packed
+
     output = BooleanFunction.from_ANF([[0], [1, 2], [fn.size - 1]])
     f = output.compile()
     start = np.random.default_rng(3).integers(0, 2, fn.size, dtype=np.uint8)
@@ -313,7 +327,8 @@ def test_a_register_held_packed_or_as_bytes_runs_as_in_python(family, packed):
             r[1] = 1 - r[1]
 
     assert values.tolist() == expected
-    # the state is handed back, and the one before the last clock, as Python's clock leaves them
+    # the state is handed back, and the one before the last clock, as Python's
+    # clock leaves them
     assert np.array_equal(in_numba._state, in_python._state)
     assert np.array_equal(in_numba._prev_state, in_python._prev_state)
 
@@ -336,7 +351,8 @@ def test_a_register_written_but_not_clocked_in_numba_hands_back_its_state(packed
 
 
 def test_a_function_without_a_packed_kernel_reads_a_packed_register():
-    # the numba backend compiles no packed kernel: the state is read out a bit at a time
+    # the numba backend compiles no packed kernel: the state is read out a bit
+    # at a time
     fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
     fn.compile()
     fn._compiled._clock_packed = True
@@ -419,6 +435,7 @@ def test_reset_and_set_state_in_numba_are_pythons(family, packed):
     fn = LAYOUT_FAMILIES[family]()
     fn.compile()
     fn._compiled._clock_packed = packed
+
     rng = np.random.default_rng(7)
     seed = rng.integers(0, 2, fn.size, dtype=np.uint8)
     bits = rng.integers(0, 2, fn.size, dtype=np.uint8)
@@ -431,9 +448,11 @@ def test_reset_and_set_state_in_numba_are_pythons(family, packed):
             pass
         reg.reset()
         reg.clock()
+
         reg.set_state(value)
         for r in reg.run(3):
             pass
+
         reg.set_state(bits)
         reg.clock()
         reg.set_state(list(bits))
@@ -447,13 +466,16 @@ def test_reset_and_set_state_in_numba_are_pythons(family, packed):
         pass
     in_python.reset()
     in_python.clock()
+
     in_python.set_state(value)
     for r in in_python.run(3):
         pass
+
     in_python.set_state(bits)
     in_python.clock()
     in_python.set_state(list(bits))
     in_python.clock()
+
     assert np.array_equal(in_numba._state, in_python._state)
     assert np.array_equal(in_numba._prev_state, in_python._prev_state)
 
@@ -475,10 +497,12 @@ def test_a_state_set_in_numba_is_checked_as_in_python(packed):
     for state in (np.zeros(4, np.uint8), np.zeros(6, np.uint8)):
         with pytest.raises(ValueError, match="as many bits as the register's size"):
             set_to(reg, state)
+
     # a failed set leaves the state as it was
     assert int(reg) == 0b10110
     set_to(reg, 31)
     assert int(reg) == 31
+
     with pytest.raises(TypingError):
         set_to(reg, np.zeros((2, 5), np.uint8))
 
@@ -501,6 +525,7 @@ def test_a_batch_is_reset_and_set_in_numba_as_in_python():
 
     in_numba = FeedbackRegister(seed, fn)
     walk(in_numba, states)
+
     in_python = FeedbackRegister(seed, fn)
     for r in in_python.run(4):
         pass
@@ -508,6 +533,7 @@ def test_a_batch_is_reset_and_set_in_numba_as_in_python():
     in_python.clock()
     in_python.set_state(states)
     in_python.clock()
+
     assert np.array_equal(np.asarray(in_numba._state), np.asarray(in_python._state))
 
     @numba.njit
@@ -550,11 +576,13 @@ def test_int_of_a_register_in_numba_is_pythons(family, packed):
         return [int(r) for r in reg.run(n)]
 
     reg = FeedbackRegister(start, fn)
+
     if fn.size > 63:
         # numba's integers hold 64 bits: Python's int has no bound
         with pytest.raises(OverflowError):
             values(reg, 3)
         return
+
     assert values(reg.copy(), 20) == [int(r) for r in reg.copy().run(20)]
 
 
@@ -593,7 +621,12 @@ def test_iterating_a_register_in_numba_gives_its_bits_as_in_python(packed):
         assert numba.njit(bits)(FeedbackRegister(value, fn)) == bits(FeedbackRegister(value, fn))
         # the generator expressions of these two need FRLab.njit's pass
         assert FRLab.njit(weighted)(FeedbackRegister(value, fn)) == weighted(FeedbackRegister(value, fn))
-    assert FRLab.njit(weights)(FeedbackRegister(0b10110, fn), 40) == weights(FeedbackRegister(0b10110, fn), 40)
+
+    assert (
+        FRLab.njit(weights)(FeedbackRegister(0b10110, fn), 40)
+        == weights(FeedbackRegister(0b10110, fn), 40)
+    )
+
     in_numba = numba.njit(as_an_array)(FeedbackRegister(0b10110, fn))
     assert np.array_equal(in_numba, as_an_array(FeedbackRegister(0b10110, fn)))
     assert in_numba.dtype == as_an_array(FeedbackRegister(0b10110, fn)).dtype
@@ -639,10 +672,13 @@ def test_eval_in_numba_is_pythons(packed):
 
     reg = FeedbackRegister(0b10110, fn)
     assert keystream(reg.copy(), output, 31) == [output.eval(r) for r in reg.copy().run(31)]
+
     for x in range(32):
         bits = np.array([(x >> i) & 1 for i in range(5)], np.uint8)
         expected = output.eval(bits)
-        # one state as bytes, any integer or bool array, a strided view, a list made in numba
+
+        # one state as bytes, any integer or bool array, a strided view, a list
+        # made in numba
         assert value(output, bits) == expected
         assert value(output, bits.astype(np.int64)) == expected
         assert value(output, bits.astype(np.bool_)) == expected
@@ -673,6 +709,7 @@ def test_a_bit_read_in_numba_is_an_int_as_in_python(packed):
     assert in_python == (-1, -1, -1, -1, -1)
     assert differences(FeedbackRegister(0b00010, fn), output, handle) == in_python
     assert numba.njit(differences)(FeedbackRegister(0b00010, fn), output, handle) == in_python
+
     # an array made from the bits has the type numpy gives Python ints
     assert numba.njit(cells)(FeedbackRegister(0b00010, fn), 7).dtype == np.array([0, 1]).dtype
 
@@ -693,7 +730,9 @@ def test_a_boolean_function_is_compiled_as_it_enters_numba():
 
     state = np.array([1, 1, 0], np.uint8)
     assert value(output, state) == 1
-    # changing the function discards its compiled form; the next call compiles the new one
+
+    # changing the function discards its compiled form; the next call compiles
+    # the new one
     output.add_arguments(BooleanFunction.from_ANF([[2]]))
     assert value(output, state) == output.eval(state)
 
@@ -709,6 +748,7 @@ def test_eval_in_numba_is_checked():
 
     with pytest.raises(ValueError, match="shorter than the highest bit"):
         value(output, np.zeros(3, np.uint8))
+
     # a batch's values are the compiled function's call: eval reads one state
     with pytest.raises(TypingError):
         value(output, FeedbackRegister(np.zeros((3, 5), np.uint8), fn))

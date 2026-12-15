@@ -31,6 +31,7 @@ def _operations(a, b):
 def test_profile_operations_in_a_compiled_function_match_python():
     sizes = [7, 5, 3, 2]
     random.seed(21)
+
     for _ in range(40):
         profiles = []
         # from the zero profile (no terms) up to several terms
@@ -38,9 +39,12 @@ def test_profile_operations_in_a_compiled_function_match_python():
             terms = []
             for _ in range(random.randint(0, 5)):
                 blocks = random.sample(range(4), random.randint(0, 4))
-                terms.append(TermSet({b: sizes[b] for b in blocks}, {b: random.randint(1, sizes[b]) for b in blocks}))
+                terms.append(TermSet(
+                    {b: sizes[b] for b in blocks}, {b: random.randint(1, sizes[b]) for b in blocks}
+                ))
             profiles.append(MonomialProfile(terms))
         a, b = profiles
+
         total, xor, product, conjunction, complement, equal, same, length = _operations(a, b)
         assert isinstance(total, MonomialProfile)
         assert total == a + b
@@ -57,20 +61,25 @@ def test_profile_operations_in_a_compiled_function_match_python():
 def test_expression_operations_in_a_compiled_function_match_python():
     degrees = [7, 5, 3, 2]
     random.seed(22)
+
     for _ in range(40):
         expressions = []
         for _ in range(2):
             table = {}
             for _ in range(random.randint(0, 5)):
                 fields = tuple(sorted(random.sample(degrees, random.randint(0, 4))))
-                # lengths up to 70, so that some terms need a second word of length bits
-                term = JordanSet({field: random.randint(1, field) for field in fields},
-                                 set(random.sample(range(1, 71), random.randint(1, 3))))
+                # lengths up to 70, so that some terms need a second word of
+                # length bits
+                term = JordanSet(
+                    {field: random.randint(1, field) for field in fields},
+                    set(random.sample(range(1, 71), random.randint(1, 3)))
+                )
                 if fields not in table:
                     table[fields] = set()
                 table[fields].add(term)
             expressions.append(RootExpression(table))
         a, b = expressions
+
         total, xor, product, conjunction, complement, equal, same, length = _operations(a, b)
         assert isinstance(total, RootExpression)
         assert total == a + b
@@ -99,6 +108,7 @@ def test_a_typed_list_of_profiles_passes_in():
     random.seed(23)
     np.random.seed(23)
     cmpr.generate_chaining(template=arman_template(max_and=2))
+
     profiles = cmpr.monomial_profiles()
     expected = profiles[0]
     for profile in profiles[1:]:
@@ -130,18 +140,26 @@ def test_long_programs_in_a_compiled_function_match_python():
                     if products[row, column] >= 0:
                         product = product * items[products[row, column]]
                 total = product if row == 3 * function else total + product
+
             results.append(total)
+
         return results
 
     random.seed(24)
     np.random.seed(24)
-    cmpr = CMPR([MPR(size, [int(c) for c in galois.primitive_poly(2, size).coeffs[::-1]]) for size in (13, 7, 5, 3)])
+    cmpr = CMPR([
+        MPR(size, [int(c) for c in galois.primitive_poly(2, size).coeffs[::-1]]) for size in (13, 7, 5, 3)
+    ])
     cmpr.generate_chaining(template=arman_template(max_and=2))
+
     # one row per product: its bits, -1 for the places it leaves empty
-    products = np.array([(random.sample(range(cmpr.size), random.randint(2, 4)) + [-1, -1])[:4]
-                         for _ in range(3 * 300)])
+    products = np.array([
+        (random.sample(range(cmpr.size), random.randint(2, 4)) + [-1, -1])[:4] for _ in range(3 * 300)
+    ])
+
     for items in (cmpr.monomial_profiles(), cmpr.root_expressions()):
         compiled = outputs(List(items), products)
+
         largest = 0
         for function in range(300):
             total = None
@@ -151,6 +169,7 @@ def test_long_programs_in_a_compiled_function_match_python():
                     if bit >= 0:
                         product = product * items[bit]
                 total = product if total is None else total + product
+
             assert compiled[function] == total
             assert compiled[function].upper() == total.upper()
             largest = max(largest, len(total))

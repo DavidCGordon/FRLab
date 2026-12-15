@@ -118,6 +118,7 @@ def test_field_invert_3x3_round_trip():
                 f"3×3 M * M^-1 not identity at [{i},{j}]: got {product[i, j]}"
             )
 
+
 def test_field_invert_reads_unreduced_zeros_as_zero():
     """A zero written over a denominator other than 1 is not taken as a pivot.
 
@@ -126,16 +127,19 @@ def test_field_invert_reads_unreduced_zeros_as_zero():
     coordinates and is its own inverse. The pivot search must find the 1
     below, which needs the zero recognized as zero whatever its denominator.
     """
-    unreduced_zero = BooleanGF([0], [1, 1])  # 0 / (1 + D)
+    # 0 / (1 + D)
+    unreduced_zero = BooleanGF([0], [1, 1])
     M = np.asarray(
         [unreduced_zero, BooleanGF.one(), BooleanGF.one(), BooleanGF.zero()], dtype=object,
     ).reshape(2, 2)
+
     Minv = field_invert(BooleanGF, M)
     product = M @ Minv
     for i in range(2):
         for j in range(2):
             expected = BooleanGF.one() if i == j else BooleanGF.zero()
             assert product[i, j].simplify() == expected.simplify()
+
 
 def test_field_invert_raises_for_singular():
     """A singular matrix has a column with no nonzero pivot, and inverting it raises.
@@ -144,5 +148,6 @@ def test_field_invert_raises_for_singular():
     """
     D = BooleanGF.delay()
     M = np.asarray([BooleanGF.one(), D, BooleanGF.one(), D], dtype=object).reshape(2, 2)
+
     with pytest.raises(ZeroDivisionError):
         field_invert(BooleanGF, M)

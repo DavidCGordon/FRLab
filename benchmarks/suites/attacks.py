@@ -37,12 +37,14 @@ from benchmarks.harness import benchmark
 
 _TIME_LIMIT = 120
 
-# The online store and solver of each pairing, made fresh for every attack.
+# the online store and solver of each pairing, made fresh for every attack
 _ONLINE = {
     "lu": dict,
     "gauss": lambda: {"solver": GaussElimSolver()},
     "groebner": lambda: {"solver": GrobnerSolver(), "online_store": GroebnerEqStore(simplify_mode=None)},
-    "split_groebner": lambda: {"solver": SplitGrobnerSolver(), "online_store": GroebnerEqStore(simplify_mode=None)},
+    "split_groebner": lambda: {
+        "solver": SplitGrobnerSolver(), "online_store": GroebnerEqStore(simplify_mode=None)
+    },
 }
 
 
@@ -56,15 +58,19 @@ def _attack(cmpr, f, offline, online, online_kwargs):
     state = [int(b) for b in secret._state]
 
     def keystream(length):
-        return np.array([int(f.eval(r._state)) for r in secret.copy().run(length, compiled=False)],
-                        dtype=np.uint8)
+        return np.array(
+            [int(f.eval(r._state)) for r in secret.copy().run(length, compiled=False)],
+            dtype=np.uint8
+        )
 
     def run():
         for path in ({"monomial_profiles": cmpr.monomial_profiles(), "variable_blocks": cmpr.blocks}, {}):
-            # FAA's path without profiles draws from random.
+            # FAA's path without profiles draws from random
             random.seed(1)
             attack_data = offline(**path)
-            recovered = online(cmpr, f, keystream(attack_data.keystream_needed), attack_data, **online_kwargs())
+            recovered = online(
+                cmpr, f, keystream(attack_data.keystream_needed), attack_data, **online_kwargs()
+            )
             assert [int(b) for b in np.asarray(recovered).ravel()] == state
     return run
 
@@ -76,8 +82,10 @@ def _attack(cmpr, f, offline, online, online_kwargs):
 def naa(solver, target):
     cmpr, f = targets.attack_target() if target == "8-bit" else targets.larger_attack_target()
     make = LUSolver if solver == "lu" else GaussElimSolver
-    return _attack(cmpr, f, lambda **path: NAA_offline(cmpr, f, 0, _TIME_LIMIT, **path),
-                   NAA_online, lambda: {"solver": make()})
+    return _attack(
+        cmpr, f, lambda **path: NAA_offline(cmpr, f, 0, _TIME_LIMIT, **path),
+        NAA_online, lambda: {"solver": make()}
+    )
 
 
 @benchmark("Reduced algebraic attack (RAA) on the {target} CMPR with f's best annihilator pair, "
@@ -88,8 +96,10 @@ def raa(online, target):
     cmpr, f = targets.attack_target() if target == "8-bit" else targets.larger_attack_target()
     _degrees, basis = annihilators(f)
     g, h = basis[0], AND(f, basis[0]).translate_ANF()
-    return _attack(cmpr, f, lambda **path: RAA_offline(cmpr, g, h, 0, 4, _TIME_LIMIT, **path),
-                   RAA_online, _ONLINE[online])
+    return _attack(
+        cmpr, f, lambda **path: RAA_offline(cmpr, g, h, 0, 4, _TIME_LIMIT, **path),
+        RAA_online, _ONLINE[online]
+    )
 
 
 @benchmark("Fast algebraic attack (FAA) on the {target} CMPR with g = x0 and h = f g, both offline "
@@ -99,8 +109,10 @@ def raa(online, target):
 def faa(online, target):
     cmpr, f = targets.attack_target() if target == "8-bit" else targets.larger_attack_target()
     g, h = VAR(0), AND(f, VAR(0)).translate_ANF()
-    return _attack(cmpr, f, lambda **path: FAA_offline(cmpr, g, h, 0, 4, _TIME_LIMIT, **path),
-                   FAA_online, _ONLINE[online])
+    return _attack(
+        cmpr, f, lambda **path: FAA_offline(cmpr, g, h, 0, 4, _TIME_LIMIT, **path),
+        FAA_online, _ONLINE[online]
+    )
 
 
 @benchmark("Fast algebraic attack (FAA) on the 8-bit CMPR handed RAA's true annihilator (h = 0), "
@@ -109,21 +121,30 @@ def faa_true_annihilator():
     cmpr, f = targets.attack_target()
     _degrees, basis = annihilators(f)
     g, h = basis[0], AND(f, basis[0]).translate_ANF()
-    return _attack(cmpr, f, lambda **path: FAA_offline(cmpr, g, h, 0, 4, _TIME_LIMIT, **path),
-                   FAA_online, dict)
+    return _attack(
+        cmpr, f, lambda **path: FAA_offline(cmpr, g, h, 0, 4, _TIME_LIMIT, **path),
+        FAA_online, dict
+    )
 
 
-def _cube(tweakable: list[int], max_degree: int | None, online_kwargs=dict):
+def _cube(
+    tweakable: list[int],
+    max_degree: int | None,
+    online_kwargs=dict
+):
     """One cube attack on `targets.cube_target`, with ``tweakable`` as the public IV."""
     cmpr = targets.cube_target()
     register = FeedbackRegister(12345, cmpr)
     secret = [int(b) for b in register._state]
+
     access_fn, sim_fn, test_fn = access_fns(register, VAR(0), tweakable, init_rounds=100)
     known = {bit: secret[bit] for bit in tweakable}
 
     def attack():
-        attack_data = cmpr_cube_attack_offline(cmpr, VAR(0), sim_fn, tweakable, known,
-                                               max_degree=max_degree, time_limit=_TIME_LIMIT)
+        attack_data = cmpr_cube_attack_offline(
+            cmpr, VAR(0), sim_fn, tweakable, known,
+            max_degree=max_degree, time_limit=_TIME_LIMIT
+        )
         recovered = cube_attack_online(cmpr, VAR(0), access_fn, test_fn, attack_data, **online_kwargs())
         assert [int(b) for b in recovered] == secret
     return attack
@@ -136,8 +157,8 @@ def cube_linear(online):
     attacks = [_cube(list(range(10)), 1, _ONLINE[online]), _cube(list(range(2, 10)), 1, _ONLINE[online])]
 
     def run():
-        # One pass takes about 12 ms; four keep a repetition well above the
-        # per-call noise.
+        # one pass takes about 12 ms; four keep a repetition well above the
+        # per-call noise
         for _ in range(4):
             for attack in attacks:
                 attack()

@@ -81,12 +81,12 @@ class Galois(FeedbackFunction):
         """
         self.size = size
 
-        #convert koopman string into polynomial:
+        # convert koopman string into polynomial:
         if isinstance(primitive_polynomial, str):
             primitive_polynomial = [int(x) for x in format(int(primitive_polynomial,16), f"0>{size}b")] + [1]
         self.primitive_polynomial = primitive_polynomial
 
-        #calculate function / taps
+        # calculate function / taps
         self._fn_from_poly(primitive_polynomial)
         self.is_inverted = False
 
@@ -283,7 +283,7 @@ class Galois(FeedbackFunction):
 
         for inpt in range(self.size):
             for outpt in range(self.size):
-                #iterate through the VAR objects in the linear function portion
+                # iterate through the VAR objects in the linear function portion
                 for leaf in self.fn_list[outpt].inputs():
                     if isinstance(leaf, VAR) and leaf.index == inpt:
                         matrix[outpt][inpt] = 1

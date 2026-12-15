@@ -169,7 +169,7 @@ class CMPR(FeedbackFunction):
         # create new MPR
         new_mpr = MPR(
             len(self.blocks[mpr_index]),
-            self.primitive_polynomials[mpr_index], #type: ignore (None case handled above)
+            self.primitive_polynomials[mpr_index], # type: ignore (None case handled above)
             new_update_poly
         )
 
@@ -481,6 +481,7 @@ class CMPR(FeedbackFunction):
                     factors = ()
                 else:
                     factors = term.args
+
                 downstream = sorted({var.index for var in factors if var.index > block_id})
                 if downstream:
                     raise ValueError(
@@ -517,13 +518,14 @@ class CMPR(FeedbackFunction):
         self._require_chaining_linear_in_own_bits()
         self._require_chaining_from_upstream_blocks()
 
-        # Monomials are indexed by register, not by field, so block sizes
+        # monomials are indexed by register, not by field, so block sizes
         # place no condition on the mesh here: only the chaining must be
-        # simple (each block reads only itself and the block before it).
+        # simple (each block reads only itself and the block before it)
         use_mesh_optimization = True
 
         for block_id in range(len(self.blocks)):
-            # the source (block 0) may read only itself; blocks[-1] would be the last block
+            # the source (block 0) may read only itself; blocks[-1] would be
+            # the last block
             upstream = set(self.blocks[block_id-1]) if block_id > 0 else set()
             allowed_bits = set(self.blocks[block_id]) | upstream
             used_bits = set().union(*(
@@ -648,9 +650,11 @@ class CMPR(FeedbackFunction):
             for bit in self.blocks[block_id]:
                 expr_table[bit] = monomial_profile.__copy__()
 
-            log.debug("Block %d (degree %d): %d terms, mesh in %s, copying in %s", block_id,
-                      degrees[block_id], len(monomial_profile.terms),
-                      format_duration(end_time-start_time), format_duration(time.time()-end_time))
+            log.debug(
+                "Block %d (degree %d): %d terms, mesh in %s, copying in %s", block_id,
+                degrees[block_id], len(monomial_profile.terms),
+                format_duration(end_time-start_time), format_duration(time.time()-end_time)
+            )
 
         return expr_table
 
@@ -711,12 +715,15 @@ class CMPR(FeedbackFunction):
             size = len(self.blocks[block_id])
             if any(math.gcd(size, other) != 1 for other in block_sizes):
                 use_mesh_optimization = False
-                log.debug("Mesh optimization unavailable: block size %d shares a factor with another block", size)
+                log.debug(
+                    "Mesh optimization unavailable: block size %d shares a factor with another block", size
+                )
                 break
             block_sizes.add(size)
 
             # check if optimization not valid due to complex chaining
-            # the source (block 0) may read only itself; blocks[-1] would be the last block
+            # the source (block 0) may read only itself; blocks[-1] would be
+            # the last block
             upstream = set(self.blocks[block_id-1]) if block_id > 0 else set()
             allowed_bits = set(self.blocks[block_id]) | upstream
             used_bits = set().union(*(
@@ -808,7 +815,7 @@ class CMPR(FeedbackFunction):
             degree = 0
             # CONST and VAR are tested first: both carry an (empty) `args`,
             # so testing for `args` first would read a constant as degree 0
-            # and never record it.
+            # and never record it
             for term in block_fn.args:
                 if type(term) == VAR:
                     degree = max(degree, 1)
@@ -825,11 +832,11 @@ class CMPR(FeedbackFunction):
                     chains_upstream[block_id] = True
             degrees.append(degree)
 
-        # The mesh reads each block's degree as the exchange rate for trading
+        # the mesh reads each block's degree as the exchange rate for trading
         # weight upstream, and that degree includes the block's own linear
-        # term. A block after the source that takes no input from upstream
+        # term; a block after the source that takes no input from upstream
         # would therefore be traded through as if it chained linearly, so
-        # such registers use the default algorithm.
+        # such registers use the default algorithm
         if not all(chains_upstream[1:]):
             log.debug("Mesh optimization unavailable: a block takes no chaining input")
             return self._re_default(locked_list)
@@ -857,9 +864,9 @@ class CMPR(FeedbackFunction):
                 locked_list[:block_id+1]
             )
 
-            # A constant in the upstream block's expression survives any
+            # a constant in the upstream block's expression survives any
             # product of upstream terms (1 * 1 = 1), so it is inherited
-            # whenever this block chains from upstream at all.
+            # whenever this block chains from upstream at all
             if constants_possible[block_id - 1] and chains_upstream[block_id]:
                 constants_possible[block_id] = True
 
@@ -874,9 +881,11 @@ class CMPR(FeedbackFunction):
 
             if log.logger.isEnabledFor(logging.DEBUG):
                 num_terms = sum(len(table_entry) for table_entry in root_expression.root_table.values())
-                log.debug("Block %d (degree %d): %d terms, mesh in %s, copying in %s", block_id,
-                          degrees[block_id], num_terms,
-                          format_duration(end_time-start_time), format_duration(time.time()-end_time))
+                log.debug(
+                    "Block %d (degree %d): %d terms, mesh in %s, copying in %s", block_id,
+                    degrees[block_id], num_terms,
+                    format_duration(end_time-start_time), format_duration(time.time()-end_time)
+                )
 
         return expr_table
 
@@ -1079,15 +1088,18 @@ class CMPR(FeedbackFunction):
             else:
                 vhdl_str += (f"next_state({i}) <= '0';\n    ")
 
-
             # add in override strings:
             for j, node in enumerate(self.fn_list[i].subfunctions()):
                 if node not in overrides:
                     overrides[node] = f'fn_{i}_{j+1}'
 
-        subfunction_vars = list(overrides.values())
+        # declare every signal an assignment writes, other than the next state
+        subfunction_vars = [
+            line.split(" <= ")[0].strip() for line in vhdl_str.splitlines()
+            if " <= " in line and not line.strip().startswith("next_state(")
+        ]
         if subfunction_vars:
-            subfn_var_string = f"signal {', '.join(overrides.values())}: std_logic;\n"
+            subfn_var_string = f"signal {', '.join(subfunction_vars)}: std_logic;\n"
         else:
             subfn_var_string = ""
 
@@ -1120,7 +1132,7 @@ begin
     end process;\n""" + vhdl_str
 
         vhdl_str += """
-    output <= currstate;
+    output <= curr_state;
 
 end run;
 

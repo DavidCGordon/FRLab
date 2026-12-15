@@ -257,8 +257,11 @@ def test_a_cube_sum_is_the_sum_of_the_keystreams_of_its_assignments():
     output_fn = BooleanFunction.from_ANF([[0], [3, 9]])
     register = FeedbackRegister(12345, cmpr)
     secret = [int(bit) for bit in register._state]
-    access_fn, sim_fn, _test_fn = access_fns(register, output_fn, list(range(10, 17)), init_rounds=_INIT_ROUNDS)
+    access_fn, sim_fn, _test_fn = access_fns(
+        register, output_fn, list(range(10, 17)), init_rounds=_INIT_ROUNDS
+    )
     cube = [16, 11, 13]
+
     # the offline phase knows the whole state; the online phase only its
     # tweakable bits, the others None and so read from the secret state
     background = np.array(secret, dtype=np.uint8)
@@ -271,6 +274,7 @@ def test_a_cube_sum_is_the_sum_of_the_keystreams_of_its_assignments():
             for bit, value in zip(cube, assignment, strict=True):
                 assigned[bit] = value
             assigned_states.append(assigned)
+
         keystreams = [fn(assigned) for assigned in assigned_states]
 
         assert np.array_equal(fn(np.array(assigned_states)), keystreams)

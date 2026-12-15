@@ -10,9 +10,12 @@ the polynomial's own variables, whose arithmetic runs in compiled numba kernels,
 the same kernels a `BooleanANF` uses when it is passed into a user's
 `numba.njit` function. The kernels release the GIL, and
 `FRLab.set_num_threads(n)` lets one large product run on `n` threads (§2,
-§3). None of this changes what a
-`BooleanANF` reads as: `terms` is still a frozenset of frozensets of
-variables, built when first read. This page states the layout and the
+§3). None of this shows in what a
+`BooleanANF` reads as: `terms`, `monomials()` and a loop over the polynomial
+give the monomials as tuples of variables in graded order, and `frozensets()`
+gives them as a frozenset of frozensets, all keeping nothing;
+`materialize()` keeps a form to look monomials up in, a table of bitsets or
+that frozenset of frozensets (§3). This page states the layout and the
 invariants every kernel relies on (§1–2), how `BooleanANF` sits on top of it
 (§3), how `GroebnerEqStore` uses it (§4), and the measurements (§5).
 
@@ -148,6 +151,7 @@ test `test_the_kernels_run_inside_a_users_numba_function` does it.
 | `spaced_add_rows`, `spaced_multiply_rows` (`terms, starts, space, rows`) | The sum or product of a polynomial over its space with a few monomials given as rows whose bit $`i`$ is key $`i`$, in any order. Only the rows are renumbered, each key found in `space` by binary search; if one is missing, the rows become a polynomial and the kernels above take over | as `add`, `multiply`, plus $`O(k \deg \log \lvert \text{space} \rvert)`$ for $`k`$ rows |
 | `spaced_from_keys(keys, lengths)` | The polynomial of monomials given as runs of keys: the space found (below), rows built, `normalize`d, `compact`ed | $`O(k + n \log n)`$, $`k`$ keys |
 | `spaced_from_rows(rows)` | Rows whose bit $`i`$ is key $`i`$, in any order, as a polynomial over its compact space | as `normalize` |
+| `spaced_find(terms, starts, space, keys)` | Whether the monomial whose variables have the keys `keys` is a row: each key found in `space` by binary search, then `find` | $`O(\deg \log \lvert \text{space} \rvert + \log n)`$ |
 | `keys_of(terms, space)` | Every row's keys, increasing, one row after another, with the offsets of each row | $`O(n \deg)`$ |
 
 The searches are binary searches on sorted arrays rather than a tree laid out
@@ -274,10 +278,11 @@ holds all of them, $`8 \cdot \text{words}`$ bytes each and about 24 more for
 26 variables needed 1.15 GB for a result of 8 million monomials.
 `_multiply_by_sorting` sorts the ORs of a block of $`f`$'s rows at a time,
 `SORT_BLOCK_PAIRS` $`= 2^{20}`$ pairs or as many as the product so far has
-monomials if that is more, and `add`s each block into the product. A block
-holds at least as many ORs as the product it is added to has rows, so each
-addition copies at most twice as many rows as its block has ORs; memory stays
-within a few times the larger of a block and the result. On the products of
+monomials if that is more, and `add`s each block into the product. A block is
+a whole number of $`f`$'s rows, so to within one row of $`f`$ it holds at least
+as many ORs as the product it is added to has rows, and each addition copies
+about twice as many rows as its block has ORs at most; memory stays within a
+few times the larger of a block and the result. On the products of
 §5 the peak fell by 19% to 54% where most pairs survive and by 82% where few
 do; one-word products took 3% to 9% longer, two-word ones 17% to 23% less.
 
@@ -383,7 +388,8 @@ product 400 to set up, 1 a pair, and 1.5 for each word of its vector of
 $`2^v`$ bits; the Möbius product 500 to set up, 0.25 for each word in each of
 its $`3v`$ passes, and the same 1.5 a word. The dense methods are considered
 only up to `DENSE_VARIABLES` = 24 variables, a vector of 2 MB. Every method was
-raced over 44 products (µs a product; Zen 5; best in bold):
+raced over 44 products, 20 of which are listed here (µs a product; Zen 5; best
+in bold):
 
 | Scenario | Words | $`v`$ | Pairs | Rows in the result | Insert | Sort | Hash | Dense | Möbius | Best tree | `multiply` |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -554,8 +560,8 @@ while the rows are placed, twice the product's size. The peak measured on
 threads was about 1% above that on one thread at most, where it was three
 times the product's size (§5).
 
-Only products are cut. A sum is one merging pass, 1.0 ms for two polynomials
-of 100,000 monomials, and a product with a single monomial already keeps most
+Only products are cut. A sum is one merging pass (measured: 1.0 ms for two
+polynomials of 100,000 monomials, §5), and a product with a single monomial already keeps most
 of the order (above); both stay on one thread.
 
 **Rows are copied word by word.** Assigning a row as a slice
@@ -563,7 +569,8 @@ of the order (above); both stay on one thread.
 between them; the inline `copy_row` is a loop over the row's words, plain
 loads and stores. In `add`, the loop made a sum of two polynomials of 1,000
 one-word rows 2.3 times faster (7.2 µs to 3.1 µs), and of 10,000 three-word
-rows 1.9 times faster (74 µs to 40 µs). Every row copy in the kernels uses it.
+rows 1.9 times faster (74 µs to 40 µs). The kernels copy single rows with it,
+or with the same loop over the words written out (`place`).
 
 **A list of polynomials as one array.** `reduce_by` and `assign_each` take a
 list of polynomials as `rows`, their `terms` concatenated, and `offsets`, with
@@ -590,7 +597,7 @@ $`l_i`$ divides $`m`$, or when the polynomial is 0 or 1.
 A constant is not reduced: the store reads a remainder of 1 as an
 inconsistency.
 
-**A reduction allocates once.** The polynomials a reduction works on are
+**A reduction reuses its buffers.** The polynomials a reduction works on are
 small: in the 8-bit CMPR's Gröbner benchmark, 286,671 steps over 5,684 calls,
 the remainder has a median of 38 rows and at most 107, and the product added
 at a step a median of 5. Merging 38 rows takes tens of nanoseconds, so a step
@@ -598,9 +605,11 @@ was spent on fixed costs: the three to four arrays that `multiply_monomial`
 and `add` allocate. `reduce_by` therefore keeps the remainder in one of two
 buffers, its rows in graded order with each row's degree beside them, forms
 each step's product in scratch buffers (the rows disjoint from $`q`$ in place,
-the rest sorted, as in `multiply_monomial`), and merges product and remainder
-into the other buffer. A step allocates only when the remainder outgrows the
-buffers, which then double. On those calls the reduction took 101 ms, where
+the rest sorted, as in `multiply_monomial`: by insertion up to 32 rows, by
+`normalize` above), and merges product and remainder into the other buffer. A
+step allocates only when the remainder outgrows the buffers, which then
+double, or when more than 32 rows meet $`q`$ and `normalize` sorts them. On
+those calls the reduction took 101 ms, where
 allocating each step took 218 ms. Finding the divisor is a scan of the leading
 monomials, about 100 of them there, and costs 1.5 ms of the 101, so the scan
 has no index.
@@ -612,9 +621,9 @@ inlined into `add` costs nothing extra; the cause was not found.
 
 ## 3. `BooleanANF` on bitsets
 
-**Two tiers, chosen by size.** A compiled kernel costs about 0.9 µs to call
-from Python, whatever it does; a sum of two frozensets of a few ints costs
-0.1 µs. So a `BooleanANF` of at most `SMALL_TERMS` = 32 monomials is a
+**Two tiers, chosen by size.** A compiled kernel measured about 0.9 µs to
+call from Python, whatever it did, and a sum of two frozensets of a few ints
+0.1 µs (Zen 5, Python 3.15, as in the tables below). So a `BooleanANF` of at most `SMALL_TERMS` = 32 monomials is a
 frozenset, and a larger one is graded arrays. A sum of two small ANFs is a set
 symmetric difference, in C; a product of two small ANFs forming at most
 `SMALL_PAIRS` = 128 pairs joins each pair in Python, cancelling repeats;
@@ -642,8 +651,8 @@ be converted to arrays (about 2 µs each).
   0 to `INDEX_LIMIT - 1` (4,096): a frozenset of Python ints, variable $`v`$
   at bit $`v`$ (`_small`);
 - *small, over other variables*: at most 32 monomials, some variable not such
-  an int: the frozenset of frozensets that `terms` reads as (`_terms`), with
-  sums and products exactly those of sets;
+  an int: the frozenset of frozensets of variables that `frozensets()`
+  returns (`_terms`), with sums and products exactly those of sets;
 - *large*: more than 32 monomials: its graded arrays and its compact space
   (§1), held as the tuple `(terms, starts, space)` that the kernels take and
   return (`_large`), so an operation passes the tuple in and keeps what comes
@@ -689,19 +698,20 @@ kernel renumbers those few rows into the large polynomial's space. Making
 the small operand a polynomial over a space of its own first, to combine the
 two with `spaced_add`, took a second compiled call and a union of two
 spaces; a sum of a 64-monomial polynomial with one monomial took 3.9 µs that
-way and takes 2.1 µs now, of which 0.7 µs is the call into compiled code and
+way and 2.1 µs this way, of which 0.7 µs was the call into compiled code and
 0.5 µs the array made of the small operand's rows. A kernel taking a single
 monomial as an int, with no
 array made for it, saved a further 0.1 µs and was not kept: every kernel
-called from Python is a library of 0.4 to 0.7 MB that takes 10 to 25 ms to
-load the first time a process uses it (§5).
+called from Python is a library of 0.4 to 0.7 MB, which took 6 to 29 ms to
+load the first time a process used it (§5).
 
 Which form a polynomial has depends only on its monomials, so two ANFs are
 equal exactly when their forms are: `==` compares the frozensets, or the
 spaces' and rows' bytes, and `hash` hashes the same, with no conversion. Every
 operation puts its result in its form (`_of_ints`, `_of_terms`,
-`_of_spaced`); a result whose remaining variables are all small ints moves to
-the first form, as when $`x_0 k + k`$ is added to $`k`$.
+`_of_spaced`); a result of at most 32 monomials whose remaining variables are
+all small ints moves to the first form, as when $`x_0 k + x_1`$ is added to
+$`x_0 k`$.
 
 **Building from lists.** The constructor takes the monomials as given. Up to
 32 of them, each a list, tuple or set over small ints, it ORs each
@@ -711,25 +721,64 @@ as before, and so does a monomial of any other type, before it is read: an
 iterator read on the fast path would be empty when the general path came to
 it. Above 32, it flattens the lists and builds the polynomial in one call
 (`spaced_from_keys`) from the variables' keys: the variables themselves,
-read into an int64 array, when every one is an `int` and nothing else, and
-`_KEYS`' answers otherwise. An instance of a subclass of `int` goes through
+read into an int64 array, when every one is an `int` and nothing else, from 0
+to `NAMED_KEYS - 1`, and `_KEYS`' answers otherwise. An instance of a subclass of `int` goes through
 `_KEYS`, because an array would read it as its int value, and a subclass may
-define `==` so that it is not that int. Checking every variable's type costs
-2.1 ms for 250,000 variables, and reading ints known to be ints
+define `==` so that it is not that int. Checking every variable's type
+measured 2.1 ms for 250,000 variables, and reading ints known to be ints
 (`np.fromiter`) 1.9 ms, where `np.array`, which works the type out itself,
-took 4.3 ms. The
-frozensets it was given are kept only when `fast_init` hands them over,
-since they are the caller's already; a polynomial built from lists holds
-only its arrays. The 379,214 monomials that a million random lists over 128
-variables sum to take 6.1 MB (two words a row), where the frozensets took
+took 4.3 ms. A
+polynomial of more than 32 monomials holds only its arrays, whichever
+constructor built it: `fast_init` reads the frozensets it is given and does
+not keep them. The 379,214 monomials that a million random lists over 128
+variables sum to take 6.1 MB (two words a row); as frozensets they take
 103 MB.
 
-**Reading.** `terms` is built from the rows the first time it is read
-(`keys_of`, then one frozenset per row cut from one flat list), and kept.
-`in` on a large polynomial builds, at the first test, its rows as Python ints
-over its space and a dict from each variable to its bit, and then ORs the
-term's bits and looks the result up; a term that is a list, tuple or set is
+**Reading.** `monomials()` lists the monomials in graded order, each the
+tuple of its variables in increasing order, so the constant is `()`. It
+decodes them at every call and keeps nothing: a large polynomial's rows are in
+that order already (`keys_of`, then one tuple per row cut from one flat
+list), and a small polynomial's monomials are sorted into it. `terms` is the
+same list, a loop over the polynomial runs over it, and `str` and the JSON
+written for an ANF list the monomials in its order. Code that reads the list
+more than once keeps it in a variable.
+
+`frozensets()` returns the monomials as a frozenset of frozensets of
+variables, the constant as the empty frozenset: the form for set algebra on
+the monomials, such as intersecting two polynomials' monomials or removing a
+set of variables from each. It too decodes at every call and keeps nothing,
+unless `materialize("frozensets")` has kept the set (below), which it then
+returns. A small polynomial over other variables is that set already.
+
+`in` on a large polynomial searches the rows and keeps nothing: the term's
+variables are turned into keys, and one compiled call (`spaced_find`) finds
+each key in the space, sets its bit in a row and looks the row up by binary
+search within its degree. A variable that has no key yet is in no monomial,
+and is not given a key by the test. A term that is a list, tuple or set is
 looked up directly, since it cannot be one of the constant shortcuts.
+
+**Forms to look up in.** `materialize(form)` builds one of two forms of the
+monomials and keeps it for as long as the polynomial lives. Nothing else
+builds either, so the memory a polynomial holds beyond its bitsets is what its
+user asked for.
+
+| `form` | What is kept | `term in p` |
+|---|---|---|
+| none: `materialize` not called | nothing | a compiled search of the rows, about a microsecond |
+| `"bitsets"`, the default | each row as one Python int over the polynomial's space, in a frozenset, and a dict from each variable to its bit (`_members`) | ORs the term's bits and looks the int up: about a fifth of the search |
+| `"frozensets"` | the frozenset of frozensets of variables (`_terms`), which `frozensets()` then returns | looks up `frozenset(term)`: a little faster than the bitsets |
+
+`materialize` returns nothing, whichever form it is asked for. The bitsets
+are the default because they take about a third of the frozensets' memory.
+The frozensets are worth keeping for code that reads `frozensets()` on the
+same polynomial many times. Once they are kept the table of bitsets is dropped
+and not built again, since `in` reads the frozensets. A small polynomial is
+held as a frozenset of one kind or the other already: `materialize()` builds
+nothing for it, and `materialize("frozensets")` builds the frozensets of one
+over small ints. The operations that need the frozensets (`compose`, pickling,
+and a sum or product with a small polynomial over other variables) read
+`frozensets()`, so they use the kept ones when there are any and decode
+otherwise.
 
 **A sum is merged when it is read.** `s = s + t` in a loop merged all of
 `s` at every step, so building a polynomial one term at a time was quadratic:
@@ -743,8 +792,9 @@ about $`\log_2 n`$ times in all. A small term is only noted: the new sum
 holds the pair `(term, the terms noted before)`, the head of a linked list,
 so noting one costs the same however many there are. Once `LOOSE_TERMS` =
 1,024 are noted, all their monomials go to the kernels in one call
-(`spaced_from_rows`, whose sort cancels the ones that occur an even number
-of times), and the result is pushed as a run. The first read of anything
+(`spaced_from_rows`, or `spaced_from_keys` when some term is over other
+variables than small ints; either one's sort cancels the monomials that occur
+an even number of times), and the result is pushed as a run. The first read of anything
 else (`len`, `==`, `terms`, a product, a compiled function) merges
 everything into the polynomial's one form, once. A sum not yet merged lacks
 the attributes that hold that form, so reading one falls through to
@@ -760,8 +810,8 @@ monomials. Held as a tuple, copied with one more term at each sum, it took
 were, the copy growing as the calls grew fewer. With the list it takes
 0.69 µs at 64, 0.49 µs at 1,024 and 0.49 µs at 4,096.
 
-Noting a small term costs 0.18 µs, and merging the sum when it is read 1 to
-2 µs more than merging at once (the Python calls of `__getattr__` and
+Noting a small term measured 0.18 µs, and merging the sum when it is read 1
+to 2 µs more than merging at once (the Python calls of `__getattr__` and
 `_settle`), which is the cost of merging some 1,000 rows (about 1.4 ns a
 row). So below `UNMERGED_FROM` a sum of two merged ANFs merges at once. The
 threshold is a trade between two kinds of code, measured on two benchmarks'
@@ -819,20 +869,21 @@ also run at once on threads the caller starts, with $`n = 1`$: 64 products of
 two polynomials of about 270 monomials take 199 ms one after another and 31
 ms on 16 of the caller's threads (§5). Threads may share a polynomial as an operand. It
 never changes; what it works out at first use (the merge of a sum not yet
-merged, `terms`, the lead term) is the same whichever thread works it out,
+merged, a form `materialize` keeps, the lead term) is the same whichever thread works it out,
 and a merged sum is given its form by one thread, under a lock. A new
 named variable, one equal to no int below `NAMED_KEYS`, is given its key
 under a lock too, so that two threads meeting it give it one key. A `Variables` map of the
 caller's is not locked. A pool's threads do not survive a `fork`; the child
 process keeps $`n`$ and starts a pool of its own at its first large product.
 
-**What reads the same, and what does not.** `terms`, `len`, `in`, `str`,
-`degree`, the JSON written for an ANF, and every result are as they were.
-`to_BooleanFunction` lists monomials in graded order (it listed them in the
-frozensets' hash order). `from_BooleanFunction` evaluates the function over
-ANFs directly, mapping its constants 0 and 1 as it reaches them, where it used
-to copy the whole function to remap them first. An ANF is immutable, so `copy`
-and `deepcopy` return it; it pickles as its `terms`, since `_NAMES`' indices
+**The order of what is read.** `terms`, `monomials()`, a loop over the
+polynomial, `str`, the JSON written for an ANF and `to_BooleanFunction` all
+list the monomials in graded order.
+`from_BooleanFunction` evaluates the function over
+ANFs directly, mapping its constants 0 and 1 as it reaches them. An ANF is
+immutable, so `copy`
+and `deepcopy` return it; it pickles as its monomials' frozensets of
+variables, since `_NAMES`' indices
 belong to one process. `GradedANF.from_anf` with no map moves a large ANF's
 rows from its space to the ints themselves (`remap` with the space as
 positions), and `to_anf` compacts them back; a small ANF's bitsets are over
@@ -854,7 +905,7 @@ took the substitution generator's per-bit steps on the 10-bit attack target
 `monomials()` lists the monomials in the graded order, each a tuple of
 variables in increasing key order, and `to_BooleanFunction` writes them in
 that order. `from_BooleanFunction` reads a function that is already a sum of
-products of variables and constants, as `to_BooleanFunction` and
+products of variables and the constants 0 and 1, as `to_BooleanFunction` and
 `translate_ANF` write one, monomial by monomial into one constructor call,
 which cancels repeated monomials in pairs; any other function is evaluated
 over ANFs gate by gate.
@@ -862,9 +913,9 @@ over ANFs gate by gate.
 **Inside `numba.njit`.** `NumbaANF.py` registers a numba type for
 `BooleanANF`: its graded arrays and its space. A small ANF is converted to
 arrays as it enters a compiled function, and a returned ANF takes its form as
-it leaves. Inside, `+` and `^`, `*` and `&`, `~`, `==`, `len` and `degree()`
-call the spaced kernels directly, so ANFs over different variables, ints or
-others, combine as in Python; a typed `List` of ANFs passes in like any
+it leaves. Inside, `+` and `^`, `*` and `&`, and `~` call the spaced kernels
+directly, and `==`, `len` and `degree()` read the arrays, so ANFs over
+different variables, ints or others, combine as in Python; a typed `List` of ANFs passes in like any
 other. Boxing hands each array's reference to the returned ANF, and unboxing
 takes one; a probe of 4,000 calls with numba's allocation statistics on left
 the count of live allocations unchanged.
@@ -1108,9 +1159,6 @@ monomials of degree 1 to 4 over 128 variables unless stated.
 | five 2-monomial ANFs times one of 100,000 | 955 ms | 24.2 ms | 39× | 242 → 8.2 MB |
 | 2,000 by 300 monomials over 256 tuple variables | 400 ms | 20.5 ms | 20× | 143 → 20.8 MB |
 | `p = p * f + f` over 12 six-monomial `f`, 20 variables | 776 ms | 2.3 ms | 330× | |
-| a 500 by 500 product, then its `terms` | 99.0 ms | 83.1 ms | 1.2× | |
-| iterating the monomials of a 400 by 400 product | 3.3 ms | 3.4 ms | 1.0× | |
-| 20,000 `in` tests on a 100,000-monomial ANF | 6.4 ms | 4.6 ms | 1.4× | |
 | `==` and a set of 10,000 ANFs of 20 monomials | 16.3 ms | 5.7 ms | 2.9× | |
 | `degree()` of a 100,000-monomial ANF | 1.8 ms | 0.1 µs | 18,000× | |
 | `to_JSON` of a 100,000-monomial ANF | 89.1 ms | 36.2 ms | 2.5× | |
@@ -1122,17 +1170,15 @@ monomials of degree 1 to 4 over 128 variables unless stated.
 | `to_BooleanFunction` of a 20,000-monomial ANF | 300 ms | 295 ms | 1.0× | |
 
 Nothing is slower. The workloads at about 1.0× spend their time in code the
-two share: walking a `BooleanFunction` in the CMPR updates, building
-`BooleanFunction` nodes, and iterating frozensets once `terms` exists. (The
+two share: walking a `BooleanFunction` in the CMPR updates and building
+`BooleanFunction` nodes. (The
 28-bit CMPR's update takes either of two times in each version, from one
 process to the next: 0.13 or 0.19 ms on frozensets, 0.12 or 0.17 ms now.)
-`in` builds its lookup table at the first test (10.6 ms for the first 20,000
-tests, against 6.5 ms), which the cheaper construction pays for. A
-polynomial built from lists no longer keeps the frozensets, so the memory
-held is that of the arrays: 6.1 MB for the sum of a million lists, against
-104 MB. Reading `terms` or iterating builds the frozensets and keeps them,
-as the frozenset version always held them: 55 MB for the 160,000 monomials
-iterated above.
+A
+polynomial holds its arrays and not the frozensets: 6.1 MB for the sum of a
+million lists, against 104 MB. The frozensets are kept only where
+`materialize("frozensets")` is called: 55 MB for the 160,000 monomials of a
+400 by 400 product.
 
 **Products on threads** (§2, §3), on 16 cores (32 hardware threads): the
 median time of one product through `BooleanANF`, for each
@@ -1159,7 +1205,8 @@ Four threads give 1.7 to 3.5 times, and 16 give 2.0 to 8.3 times; the last
 row is the worst case of §2, one chunk holding every pair. Every product was
 compared with the one-thread product and was equal to it, `starts` included.
 The benchmark `boolean.anf_product` (1,500 by 1,500 monomials over 128
-variables) takes 66.1 ms on one thread and 22.8 ms on four. Memory at the
+variables; `[1_thread]` and `[4_threads]`) took 66.1 ms on one thread and
+22.8 ms on four. Memory at the
 peak, beyond what the process held before the product (1 MB here is
 $`2^{20}`$ bytes), for another draw of
 3,000 by 3,000 monomials over 128 variables (a product of 3,834,590

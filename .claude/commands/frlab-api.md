@@ -14,7 +14,7 @@ Quick lookup for method signatures, constructor arguments, and generator behavio
 from FRLab.FeedbackRegister import FeedbackRegister
 
 FeedbackRegister(
-    seed: int | list[int] | np.ndarray,  # int: binary, LSB=index 0
+    seed: int | list[int] | list[list[int]] | np.ndarray,  # int: binary, LSB=index 0; 2-D: a batch, one state per row
     fn: FeedbackFunction,
     compile: bool = False   # if True, calls fn.compile() eagerly
 )
@@ -28,7 +28,7 @@ FeedbackRegister(
 | `reset()` | `→ None` | Copies `_seed` back into `_state` |
 | `set_state(s)` | `int\|list\|ndarray → None` | Overwrites current state (copies ndarray in) |
 | `clock(compiled=True)` | `→ None` | One cycle. Raises if compiled and fn not compiled |
-| `run(limit=None, compiled=True)` | `→ Iterator[self]` | Yields self n times (t=0..n-1); register lands at t=n after |
+| `run(limit=None, compiled=True, buffer=None)` | `→ Iterator[self]` | Yields self n times (t=0..n-1); register lands at t=n after. `buffer=K`: the same states, computed K at a time |
 | `period(compiled=True, safe=True, limit=None)` | `→ tuple[int,int]\|None` | `(period, preperiod)`. Does not modify state. Brent (safe) or naive. `safe=False` runs one clock per state where Brent runs three to four; it measured 2.2–2.8× faster, and is only correct when the update is a bijection |
 | `copy()` | `→ FeedbackRegister` | Deep copy |
 | `to_JSON()` / `from_JSON(d)` | | Round-trip through dict |
@@ -39,6 +39,8 @@ FeedbackRegister(
 - `run(n)` yields states t=0 through t=n-1. After the loop, register is at t=n.
 - Two sequential `run(a)` / `run(b)` cover t=0..a+b-1 with no gaps or repeats.
 - `run()` with no limit is infinite — break manually.
+- Writes in the loop body through the register (`reg[i] = v`, `set_state`, `reset`, `clock`) are followed by every kind of run: the states after one are computed from the state it leaves.
+- `run(n, buffer=K)` (compiled, one state) yields the same states at less cost per state for K of 64 or more: K states are computed per call into compiled code. During it `_state` is a different array at every iteration (keep `reg._state.copy()`), and `_prev_state` is not the previous state. A write into `reg._state[...]` itself is not seen by a buffered run. A batch and `compiled=False` ignore `buffer`; inside `numba.njit`, `run` takes no `buffer`.
 
 **In a `numba.njit` function** (fn compiled): `reg.clock()`, `for r in reg.run(n)` (also `enumerate(reg.run(n))`, `zip`), `for bit in reg` (a batch: its states), `reg[i]` (an int, as in Python), `reg[i] = v`, `len(reg)`, `reg.size`, `reg.reset()`, `reg.set_state(int | bits)` (a batch: a 2-D array of the same number of states), `reg.period(compiled=True, safe=True, limit=None)` (Python's defaults; `None` or a tuple, `p[0]` once not None), `int(reg)` (int64; OverflowError above 63 bits). Not `reg.copy()`, `str(reg)`. A `BooleanFunction` `g` passed in is read with `g.eval(r)` (one state: a register, a yielded `r`, or a 1-D array/list of bits); its compiled form `f = g.compile()` takes the register or the yielded `r` too: `f(r)` is an int on one state; on a batch register, a `uint8` array of one value per state, or `f(r, out=values)`. There is no keystream method — write the loop, or the comprehension, which compiles to the same loop:
 
@@ -71,7 +73,7 @@ from FRLab.FeedbackFunctions import MPR, CMPR, Fibonacci, Galois, CrossJoin, TFu
 
 | Method | Notes |
 |--------|-------|
-| `compile(optimize=True)` | Numba-JIT the function. Must call before `compiled=True` in register. Compiles `generate_python(optimize=optimize)`: by default the optimized update when that saves operations, else each bit as written. Composed/unrolled updates, T-functions and dense ANFs clock 1.1–3× faster; LFSRs, MPRs and chained CMPRs are unchanged |
+| `compile(optimize=True, backend="llvm", opt_level=None)` | `→ CompiledUpdate` (also stored as `_compiled`). Must call before `compiled=True` in register. Lowers the update gate by gate to LLVM IR and compiles it for this processor; `backend="numba"`, or a node class other than the built-in gates, `VAR` and a 0/1 `CONST`, compiles `generate_python(optimize=optimize)` with numba instead. `optimize=True` uses the optimized update when that saves operations, else each bit as written. `opt_level`: LLVM's 0–3, `None` chooses 3, or 0 for a very large update. The handle takes one state (`uint8` array) or a batch (one state per row), `out=` to write in place. Changing `fn_list` or a node of it through its methods discards the compiled update |
 | `generate_python(output_name="next_state", array_name="curr_state", optimize=False)` | `→ list[str]` — statements computing the whole update, highest bit first. `optimize=True` rewrites the bits together to share logic and use fewer operations (`fn_list` is not changed) |
 | `optimize()` | `→ FeedbackFunction` (plain base class) — the same update with the bits rewritten together to use fewer operations. For inspecting or exporting what `generate_python(optimize=True)` and `compile` use |
 | `copy()` | Deep copy; `copy.copy` and `copy.deepcopy` are identical. Keeps node sharing and the compiled functions |
@@ -89,7 +91,7 @@ from FRLab.FeedbackFunctions import MPR, CMPR, Fibonacci, Galois, CrossJoin, TFu
 MPR(
     size: int,
     primitive_poly: str | list[int],  # list: [c0,c1,...,cn], coeff of x^i at index i
-    update_poly: list[int] | None = None   # length n; default multiplies by x
+    update_poly: list[int] | str | int | None = None   # list of length n, or a hex string / int read as primitive_poly's string is; default multiplies by x
 )
 ```
 
@@ -137,7 +139,7 @@ Galois(size: int, primitive_polynomial: str | list[int])
 | Class method | Class | Notes |
 |-------------|-------|-------|
 | `from_seq(seq, nonlinear=False, bijective=False)` | Fibonacci | `→ (seed, register)` from output sequence (BM internally) |
-| `from_seq(seq)` | Galois | `→ (seed, register)` from output sequence |
+| `from_seq(seq, bijective=False)` | Galois | `→ (seed, register)` from output sequence |
 | `from_reg(F, bit=0, num_iters=None, nonlinear=False)` | Fibonacci | `→ (seed, register)` from running register |
 | `from_reg(F, bit=0, num_iters=None)` | Galois | `→ (seed, register)` from running register |
 | `invert()` | both | Toggle time-reversed mode |
@@ -191,7 +193,7 @@ FCSR(diadic_complexity: int, q: int)   # q must be odd positive
 
 | Class method | Notes |
 |-------------|-------|
-| `from_seq(seq, bijective=False)` | `→ (seed, register)` from sequence (2-adic BM) |
+| `from_seq(seq)` | `→ (seed, register)` from sequence (2-adic BM) |
 | `from_reg(F, bit=0, num_iters=None)` | `→ (seed, register)` from running register |
 | `state_from_frac(num, den)` | `→ (size, state)` from 2-adic fraction |
 
@@ -223,8 +225,9 @@ XNOR(*args)
 
 | Method | Notes |
 |--------|-------|
-| `eval(state, cache=None)` | `→ int` (a Python scalar, also on numpy bits). state is any indexable container. Cache is dict for subexpression reuse |
-| `eval_ANF(array, cache=None)` | `→ BooleanANF`. array is list of BooleanANF; evaluates symbolically |
+| `eval(state)` | `→ int` (a Python scalar, also on numpy bits). state is any indexable container |
+| `eval_ANF(array)` | `→ BooleanANF`. array is list of BooleanANF; evaluates symbolically |
+| `compile(optimize=True, backend="llvm", opt_level=None)` | `→ CompiledFunction` (also stored as `_compiled`): on one state (`uint8` array) an int, on a batch (one state per row) a `uint8` array of one value per row. Bits only. Lowered to LLVM IR, or compiled with numba as `FeedbackFunction.compile` is |
 | `translate_ANF()` | `→ BooleanANF`. Convert to Algebraic Normal Form |
 
 **Composition:**
@@ -308,13 +311,17 @@ meet the argument is always parenthesized.
 
 | Method | Notes |
 |--------|-------|
-| `sat(solver_name="cadical195")` | `→ dict[int,bool] \| None` — a satisfying assignment (variables absent from the dict are don't-care), or `None` if unsatisfiable |
-| `enum_models(solver_name="cadical195")` | `→ Iterator[dict[int,bool]]` — every satisfying assignment, in the same partial form |
-| `functionally_equivalent(other)` | `→ bool` — same truth table, decided as unsatisfiability of `XOR(self, other)` |
+| `sat(solver_name=None)` | `→ dict[int,bool] \| None` — a satisfying assignment (variables absent from the dict are don't-care), or `None` if unsatisfiable. `solver_name=None` means the solver setting (below) |
+| `enum_models(solver_name=None)` | `→ Iterator[dict[int,bool]]` — every satisfying assignment, in the same partial form |
+| `functionally_equivalent(other)` | `→ bool` — same truth table, decided as unsatisfiability of `XOR(self, other)`. No solver argument: the solver changes the time, not the answer, and comes from the setting |
 | `tseytin(prev_clauses=None, prev_node_labels=None, prev_variable_labels=None)` | `→ (clauses, node_labels, variable_labels)` — CNF encoding; pass a previous result back in to encode several circuits on shared wires |
 | `tseytin_labels(node_labels=None, variable_labels=None)` / `tseytin_clauses(label_map)` | The two passes `tseytin` runs, exposed separately. A node's last label is its result wire; labels ±1 are reserved for the constants, with the unit clause `(1,)` fixing them |
 
+**The solver setting.** `FRLab.set_sat_solver(name)` chooses the PySAT solver of every SAT call that names none, for the process (`None` returns to the default, `"cadical195"`); `with FRLab.using_sat_solver(name):` chooses it for the calls made inside the block and wins over `set_sat_solver`; `FRLab.get_sat_solver()` reads it. An unknown name raises `ValueError` where it is set. The filters of the chaining templates (`NONCONSTANT`, `DISTINCT`, `UNIQUE`) prefer `"minisat22"` (much quicker to create, which is most of the cost on small functions) unless one of the two was used.
+
 `TseytinFuse(template)(*args)` (from `FRLab.BooleanLogic.SAT`, also re-exported by `FRLab.BooleanLogic`) builds a node that evaluates `template` on `args` but is encoded as one unit: its interior wires are private to the node, and a template that is a single n-input AND or OR is encoded directly on one wire in n+1 clauses instead of a chain of two-input gates. `node.verify()` checks the fused encoding against the expanded subtree (`node.expand()`) with a SAT equivalence call; it is not run during encoding. See `docs/architecture/boolean-logic/SAT Encoding.md` for the per-node invariant every encoding, fused or not, satisfies.
+
+**Measuring a function** (`FRLab.BooleanLogic.Properties`, from the truth table, ≲ 20 variables; `variables=None` means the indices the function reads, sorted, variable j = bit j of the input index): `truth_table(f)` → uint8 array of 2^n values; `walsh_spectrum(f)` → int64 array; `is_balanced(f)`; `nonlinearity(f)`; `correlation_immunity(f)`; `resiliency(f)` (−1 if unbalanced); `algebraic_immunity(f)` (≲ 12 variables). `f.degree()` is the algebraic degree.
 
 ---
 
@@ -330,7 +337,7 @@ BooleanANF(nested_iterable=None, fast_init=False)
 # BooleanANF([[0],[1]]) → x_0 XOR x_1
 ```
 
-Terms are `frozenset[frozenset]`. Empty frozenset = constant 1 term.
+A monomial reads as the tuple of its variables in increasing order; `()` is the constant 1. `terms`, `monomials()` and iteration all give the same list, decoded from the bitsets at each read (keep it in a variable to read it twice). `term in p` searches the bitsets (about a microsecond on a large polynomial). Nothing is kept on a polynomial unless `materialize` is called.
 
 | Operator / Method | Notes |
 |-------------------|-------|
@@ -339,7 +346,11 @@ Terms are `frozenset[frozenset]`. Empty frozenset = constant 1 term.
 | `__invert__()` | NOT: XOR with constant 1 |
 | `degree()` | `→ int` — max term length |
 | `__len__()` | Number of terms |
-| `__iter__()` | Iterate over terms (each is a frozenset of variable indices) |
+| `__iter__()` | Iterate over the monomials `monomials()` lists (each a tuple of variables) |
+| `terms` | `@property → list[tuple]` — the same list as `monomials()` |
+| `__contains__(term)` | `term in p` — a list, tuple or set of variables (`()` is the constant; `True`/`1` also mean the constant, and `False`/`0` are in every polynomial) |
+| `frozensets()` | `→ frozenset[frozenset]` — the monomials as a set of sets (empty frozenset = constant 1), for set algebra on them. Decoded at each call and not kept, unless `materialize("frozensets")` was called |
+| `materialize(form="bitsets")` | `→ None` — keep a form of the monomials on the polynomial, built once. `"bitsets"` (default): a table that makes `term in p` a hash lookup, about five times faster than the search. `"frozensets"`: the set `frozensets()` returns, kept so that `frozensets()` no longer decodes and `in` looks up in it; about three times the table's memory. `ValueError` for any other form |
 | `__eq__(other)` | Term-set equality |
 | `compose(inputs)` | `→ BooleanANF` — each variable `v` replaced by the `BooleanANF` `inputs[v]` (a list for int variables, or a dict); a variable `inputs` lacks stays. `p.compose(update)` clocks a register's equation symbolically |
 | `monomials()` | `→ list[tuple]` — graded order: by degree, then by the highest variable in which two differ; each tuple's variables increasing |
@@ -377,6 +388,8 @@ template_fn = fast_template(max_and: int = 4)
 ```
 
 Templates are callables: `template(cmpr: CMPR) → dict[int, BooleanFunction]`
+
+The other templates in `Templates/`: `three_majority_template(correlation_immunity=3, algebraic_degree=4, require_unique=False)`, `old_ANF_template(max_and=4, max_xor=4)`, `prob_ANF_template(max_and=4, max_xor=4, p=1.00)`. They are built from the template nodes of `ChainingGeneration/TemplateBuilding.py` (`VALUE`, `GATE`, `FUNCTION`, `SAMPLE`, `FIXED`, `REPEAT`, `OPTIONAL`, and the SAT filters `NONCONSTANT`, `DISTINCT`, `UNIQUE`), each with `.sample()`. Sampling draws from both `random` and `np.random`: seed both to repeat a result.
 
 ---
 
@@ -493,7 +506,7 @@ from FRLab.Cryptanalysis.Components.EquationStores.IndexedEqStore import Indexed
 from FRLab.Cryptanalysis.Components.EquationStores.FilteringEqStore import FilteringEqStore  # base class (reducing stores; adds num_determined)
 ```
 
-All share `insert_equation(eq, identifier=None, translate_ANF=True)` interface, and all take `eq` as a `BooleanFunction` or a `BooleanANF` (`EqStore` and `LUEqStore` also an `np.ndarray` row).
+All share `insert_equation(eq, identifier=None, translate_ANF=True)` interface, and all take `eq` as a `BooleanFunction` or a `BooleanANF` (`EqStore`, `LUEqStore` and `SymbolicEqStore` also an `np.ndarray` row, in static mode).
 
 ---
 
@@ -649,24 +662,27 @@ from FRLab.Tools.RegisterSynthesis.fcsrSynthesis  import BM_FCSR
 lc, poly  = berlekamp_massey(seq, bijective=False)  # seq: list[int] or np.ndarray
 # lc:   linear complexity (int)
 # poly: coefficient array (ndarray) of the minimal polynomial, dual convention
+lc, poly  = berlekamp_massey(sequences)  # 2-D array, one sequence per row: their joint
+# relation, the shortest every row satisfies (rows fitted together, bit-sliced; not with bijective)
 
 m, f      = BM_NL(seq, bijective=False)
 # m: register length (int); f: BooleanFunction feedback on the top bit
 
-size, p, q = BM_FCSR(seq, bijective=False)
+size, p, q = BM_FCSR(seq)
 # size: 2-adic complexity (int); p/q: the fraction matching the prefix
 ```
 
-`bijective=True` restricts each search to registers whose update map is a
-bijection (for `BM_FCSR`, to numerators with `-q <= p <= 0`, which makes the
-*emitted sequence* purely periodic). It raises `ValueError` when no such fit
-exists below `len(seq)`. Read the precondition before using it: on a sequence
+`bijective=True` restricts the linear and nonlinear searches to registers
+whose update map is a bijection (`BM_FCSR` has no such option). It raises
+`ValueError` when no such fit exists below `len(seq)`. Read the precondition before using it: on a sequence
 with a genuine transient the search degenerates silently rather than failing.
 See `docs/architecture/registers/Bijective Register Synthesis.md`.
 
-Streaming variants: `berlekamp_massey_iterator(seq, yield_rate=1000)`,
-`BM_NL_iterator(seq, yield_rate=1000, yield_corrected=True)`,
-`BM_FCSR_iterator(seq, yield_rate)` — none take `bijective`.
+Streaming variants: `berlekamp_massey_iterator(seq, yield_rate=1000, bijective=False)`,
+`BM_NL_iterator(seq, yield_rate=1000, yield_corrected=True, bijective=False)`,
+`BM_FCSR_iterator(seq, yield_rate)`. Each yield of `berlekamp_massey_iterator`
+is the batch fit of the bits read so far; with `bijective=True` the iterators
+do not stream, each yield being a batch fit of the prefix at the batch cost.
 
 ### RootExpression
 
@@ -675,7 +691,7 @@ from FRLab.Tools.RootCounting.RootExpression import RootExpression
 
 re = cmpr.root_expressions()[i]   # get for bit i
 re.upper()   # → int: upper bound on linear complexity
-re.lower()   # → int: lower bound
+re.lower()   # → float: statistical estimate (lower value)
 
 # Arithmetic:
 re1 + re2    # union (XOR of sequences)

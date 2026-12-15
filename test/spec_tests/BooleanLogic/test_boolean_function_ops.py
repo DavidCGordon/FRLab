@@ -170,6 +170,7 @@ def test_eval_eval_anf_agree_composite():
 def test_values_on_numpy_bits_are_python_scalars():
     """A value computed from a numpy array's bits is a Python scalar, and adds up without wrapping."""
     fn = XOR(AND(VAR(0), VAR(1)), VAR(2))
+
     for dtype, scalar in ((np.uint8, int), (np.int64, int), (np.bool_, bool)):
         bits = np.array([1, 1, 0], dtype=dtype)
         assert type(fn.eval(bits)) is scalar

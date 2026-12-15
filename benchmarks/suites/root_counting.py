@@ -25,11 +25,13 @@ _STRUCTURED = {
     "crossjoin_31": lambda: targets.crossjoin(31),
 }
 
-# Computations per repetition. These are fast for CMPRs and CrossJoins (about
+# computations per repetition: these are fast for CMPRs and CrossJoins (about
 # 2 ms for the 61-bit CMPR's profiles, under 1 ms for the CrossJoin's), and
-# slow for the T-function, whose bits each depend on every bit below.
+# slow for the T-function, whose bits each depend on every bit below
 _PROFILE_TIMES = {"cmpr_23": 20, "cmpr_28_cubic": 20, "cmpr_61": 20, "tfunction_16": 1, "crossjoin_31": 100}
-_EXPRESSION_TIMES = {"cmpr_23": 20, "cmpr_28_cubic": 20, "cmpr_61": 20, "tfunction_16": 50, "crossjoin_31": 100}
+_EXPRESSION_TIMES = {
+    "cmpr_23": 20, "cmpr_28_cubic": 20, "cmpr_61": 20, "tfunction_16": 50, "crossjoin_31": 100
+}
 
 
 @benchmark("The monomial profiles of every bit of the {kind} register, {times} times.",
@@ -82,13 +84,16 @@ def output_root_expressions():
     def compute():
         bounds = []
         for function in terms:
+            # the function's expression: the sum of its terms' products
             total = None
             for term in function:
                 product = expressions[term[0]]
                 for bit in term[1:]:
                     product = product * expressions[bit]
                 total = product if total is None else total + product
+
             bounds.append((total.lower(), total.upper()))
+
         return bounds
     return same_every_time(compute)
 
@@ -102,16 +107,21 @@ def profile_arithmetic(where):
     profiles = cmpr.monomial_profiles()
     rng = random.Random(15)
     # one row per product: its bits, -1 where it has only two
-    products = np.array([(sorted(rng.sample(range(cmpr.size), rng.randint(2, 3)), reverse=True) + [-1])[:3]
-                         for _ in range(3 * 2000)])
+    products = np.array([
+        (sorted(rng.sample(range(cmpr.size), rng.randint(2, 3)), reverse=True) + [-1])[:3]
+        for _ in range(3 * 2000)
+    ])
 
     def terms_of_all(profiles, products):
         # the number of terms of every function's profile, added up
         terms = 0
         for function in range(products.shape[0] // 3):
+            # its first product...
             total = profiles[products[3 * function, 0]] * profiles[products[3 * function, 1]]
             if products[3 * function, 2] >= 0:
                 total = total * profiles[products[3 * function, 2]]
+
+            # ...plus the other two
             for row in range(3 * function + 1, 3 * function + 3):
                 product = profiles[products[row, 0]] * profiles[products[row, 1]]
                 if products[row, 2] >= 0:
@@ -122,6 +132,8 @@ def profile_arithmetic(where):
 
     if where == "in a Python loop":
         return same_every_time(lambda: terms_of_all(profiles, products))
+
+    # in one numba.njit function:
     compiled = numba.njit(terms_of_all)
     typed = List(profiles)
     return same_every_time(lambda: compiled(typed, products))
@@ -144,4 +156,6 @@ def cost_estimates(method):
     outputs = [AND(VAR(i), VAR(j)) for i in range(8) for j in range(i + 1, 8)]
     outputs += [XOR(VAR(i), VAR(i + 3), AND(VAR(i + 1), VAR(i + 5))) for i in range(8)]
     estimate = estimate_cost_comp if method == "composition" else estimate_cost_cube
-    return same_every_time(lambda: [[estimate(cmpr, output, profiles) for output in outputs] for _ in range(20)][-1])
+    return same_every_time(
+        lambda: [[estimate(cmpr, output, profiles) for output in outputs] for _ in range(20)][-1]
+    )

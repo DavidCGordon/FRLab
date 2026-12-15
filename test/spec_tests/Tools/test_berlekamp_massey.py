@@ -137,6 +137,7 @@ def test_bm_iterator_final_matches_batch():
     assert last_lc == lc_batch, f"Iterator LC {last_lc} != batch LC {lc_batch}"
     assert list(last_poly) == list(poly_batch), "Iterator polynomial != batch polynomial"
 
+
 @pytest.mark.parametrize("container", [list, tuple, np.array], ids=["list", "tuple", "ndarray"])
 def test_bm_iterator_accepts_a_sequence_as_well_as_an_iterator(container):
     """A list, tuple or array streams once through, as an iterator does, and
@@ -150,6 +151,7 @@ def test_bm_iterator_accepts_a_sequence_as_well_as_an_iterator(container):
     assert len(results) == 5
     assert results[-1][0] == lc_batch
     assert list(results[-1][1]) == list(poly_batch)
+
 
 def test_bm_iterator_lc_is_nondecreasing():
     """LC values emitted by the iterator never decrease."""
@@ -537,7 +539,9 @@ def _lfsr_sequence(connection, start, length):
     bits = list(start)
     while len(bits) < length:
         n = len(bits)
-        bits.append(int(np.bitwise_xor.reduce([connection[i] & bits[n - i] for i in range(1, len(connection))])))
+        bits.append(int(np.bitwise_xor.reduce(
+            [connection[i] & bits[n - i] for i in range(1, len(connection))]
+        )))
     return bits
 
 
@@ -548,11 +552,13 @@ def test_rows_fitted_together_match_each_fitted_alone():
     # updates as the one-sequence algorithm, so the results are identical.
     rng = np.random.default_rng(0)
     rows = [rng.integers(0, 2, 200, dtype=np.uint8) for _ in range(300)]
+
     for _ in range(400):
         L = int(rng.integers(1, 40))
         connection = rng.integers(0, 2, L + 1, dtype=np.uint8)
         connection[0] = 1
         rows.append(np.array(_lfsr_sequence(connection, rng.integers(0, 2, L), 200), dtype=np.uint8))
+
     rows.append(np.zeros(200, dtype=np.uint8))
     rows.append(np.array([1] + [0] * 199, dtype=np.uint8))
     sequences = np.array(rows)
@@ -587,8 +593,10 @@ def test_the_joint_relation_is_satisfied_by_every_row_and_is_the_lcm():
     # with enough rows from each, nothing shorter.
     rng = np.random.default_rng(1)
     connections = [[1, 1, 0, 1], [1, 0, 1, 1], [1, 1, 1]]
-    rows = [_lfsr_sequence(c, [1] + list(rng.integers(0, 2, len(c) - 2)), 120)
-            for _ in range(20) for c in connections]
+    rows = [
+        _lfsr_sequence(c, [1] + list(rng.integers(0, 2, len(c) - 2)), 120)
+        for _ in range(20) for c in connections
+    ]
 
     L, relation = berlekamp_massey(np.array(rows, dtype=np.uint8))
 
@@ -603,12 +611,15 @@ def test_a_joint_relation_keeps_the_longest_pre_period():
     # the impulse's pre-period: s_n = s_(n-1) holds for both only from n = 2.
     impulse, ones = [1] + [0] * 99, [1] * 100
 
-    L, relation = joint_relation([(1, np.array([1, 0], dtype=np.uint8)), (1, np.array([1, 1], dtype=np.uint8))])
+    L, relation = joint_relation([
+        (1, np.array([1, 0], dtype=np.uint8)), (1, np.array([1, 1], dtype=np.uint8))
+    ])
 
     assert L == 2
     assert list(relation) == [1, 1, 0]
     assert _satisfies(relation, impulse)
     assert _satisfies(relation, ones)
+
     # and fitting the two sequences together gives the same
     fitted_L, fitted = berlekamp_massey(np.array([impulse, ones], dtype=np.uint8))
     assert fitted_L == 2

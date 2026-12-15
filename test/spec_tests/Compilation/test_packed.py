@@ -42,9 +42,11 @@ from FRLab.FeedbackRegister import FeedbackRegister
 
 
 def make_family(name):
-    # polynomials are written lowest coefficient first: x^5 + x^2 + 1 is [1, 0, 1, 0, 0, 1]
+    # polynomials are written lowest coefficient first: x^5 + x^2 + 1 is
+    # [1, 0, 1, 0, 0, 1]
     random.seed(0)
     np.random.seed(0)
+
     if name == "fibonacci":
         return Fibonacci(5, [1, 0, 1, 0, 0, 1])
     if name == "galois":
@@ -53,15 +55,20 @@ def make_family(name):
         return MPR(5, [1, 0, 1, 0, 0, 1], [1, 1, 0, 0, 1])
     if name == "tfunction":
         return TFunction(6)
+
     if name == "crossjoin":
         joined = CrossJoin(7, [1, 1, 0, 0, 0, 0, 0, 1])
         joined.generate_nonlinearity(max_ands=3, tap_density=0.5)
         return joined
+
     if name == "wide_mpr":
-        # x^70 + x^9 + 1 is not primitive, but a product modulo any P of degree 70 is still a product
+        # x^70 + x^9 + 1 is not primitive, but a product modulo any P of degree
+        # 70 is still a product
         return MPR(70, [1] + [0] * 8 + [1] + [0] * 60 + [1], [1, 1, 0, 1] + [0] * 60 + [1, 0, 0, 0, 0, 1])
     if name == "wide_fibonacci":
         return Fibonacci(100, [1] + [0] * 36 + [1] + [0] * 62 + [1])
+
+    # otherwise a chained CMPR:
     chained = CMPR([
         MPR(7, [1, 1, 0, 0, 0, 0, 0, 1], [1, 0, 0, 0, 0, 1, 0]),
         MPR(5, [1, 0, 1, 0, 0, 1], [1, 1, 0, 0, 1]),
@@ -93,9 +100,11 @@ def test_a_facts_anf_is_its_step(fact):
     words = PythonWords(64)
     mask = (1 << fact.width) - 1
     anfs = fact.anf()
+
     for block in range(1 << fact.width):
         state = {fact.low + k: block >> k & 1 for k in range(fact.width)}
         stepped = fact.step(words.constant(block)).value & mask
+
         for k, anf in enumerate(anfs):
             # an ANF's value: the parity of the terms whose variables are all 1
             value = sum(all(state[v] for v in term) for term in anf) % 2
@@ -106,7 +115,9 @@ def test_an_increment_counts_upward():
     words = PythonWords(64)
     counter = Increment(0, 4)
     assert [counter.step(words.constant(v)).value & 0xF for v in (0, 1, 7, 15)] == [1, 2, 8, 0]
-    # reversed, bit 3 is the least significant digit: 0b0001 is 8, and 8 + 1 = 9 is 0b1001
+
+    # reversed, bit 3 is the least significant digit: 0b0001 is 8, and 8 + 1 = 9
+    # is 0b1001
     reversed_counter = Increment(0, 4, reversed=True)
     assert reversed_counter.step(words.constant(0b0001)).value & 0xF == 0b1001
     assert reversed_counter.step(words.constant(0b1111)).value & 0xF == 0
@@ -124,6 +135,7 @@ def test_the_packed_kernel_matches_eval(family):
     fn = make_family(family)
     packed = fn.compile().packed
     assert packed is not None
+
     rng = np.random.default_rng(1)
     for _ in range(100):
         state = rng.integers(0, 2, fn.size, dtype=np.uint8)
@@ -146,11 +158,13 @@ def test_a_cmprs_residue_is_its_chaining():
 
 
 def test_a_wrong_fact_costs_only_speed():
-    # the MPR's update is a product, not a shift: the residue makes up the difference
+    # the MPR's update is a product, not a shift: the residue makes up the
+    # difference
     fn = make_family("mpr")
     wrong = [Shift(0, fn.size, taps=0b10110)]
     compiled = compile_update(fn.fn_list, list, facts=wrong)
     assert compiled.packed_program.residue_bits
+
     rng = np.random.default_rng(2)
     for _ in range(50):
         state = rng.integers(0, 2, fn.size, dtype=np.uint8)
@@ -174,6 +188,7 @@ def test_a_family_outside_the_library_brings_its_own_fact():
     program = fn.compile().packed_program
     assert program.facts == (Rotate(0, 9),)
     assert program.residue_bits == ()
+
     state = np.array([1, 0, 1, 1, 0, 0, 1, 1, 0], dtype=np.uint8)
     assert np.array_equal(fn._compiled.packed.step(state), np.roll(state, -1))
     assert FeedbackRegister(state, fn).period() == (9, 0)
@@ -187,6 +202,7 @@ def test_a_fact_whose_step_is_not_its_anf_is_rejected():
 
     fn = TFunction(6)
     compiled = compile_update(fn.fn_list, list, facts=[Miscounted(0, 6)])
+
     # facts are planned when the packed form is first asked for
     with pytest.raises(ValueError, match="disagree"):
         _ = compiled.packed_program
@@ -203,6 +219,7 @@ def test_no_packed_form_without_facts_or_on_the_numba_backend():
     assert make_family("galois").compile(backend="numba").packed is None
     # an FCSR reports no facts
     assert FCSR(4, 13).compile().packed is None
+
     inverted = make_family("galois")
     inverted.invert()
     assert inverted.compile().packed is None
@@ -220,6 +237,7 @@ def test_every_word_operation_means_the_same_in_llvm_and_python():
     program = PackedProgram(10, (fact,), IR.Program((), (), 0), ())
     kernel = Runtime.PackedKernel(program)
     words = PythonWords(program.bits)
+
     for value in [0, 1, 2, 0x155, 0x2AA, 0x3FF, *random.Random(3).sample(range(1024), 40)]:
         state = np.array([value >> k & 1 for k in range(10)], dtype=np.uint8)
         expected = fact.step(words.constant(value)).value & 0x3FF
@@ -231,6 +249,7 @@ def test_a_pickled_handle_keeps_its_packed_form():
     compiled = fn.compile()
     copy = pickle.loads(pickle.dumps(compiled))
     assert copy.packed_program == compiled.packed_program
+
     state = np.ones(fn.size, dtype=np.uint8)
     assert np.array_equal(copy.packed.step(state), compiled(state))
 
@@ -242,12 +261,15 @@ def test_a_pickled_handle_keeps_its_packed_form():
 def test_the_packed_period_is_the_period_on_bytes(family, safe):
     fn = make_family(family)
     compiled = fn.compile()
+
     for seed in range(4):
         state = np.random.default_rng(seed).integers(0, 2, fn.size, dtype=np.uint8)
         reg = FeedbackRegister(state, fn)
         on_packed = reg.period(safe=safe)
         assert compiled._packed is not None
-        # the same search on the byte layout, which the other tests check against eval
+
+        # the same search on the byte layout, which the other tests check
+        # against eval
         search = Drivers.period_safe if safe else Drivers.period_unsafe
         assert on_packed == search(state, compiled._address, fn.size, 2**25 if safe else 2**26)
 
@@ -260,6 +282,7 @@ def test_the_packed_period_finds_a_preperiod():
     fn[5] = AND(VAR(0), VAR(1))
     compiled = fn.compile()
     assert compiled.packed_program.residue_bits == (5,)
+
     for value in range(64):
         expected = FeedbackRegister(value, fn).period(compiled=False)
         assert FeedbackRegister(value, fn).period() == expected
@@ -270,6 +293,7 @@ def test_the_packed_period_gives_up_at_the_limit():
     fn = make_family("tfunction")
     fn.compile()
     reg = FeedbackRegister(0, fn)
+
     # a 6-bit counter has period 64
     assert reg.period() == (64, 0)
     assert reg.period(limit=63) is None

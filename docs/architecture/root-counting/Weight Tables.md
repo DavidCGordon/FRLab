@@ -232,7 +232,8 @@ $`\blacksquare`$
 `_finished` then drops the rows left with no length, sorts the rest, and
 writes the table with the fewest length columns, which gives the form of §2.
 
-`expression_add(a, b)` files every term of both tables.
+`expression_add(a, b)` takes the rows of `a` as they are, a table being
+already in that form, and files every term of `b`.
 `expression_multiply(a, b)` files, for every term of `a` and every term of
 `b`, the term whose weights are added key by key and capped at the field's
 degree
@@ -350,7 +351,8 @@ Python set of `TermSet` or `JordanSet` objects. A sum of two one-term
 profiles costs more than it did, the crossing being a price the set version
 did not pay, and so does building a one-term profile, which calls no kernel
 and spends its time making the array (`MonomialProfile(...)` with one
-`TermSet` was timed). `MonomialProfile.from_merged` and the mesh paths of
-`CMPR` therefore build each block's one-term object once and share it among
-the block's bits, which immutability makes safe. Inside a compiled function
+`TermSet` was timed). `MonomialProfile.from_merged`, which the profile and
+root-expression paths of `CMPR` call, therefore builds each block's one-term
+profile once and shares it among the block's bits, which immutability makes
+safe. Inside a compiled function
 there is no crossing, and an operation on small profiles took about 0.4 µs.

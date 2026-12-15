@@ -3,7 +3,10 @@ from itertools import chain, combinations
 from math import comb
 
 
-def choose(n: int, k: int) -> int:
+def choose(
+    n: int,
+    k: int
+) -> int:
     """The binomial coefficient C(n, k), as an exact integer.
 
     :param n: The size of the set.
@@ -20,7 +23,10 @@ def choose(n: int, k: int) -> int:
 
 
 @cache
-def binsum(n: int, d: int) -> int:
+def binsum(
+    n: int,
+    d: int
+) -> int:
     """The number of nonempty subsets of at most `d` elements of an `n`-element set.
 
     This is the size of the class <n . d>, of a monomial profile or of a root
@@ -37,6 +43,7 @@ def binsum(n: int, d: int) -> int:
     for k in range(1,d+1):
         tot += comb(n,k)
     return tot
+
 
 def powerset(ls):
     "powerset([1,2,3]) --> () (1,) (2,) (3,) (1,2) (1,3) (2,3) (1,2,3)"

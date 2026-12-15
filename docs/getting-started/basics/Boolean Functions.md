@@ -73,7 +73,7 @@ Every Boolean function can be written in exactly one way as an XOR of
 distinct products of distinct inputs, where the constant 1 counts as the
 product of no inputs: its *algebraic normal form* (ANF).
 [Algebraic Normal Form](../../theory/boolean-functions/Algebraic%20Normal%20Form.md)
-proves the uniqueness and explains how the library computes the form.
+proves the uniqueness and shows how to compute the form from a truth table.
 
 `anf_str` lists the products, separated by commas: `2` is $`s_2`$ on its own
 and `(0,1)` is the product $`s_0 s_1`$. The *degree* is the number of inputs in
@@ -87,7 +87,7 @@ $`s_0 \lor s_1 = s_0 \oplus s_1 \oplus s_0 s_1`$:
 
 ```python
 print(OR(VAR(0), VAR(1)).anf_str())
-# 1,0,(0,1)
+# 0,1,(0,1)
 ```
 
 ## Generating code

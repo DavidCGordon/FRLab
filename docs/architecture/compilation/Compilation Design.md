@@ -1,14 +1,17 @@
 # Compilation Design
 
 This is the design of the compiler for Boolean feedback functions planned for
-FRLab 0.2.0. None of it is implemented yet. It records the decisions the
-author has made, the measurements behind them, and the design they lead to;
-the parts marked **proposed** wait on the author's sign-off, which comes before
-any code is written. As parts of the design land, these pages will be revised to
-describe the code rather than the plan.
+FRLab 0.2.0, and a record of how much of it is built. It records the decisions
+the author has made, the measurements behind them, and the design they lead
+to; the parts marked **proposed** wait on the author's sign-off. Much of it is
+implemented, in the package `FRLab.Compilation` (`src/FRLab/Compilation/`):
+the status of each step is at the end of [Order of work](#order-of-work), and
+each part says what of it is implemented, what was built differently from the
+design, and what is still planned.
 
-The compiled path as it stands, in which `FeedbackFunction.compile()` hands the
-update to numba and `FeedbackRegister` clocks with the result, is described in
+The compiled path as it stands, in which `FeedbackFunction.compile()` lowers
+the update gate by gate, compiles it through llvmlite, and `FeedbackRegister`
+clocks with the result, is described in
 [Compiled Evaluation](../registers/Compiled%20Evaluation.md), together with what
 each path costs. These pages assume it and do not repeat it.
 
@@ -28,7 +31,8 @@ A different backend is not expected to achieve this by itself. numba already
 compiles through LLVM, the backend clang uses, and
 [Compiled Evaluation](../registers/Compiled%20Evaluation.md) §4 found the gap to
 the machine's limit in the design of the compiled code, not in the compiler. A
-31-bit Fibonacci LFSR clocked at 46.4 ns per clock through the library's loop,
+31-bit Fibonacci LFSR clocked at 46.4 ns per clock through the library's numba
+loop of the time (measured 2026-10-01),
 at 6.5 ns with the update inlined and 6.6 ns with the state packed into one
 word, and at 0.098 ns per register when 64 registers were bit-sliced into
 64-bit words. The design therefore adds a layer above LLVM that makes the
@@ -92,8 +96,9 @@ background:
   ([Layouts and Observation](compilation-design/Layouts%20and%20Observation.md)).
   A **strategy** is how one clock is computed: gate by gate, or by an
   identity specific to a register family, such as one carry-less multiplication
-  for an MPR. The **planner** chooses a strategy and a layout for each update and
-  workload ([Architecture](compilation-design/Architecture.md)).
+  for an MPR. The **planner**, not yet built, would choose a strategy and a
+  layout for each update and workload
+  ([Architecture](compilation-design/Architecture.md#the-planner)).
 
 ## Decisions
 
@@ -108,12 +113,17 @@ These are decided.
    (`GaussElim`, `LU_Solver`, `LUEqStore`, `JordanPartition`,
    `MeshOptimization`, `lfsrSynthesis` and others); the decision removes it from
    compiling Boolean functions only. The compiled kernels are still called
-   through numba, from Python and from users' numba code (decision 9).
+   through numba, from Python and from users' numba code (decision 9). As
+   built, numba still compiles a function or update holding a node class the
+   gate-by-gate lowering does not know (`Compilation/Backends/Numba.py`).
 2. **Bit-slicing and the other layouts stay internal.** `compile()` may expose a
    few flags. The candidates, none of them final, are `opt_level` (compile
    speed against code speed), `backend` (`"llvm"` or `"numba"`, for the
    transition only), and possibly `simd` (by default the widest the CPU
    supports, overridable so that benchmarks are reproducible across machines).
+   `compile()` takes `opt_level` and `backend` as built; `simd` does not
+   exist, and the bit-sliced width is the widest the processor reports
+   (`Backends.LLVM.slice_words`).
 3. **Both workloads must be efficient**: one register clocked many times, and
    batches of independent states.
 4. **`period()` keeps simulating.** It does not switch to an algebraic
@@ -128,7 +138,11 @@ These are decided.
    ([Measurements](compilation-design/Measurements.md#the-period-loop)); and it
    compiles each driver once per register, one of the costs that got inlining
    rejected under numba
-   ([Compiled Evaluation](../registers/Compiled%20Evaluation.md) §3).
+   ([Compiled Evaluation](../registers/Compiled%20Evaluation.md) §3). With no
+   planner built, the rule is fixed: the searches on the byte layout call the
+   kernel through its address, and those on the packed layout inline it when
+   its residue has at most `Backends.LLVM.INLINE_RESIDUE_GATES` gates
+   ([Measurements](compilation-design/Measurements.md#the-period-on-the-packed-layout)).
 5. **One subpackage, `FRLab.Compilation`, holds all compilation**, and every
    other place reads from it, so no compilation technique is written twice. It
    is named for what it does rather than for JIT compilation, because it will
@@ -142,13 +156,17 @@ These are decided.
    compiled Boolean function `f` returns $`m`$ bits and a compiled update `F`
    the $`m`$ next states, each call with an optional `out=`; and
    `FeedbackRegister(states, fn)` holds $`m`$ states with the methods of a single
-   register, `period()` returning one result per state
+   register
    ([Interface Changes](compilation-design/Interface%20Changes.md#calls-by-array-shape)).
+   As built, a batch's `period()` returns one result for the whole batch, the
+   least common multiple of the states' periods and the largest preperiod,
+   not one result per state
+   ([Interface Changes](compilation-design/Interface%20Changes.md#a-register-holding-a-batch)).
    No new method names; a named method was the alternative
    ([Alternatives and Deferred Work](compilation-design/Alternatives%20and%20Deferred%20Work.md#a-named-method-for-batches)).
-8. **`run()` gets an opt-in buffer**, `run(n, buffer=K)`: compiled code fills
+8. **`run()` has an opt-in buffer**, `run(n, buffer=K)`: compiled code computes
    $`K`$ states ahead and the generator hands them out one at a time. Without
-   `buffer`, `run` behaves as today
+   `buffer`, `run` computes each state as it is yielded
    ([Interface Changes](compilation-design/Interface%20Changes.md#buffered-run)).
 9. **User code in numba calls FRLab's kernels.** The handles have numba types,
    so that a user's own `@numba.njit` function can take a compiled update or
@@ -186,16 +204,20 @@ These are decided.
 - **The interface changes** to `FeedbackFunction._compiled`,
   `_compiled_inplace` and `BooleanFunction._compiled`, which become handles,
   with `F(state, out=buf)` in place of `_compiled_inplace` and no separate
-  `step_into`; and the removal of the numba function types in their callers. A
+  `step_into`; and the removal of the numba function types in their callers.
+  All of this is implemented. A
   single register's `_state` and `_prev_state` do not change; a batch
-  register's are $`m \times n`$ `uint8` arrays. The condition is that the public
+  register's are $`m \times n`$ `uint8` arrays, built as a `SlicedStates`
+  (`Compilation/Sliced.py`) that holds the states bit-sliced and reads as that
+  matrix. The condition is that the public
   API does not change: `FeedbackRegister`'s methods (`clock`, `run`, `period`)
   stay the way to run a register and use the compiled update whenever
   `compile()` has been called, and the drivers behind them are internal to
   `Compilation`. [Interface Changes](compilation-design/Interface%20Changes.md)
   lists every current reader.
 - **`llvmlite` as a direct dependency** in `pyproject.toml`
-  ([Architecture](compilation-design/Architecture.md#repository-work-that-comes-with-the-package)).
+  ([Architecture](compilation-design/Architecture.md#repository-work-that-comes-with-the-package));
+  declared.
 - **Work in one branch**, each step of the order of work below a commit of its
   own, tested before it is committed and measured with the benchmark suites it
   touches.
@@ -204,19 +226,24 @@ These are decided.
 
 - **The package layout** of `FRLab.Compilation` and the facts each register
   family reports to it
-  ([Architecture](compilation-design/Architecture.md#package-layout)). How
+  ([Architecture](compilation-design/Architecture.md#package-layout)). The
+  package and the facts exist; where the modules built differ from the
+  proposed layout is listed there. How
   `BooleanFunction.compile` reaches it without breaking the dependency order is
   settled: by an import inside the method, or by attaching the method from
   `Compilation` over a placeholder that raises
-  ([Architecture](compilation-design/Architecture.md#dependency-order)).
+  ([Architecture](compilation-design/Architecture.md#dependency-order)). The
+  first is what is implemented.
 - **Helpers callable from numba**: field multiplication, parity and the
   bit-slicing transposes; cube sums and keystreams are the user's loops
   (decision 10)
   ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#helpers-callable-from-numba)).
+  None is built.
 - **A safeguard added in writing the design up**, not yet discussed with the
   author: the disk cache's key includes the target processor, the optimization
   level and the LLVM version as well as the IR
-  ([Architecture](compilation-design/Architecture.md#the-cache)). The other
+  ([Architecture](compilation-design/Architecture.md#the-cache)). The disk
+  cache of kernels is not built. The other
   safeguard proposed with it, that each fact a family reports be checked
   against `fn_list`, is implemented in a stronger form: what a fact does not
   account for is compiled beside it as a residue, so no fact is relied on
@@ -262,23 +289,36 @@ for the CMPR and the CrossJoin
 ([Measurements](compilation-design/Measurements.md#the-period-on-the-packed-layout)).
 Inside a user's numba code a register of one state is held on the packed
 layout where its packed kernel clocks faster, which is timed once per update:
-a clock there costs 1.06 ns on `fibonacci_32` and `tfunction_32`, against 2.8
-and 11.4 ns on bytes
+a clock there measured 1.06 ns on `fibonacci_32` and `tfunction_32`, against
+2.8 and 11.4 ns on bytes (2026-12-13)
 ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#how-the-state-is-held)).
 CLMUL and the FCSR's numerator are not implemented. Step 2's batch register,
 its batch-wide period, and its use inside a user's numba code are
 implemented, and so are `FRLab.njit` and generator expressions under it
-(decision 11).
+(decision 11), and so is the buffered `run()` (decision 8). The helpers
+callable from numba are not, and the array APIs were dropped
+([Alternatives and Deferred Work](compilation-design/Alternatives%20and%20Deferred%20Work.md#array-methods-for-states)).
+
+Step 4, the planner, is not built. The choices it would make are made without
+it, each where it arises
+([Architecture](compilation-design/Architecture.md#the-planner)): among them,
+whether an update has a packed form, by the gate budget of `Packed.plan`,
+and whether a register inside numba is held packed, by timing both kernels
+once (`CompiledUpdate.clocks_packed`). Of step 5, only a threshold is built:
+with `opt_level=None`, an update of more than `Runtime.FAST_COMPILE_ABOVE`
+gates is compiled at O0, and every other at O3, with no later recompilation.
+Chunking and the disk cache of kernels are not built.
 
 Alongside these, hand-optimized reference implementations (a packed Galois
 LFSR, an MPR by carry-less multiplication, a bit-sliced batch, and the FCSR
-numerator step) are written in C and added to the benchmarks, compiled in the
-Benchmark workflow, so that "competitive" is a number each release holds or
-loses. A benchmark of a user-style numba loop over a compiled handle, which
-clocks and looks at every state, is added with them
+numerator step) are to be written in C and added to the benchmarks, compiled
+in the Benchmark workflow, so that "competitive" is a number each release
+holds or loses; none is written yet. A benchmark of a user-style numba loop
+over a compiled handle, which clocks and looks at every state, is planned with
+them and exists already, as `registers.user_njit_loop`
 ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#checking-competitive)).
-Like every benchmark they check their own results, here against FRLab's
-uncompiled evaluation; and changing what one does means renaming it
+Like every benchmark they are to check their own results, here against
+FRLab's uncompiled evaluation; and changing what one does means renaming it
 ([Benchmarks](../../contributing/Benchmarks.md)).
 
 ## Risks
@@ -286,14 +326,18 @@ uncompiled evaluation; and changing what one does means renaming it
 - **llvmlite's interface changes.** llvmlite follows numba's releases, and its
   API changes between them: the prototype already met one change,
   `create_pipeline_tuning_options` no longer accepting `size_level`. Every
-  call into llvmlite therefore goes through one adapter module,
-  `Backends/LLVM.py`.
+  call into llvmlite's binding to LLVM (parsing, optimizing and compiling IR)
+  from `Compilation` therefore goes through one adapter module,
+  `Backends/LLVM.py`. `Drivers`, `NumbaTypes` and `NumbaRegister` also use
+  `llvmlite.ir`, the IR builder numba hands to code that extends it, to emit
+  calls into numba's own functions.
 - **LLVM's compile time grows faster than linearly** on one large
   straight-line function. Code generation at O3 took 0.09 s for an unrolled
   update of 1,665 operations and 11.1 s for one of 26,362
   ([Measurements](compilation-design/Measurements.md#compile-time-against-kernel-size)).
   Tiered compilation, chunking and caching are the mitigations; only the first
-  has a measurement behind it.
+  has a measurement behind it, and only its threshold is built (O0 above
+  `Runtime.FAST_COMPILE_ABOVE` gates; [Order of work](#order-of-work)).
 - **Passing a handle into numba code**, the untried part of the call path, now
   works: the handles' numba types let a user's njit function take a handle as
   an argument, and a clock through one costs 13.7 ns inside a numba loop,
@@ -316,12 +360,13 @@ uncompiled evaluation; and changing what one does means renaming it
   `FieldArray` as a plain integer array, so field arithmetic written on it in
   a user's njit function is integer arithmetic; this was tested and confirmed
   ([User Code in Numba](compilation-design/User%20Code%20in%20Numba.md#limits)).
-  FRLab's numba-callable field multiplication is the planned safe route.
-- **Code outside the compiler reads the state as bytes.** The cube attacks
-  pass `state._state`, a `uint8` array with one byte per bit, straight to
+  FRLab's numba-callable field multiplication, not yet built, is the planned
+  safe route.
+- **Code outside the compiler reads the state as bytes.**
+  `generate_resolvent_example` (`Tools/ResolventSolving.py`) passes
+  `state._state`, a `uint8` array with one byte per bit, straight to
   compiled functions, and users' code can do the same, so that form is part of
-  the public surface in practice. The proposal leaves a single register's
-  `_state` unchanged
+  the public surface in practice. A single register's `_state` is unchanged
   ([Interface Changes](compilation-design/Interface%20Changes.md)).
 - **A strategy that is wrong is silently wrong.** A family strategy replaces the
   gate-by-gate evaluation with an identity; an identity applied in the wrong bit
@@ -361,10 +406,10 @@ ahead to it, and the mention can be read without the link.
   the TFunction counter as one addition, and the FCSR computed on its
   numerator, one bit or many bits at a time, with what that does not give.
 - [Architecture](compilation-design/Architecture.md): the layers from the DAG to
-  machine code, the planner, the backends and drivers, the proposed package
-  layout and dependency order, and what moves into it.
+  machine code, the planner, the backends and drivers, the package layout as
+  proposed and as built, the dependency order, and what moves into it.
 - [Interface Changes](compilation-design/Interface%20Changes.md): calls by
-  array shape, the proposed handles that replace the compiled functions, the
+  array shape, the handles that replace the compiled functions, the
   register holding a batch, buffered `run()` and the array APIs, the call path
   from Python, and every current reader of the attributes that change.
 - [User Code in Numba](compilation-design/User%20Code%20in%20Numba.md): the

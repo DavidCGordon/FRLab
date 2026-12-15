@@ -81,7 +81,9 @@ def test_sums_and_products_are_those_of_the_sets_of_monomials():
             terms = []
             for _ in range(random.randint(0, 4)):
                 blocks = random.sample(range(3), random.randint(0, 3))
-                terms.append(TermSet({b: sizes[b] for b in blocks}, {b: random.randint(1, sizes[b]) for b in blocks}))
+                terms.append(TermSet(
+                    {b: sizes[b] for b in blocks}, {b: random.randint(1, sizes[b]) for b in blocks}
+                ))
             profiles.append(MonomialProfile(terms))
         a, b = profiles
 
@@ -115,15 +117,18 @@ def test_a_profile_has_one_form_however_it_is_built():
     assert x ^ y == x + y
     assert x & y == x * y
     assert ~x == x + one
+
     # the weight stops at the size of the block
     assert x * x * x * x * x * x * x * x == MonomialProfile([TermSet({0: 7}, {0: 7})])
+
     assert hash(x * y + z) == hash(z + y * x)
     assert x != y
     assert x != "x"
 
 
 def test_from_arrays_gives_the_profile_of_the_rows():
-    # columns are blocks 2 and 0, given out of order; -1 marks a block the term leaves out
+    # columns are blocks 2 and 0, given out of order; -1 marks a block the term
+    # leaves out
     profile = MonomialProfile.from_arrays([2, 0], [3, 7], [[1, 2], [-1, 4], [1, 1]])
     expected = MonomialProfile([
         TermSet({0: 7, 2: 3}, {0: 2, 2: 1}),
@@ -143,12 +148,14 @@ def test_the_terms_of_a_profile_are_copies():
 def test_one_block_cannot_have_two_sizes():
     with pytest.raises(ValueError, match="size"):
         MonomialProfile([TermSet({0: 7}, {0: 1}), TermSet({0: 5}, {0: 1})])
+
     seven = MonomialProfile([TermSet({0: 7}, {0: 1})])
     five = MonomialProfile([TermSet({0: 5}, {0: 1})])
     with pytest.raises(ValueError, match="sizes"):
         seven + five
     with pytest.raises(ValueError, match="sizes"):
         seven * five
+
     with pytest.raises(ValueError, match="count"):
         MonomialProfile.from_arrays([0], [7], [[-5]])
 
@@ -206,8 +213,10 @@ def test_sums_and_products_keep_every_root_with_every_length():
             table = {}
             for _ in range(random.randint(0, 4)):
                 fields = tuple(sorted(random.sample(degrees, random.randint(0, 3))))
-                term = JordanSet({field: random.randint(1, field) for field in fields},
-                                 set(random.sample(range(1, 5), random.randint(1, 3))))
+                term = JordanSet(
+                    {field: random.randint(1, field) for field in fields},
+                    set(random.sample(range(1, 5), random.randint(1, 3)))
+                )
                 if fields not in table:
                     table[fields] = set()
                 table[fields].add(term)
@@ -224,7 +233,8 @@ def test_sums_and_products_keep_every_root_with_every_length():
                         expected |= covered_by_term(s * t)
         assert covered(a * b) == expected
 
-        # for each length, the terms over one set of fields are pairwise incomparable
+        # for each length, the terms over one set of fields are pairwise
+        # incomparable
         for terms in (a * b).root_table.values():
             for s, t in itertools.permutations(terms, 2):
                 if s.mults & t.mults:
@@ -249,9 +259,11 @@ def test_an_expression_has_one_form_however_it_is_built():
     assert x ^ y == x + y
     assert x & y == x * y
     assert ~x == x + one
+
     assert hash(x * y + z) == hash(z + y * x)
     assert x != y
     assert x != "x"
+
     # the field tuple a term is given under is not read: its own fields file it
     assert RootExpression({(): {JordanSet({7: 1}, {1})}}) == x
 
@@ -292,6 +304,7 @@ def test_lengths_at_the_edge_of_a_word_give_the_same_expression_either_way():
         assert built == built + zero
         assert hash(built) == hash(built + zero)
         assert built.root_table[(3,)].pop().mults == {length}
+
         up_to = RootExpression({(): {JordanSet({}, range(1, length + 1))}})
         assert up_to == up_to + zero
         assert up_to.upper() == length
@@ -303,6 +316,7 @@ def test_the_terms_of_an_expression_are_copies():
         for term in terms:
             term.roots[3] = 3
             term.mults.add(9)
+
     assert expression == RootExpression({(3,): {JordanSet({3: 1}, {1})}})
     assert expression.upper() == 3
 
@@ -358,6 +372,7 @@ def test_large_profiles_count_and_combine_their_degree_vectors():
     random.seed(40)
     largest = 0
     biggest = 0
+
     for _ in range(25):
         # each leaf three terms over two of the blocks (-1 for the block a
         # term leaves out), so that sums build wide antichains
@@ -366,6 +381,7 @@ def test_large_profiles_count_and_combine_their_degree_vectors():
             blocks = random.sample(range(4), 2)
             rows = [[random.randint(1, 3), random.choice([-1, random.randint(1, 3)])] for _ in range(3)]
             pool.append(MonomialProfile.from_arrays(blocks, [sizes[b] for b in blocks], rows))
+
         for _ in range(random.randint(6, 10)):
             a, b = random.choice(pool), random.choice(pool)
             if random.random() < 0.6:
@@ -378,13 +394,17 @@ def test_large_profiles_count_and_combine_their_degree_vectors():
                     for t in b.terms:
                         expected |= covered(MonomialProfile([s * t]))
                 assert covered(result) == expected
+
+            # the count, summed over the degree vectors listed
             count = 0
             for blocks, d in covered(result):
                 count += math.prod(math.comb(sizes[b], k) for b, k in zip(blocks, d, strict=True))
             assert result.upper() == count
+
             largest = max(largest, len(result))
             biggest = max(biggest, count)
             pool.append(result)
+
     # the programs reach the merge sort of tables of more than 16 rows, and
     # counts past what a 64-bit word holds
     assert largest > 16
@@ -412,12 +432,15 @@ def test_large_expressions_cover_what_their_terms_cover():
 
     random.seed(41)
     longest = 0
+
     for _ in range(25):
         pool = []
         for _ in range(5):
             field = random.choice(degrees)
-            pool.append(RootExpression({(field,): {JordanSet({field: random.randint(1, 2)},
-                                                             set(random.sample(range(1, 151), 2)))}}))
+            pool.append(RootExpression({
+                (field,): {JordanSet({field: random.randint(1, 2)}, set(random.sample(range(1, 151), 2)))}
+            }))
+
         for _ in range(random.randint(5, 9)):
             a, b = random.choice(pool), random.choice(pool)
             if random.random() < 0.6:
@@ -432,12 +455,14 @@ def test_large_expressions_cover_what_their_terms_cover():
                             for t in t_terms:
                                 expected |= covered_by_term(s * t)
                 assert covered(result) == expected
+
             for terms in result.root_table.values():
                 for s, t in itertools.permutations(terms, 2):
                     if s.mults & t.mults:
                         assert any(s.roots[field] > t.roots[field] for field in s.roots)
                 longest = max([longest] + [max(term.mults) for term in terms])
             pool.append(result)
+
     assert longest > 128
 
 
@@ -449,20 +474,28 @@ def test_upper_bounds_the_linear_complexity_of_long_register_sequences():
     # CMPR, the largest bound about 104,000, from twice their bounds.
     random.seed(42)
     np.random.seed(42)
-    cmpr = CMPR([MPR(size, [int(c) for c in galois.primitive_poly(2, size).coeffs[::-1]]) for size in (13, 7, 5, 3)])
+    cmpr = CMPR([
+        MPR(size, [int(c) for c in galois.primitive_poly(2, size).coeffs[::-1]]) for size in (13, 7, 5, 3)
+    ])
     cmpr.generate_chaining(template=arman_template(max_and=2))
     bounds = [expression.upper() for expression in cmpr.root_expressions()]
     cmpr.compile()
-    states = np.array([r._state.copy() for r in FeedbackRegister((1 << cmpr.size) - 1, cmpr).run(2 * max(bounds) + 200)])
+
+    states = np.array([
+        r._state.copy() for r in FeedbackRegister((1 << cmpr.size) - 1, cmpr).run(2 * max(bounds) + 200)
+    ])
     for bit, bound in enumerate(bounds):
         assert berlekamp_massey(states[:, bit])[0] <= bound
 
     random.seed(43)
     np.random.seed(43)
-    cmpr = CMPR([MPR(size, [int(c) for c in galois.primitive_poly(2, size).coeffs[::-1]]) for size in (11, 7, 5)])
+    cmpr = CMPR([
+        MPR(size, [int(c) for c in galois.primitive_poly(2, size).coeffs[::-1]]) for size in (11, 7, 5)
+    ])
     cmpr.generate_chaining(template=arman_template(max_and=2))
     expressions = cmpr.root_expressions()
     cmpr.compile()
+
     outputs = [
         [[0, 22], [1, 11, 2]],
         [[0, 1], [5, 12], [3]],
@@ -471,7 +504,10 @@ def test_upper_bounds_the_linear_complexity_of_long_register_sequences():
     for output in outputs:
         function = XOR(*[AND(*[VAR(b) for b in term]) for term in output])
         bound = function.eval_ANF(expressions).upper()
-        states = np.array([r._state.copy() for r in FeedbackRegister((1 << cmpr.size) - 1, cmpr).run(2 * bound + 200)])
+
+        states = np.array([
+            r._state.copy() for r in FeedbackRegister((1 << cmpr.size) - 1, cmpr).run(2 * bound + 200)
+        ])
         sequence = np.zeros(states.shape[0], np.uint8)
         for term in output:
             sequence ^= np.bitwise_and.reduce(states[:, term], axis=1).astype(np.uint8)

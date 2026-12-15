@@ -327,8 +327,7 @@ class LUEqStore(IndexedEqStore, FilteringEqStore):
         self.solved_for = new_solved_for
         self._extra_constants = new_extra_consts
 
-    def insert_equation(
-        self,
+    def insert_equation(self,
         equation: BooleanFunction | BooleanANF | np.ndarray[tuple[int],np.dtype[np.uint8]],
         identifier: Any = None,
         translate_ANF: bool = True
@@ -336,7 +335,7 @@ class LUEqStore(IndexedEqStore, FilteringEqStore):
         """Insert an equation into the LU store.
 
         The equation will be decomposed, and checked for linear dependence (filtering out
-        informatuion which is redundant, allowing addition but not scaling). Returns whether
+        information which is redundant, allowing addition but not scaling). Returns whether
         or not the equation was successfully added or not (i.e. whether or not it was
         linearly independent). Has variants for both consistent and inconsistent systems.
 
@@ -368,6 +367,7 @@ class LUEqStore(IndexedEqStore, FilteringEqStore):
                     f"Equation store has {self.num_vars} variables, " +
                     f"but the provided ndarray has shape {equation.shape}."
                 )
+
             coef_vector = equation
 
         elif isinstance(equation, (BooleanFunction, BooleanANF)):

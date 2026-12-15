@@ -11,7 +11,7 @@ def SubstitutionEqGenerator(
     feedback_fn: FeedbackFunction,
     output_fn: BooleanFunction | list[BooleanFunction],
     limit: int,
-    anf: bool = False,
+    anf: bool = False
 ) -> Iterator[
     BooleanFunction | BooleanANF |
     list[BooleanFunction] | list[BooleanANF]
@@ -47,7 +47,7 @@ def SubstitutionEqGenerator(
     However, there's actually a surprising number of consequences to this:
 
     - The symbolic equation generator allows you to give initial symbolic expressions (useful for 
-      describing on of the starting state variables in terms of initialization, or replacing known
+      describing one of the starting state variables in terms of initialization, or replacing known
       variables with constants), and works correctly when manipulating symbols. Because the
       substition generator assumes the `t=0` and `t=1` equations in order to work, it doesnt have
       this ability. This can drastically simplify the equations (compared to generating them in full

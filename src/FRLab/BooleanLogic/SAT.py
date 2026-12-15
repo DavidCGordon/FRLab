@@ -13,11 +13,14 @@ emits without changing the function it computes.
 See `docs/architecture/boolean-logic/SAT Encoding.md` for the per-node invariant the walks
 rely on and fusion nodes exploit.
 """
+import logging
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from itertools import chain
 from typing import Any, Self
 
-from pysat.formula import CNF
-from pysat.solvers import Solver
+from pysat.solvers import Solver, SolverNames
 
 from FRLab.Reporting import format_duration, get_logger
 
@@ -27,6 +30,103 @@ from FRLab.BooleanLogic.Gates import AND, OR, XOR
 from FRLab.BooleanLogic.Latex import LatexStyle, LatexTerm
 
 log = get_logger(__name__)
+
+
+# ── the solver ───────────────────────────────────────────────────────────────
+# Every SAT call names a PySAT solver. A call that is given none uses, in this
+# order: the one chosen for the code it runs in (`using_sat_solver`), the one
+# chosen for the process (`set_sat_solver`), the one a library routine prefers
+# for its own calls (`_preferring_sat_solver`), and "cadical195".
+
+#: The solver used when none is chosen: the one we observed to work best on
+#: large instances.
+DEFAULT_SAT_SOLVER = "cadical195"
+
+_process_solver: str | None = None
+_block_solver: ContextVar[str | None] = ContextVar("FRLab_sat_solver", default=None)
+_preferred_solver: ContextVar[str | None] = ContextVar("FRLab_preferred_sat_solver", default=None)
+
+
+def _check_solver_name(solver_name: str) -> None:
+    """Raise unless PySAT has a solver of this name.
+
+    :param solver_name: The name to check.
+    :type solver_name: str
+    :raises ValueError: If PySAT lists no solver under the name.
+    """
+    known = [name for names in vars(SolverNames).values() if isinstance(names, tuple) for name in names]
+    if solver_name not in known:
+        raise ValueError(f"PySAT has no solver named {solver_name!r}; it has {sorted(known)}")
+
+
+def get_sat_solver() -> str:
+    """The solver a SAT call uses when it is given none.
+
+    :return: The name set by `using_sat_solver` for the running code, else by
+        `set_sat_solver`, else "cadical195" (or the solver a library routine
+        prefers for its own calls, such as "minisat22" in chaining generation).
+    :rtype: str
+    """
+    return _block_solver.get() or _process_solver or _preferred_solver.get() or DEFAULT_SAT_SOLVER
+
+
+def set_sat_solver(solver_name: str | None) -> None:
+    """Choose the solver of every SAT call that is given none, from here on.
+
+    The solver decides how long a call takes, never its answer to whether a
+    function is satisfiable or two functions are equal (`sat` may return a
+    different satisfying assignment). "cadical195" is the default because it
+    did best on the large instances we tried; creating one was measured at
+    about 200 microseconds, against about 15 for "minisat22", which is most of
+    the call on a function of a few gates.
+
+    :param solver_name: The name of a PySAT solver, or None to return to the default.
+    :type solver_name: str | None
+    :raises ValueError: If PySAT has no solver of that name.
+    """
+    global _process_solver
+    if solver_name is not None:
+        _check_solver_name(solver_name)
+    _process_solver = solver_name
+
+
+@contextmanager
+def using_sat_solver(solver_name: str) -> Iterator[None]:
+    """Choose the solver of the SAT calls made inside a `with` block.
+
+    Inside the block this takes precedence over `set_sat_solver`; a call that
+    names a solver itself (`f.sat(solver_name=...)`) still uses that one. The
+    choice belongs to the thread or task that entered the block.
+
+    :param solver_name: The name of a PySAT solver.
+    :type solver_name: str
+    :raises ValueError: If PySAT has no solver of that name.
+    """
+    _check_solver_name(solver_name)
+    token = _block_solver.set(solver_name)
+    try:
+        yield
+    finally:
+        _block_solver.reset(token)
+
+
+@contextmanager
+def _preferring_sat_solver(solver_name: str) -> Iterator[None]:
+    """Use a solver inside a `with` block unless the user has chosen one.
+
+    For library routines whose instances differ from the ones the default was
+    chosen on: the chaining templates compare functions of a few gates, where
+    a solver that is quick to create matters more than one that is quick to
+    solve. A choice made with `set_sat_solver` or `using_sat_solver` wins.
+
+    :param solver_name: The name of a PySAT solver.
+    :type solver_name: str
+    """
+    token = _preferred_solver.set(solver_name)
+    try:
+        yield
+    finally:
+        _preferred_solver.reset(token)
 
 
 def tseytin(self,
@@ -92,15 +192,17 @@ def tseytin(self,
         dict[int,int]
         ]
     """
-    clauses: dict[tuple,None]
-    if not prev_clauses: clauses = dict.fromkeys([(1,)])
-    else: clauses = dict.fromkeys([tuple(x) for x in prev_clauses])
+    earlier: list[tuple[int, ...]]
+    if not prev_clauses: earlier = [(1,)]
+    else: earlier = [tuple(x) for x in prev_clauses]
 
     node_labels, variable_labels = self.tseytin_labels(
         prev_node_labels, prev_variable_labels
     )
-    clauses.update(dict.fromkeys(self.tseytin_clauses(node_labels)))
-    return list(clauses.keys()), node_labels, variable_labels
+    # one copy of each clause, in the order first met: the earlier clauses,
+    # then this function's as its nodes emit them
+    clauses = dict.fromkeys(chain(earlier, _emitted_clauses(self, node_labels)))
+    return list(clauses), node_labels, variable_labels
 
 def tseytin_labels(self,
     node_labels: dict[BooleanFunction,list[int]] | None = None,
@@ -139,16 +241,16 @@ def tseytin_labels(self,
     Or equivalently called in a for loop will create a set of labels which covers all functions
     and which reuses variables where appropriate. This is an important part of the `tseytin` function.
     
-    :param prev_node_labels: The Tseytin transform introduces new variables for each gate in the function.
+    :param node_labels: The Tseytin transform introduces new variables for each gate in the function.
         This dict maps every node to the list of variables which are used to encode it, and can be used to
         convert the sat solution back to values in the wires of the circuit, or to impose additional
         conditions based on extra information.
-    :type prev_node_labels: dict[BooleanFunction,list[int]]
-    :param prev_variable_labels: Because the input variables are always supposed to be the same (even
+    :type node_labels: dict[BooleanFunction,list[int]]
+    :param variable_labels: Because the input variables are always supposed to be the same (even
         in different VAR `nodes`), we use this dict to map input variables to the corresponding
         variables in the sat solver. This can be used to convert the sat solution back to a satisfying
         assignment of input variables, or to impose additional conditions based on extra information.
-    :type prev_variable_labels: dict[int,int]
+    :type variable_labels: dict[int,int]
     :return: (Node Labels, Variable Labels)
     :rtype: tuple[
         dict[BooleanFunction,list[int]],
@@ -195,23 +297,45 @@ def tseytin_clauses(self,
     of integers, which represents an OR clause which must be satisfied (CNF). Negative integers
     represent the negation of a variable.
 
-    :param node_labels: The Tseytin transform introduces new variables for each gate in the function.
+    :param label_map: The Tseytin transform introduces new variables for each gate in the function.
         This dict maps every node to the list of variables which are used to encode it, and can be used to
         convert the sat solution back to values in the wires of the circuit, or to impose additional
         conditions based on extra information.
-    :type node_labels: dict[BooleanFunction,list[int]]
+    :type label_map: dict[BooleanFunction,list[int]]
     :return: clauses which encode the given function for a sat solver.
-    :rtype: list[tuple[int, ...]],
+    :rtype: list[tuple[int, ...]]
     """
-    # distinct nodes can emit the same clause (two CONSTs pinning one literal);
-    # the dict keeps one copy of each, in the order they were first emitted
-    clauses: dict[tuple,None] = {}
-    for node in self.postorder():
-        clauses.update(dict.fromkeys(node._tseytin_clauses(label_map)))
-    return list(clauses.keys())
+    # a clause can be emitted more than once (AND(x, x) writes `x or not out`
+    # for each argument); the dict keeps one copy of each, in the order they
+    # were first emitted
+    return list(dict.fromkeys(_emitted_clauses(self, label_map)))
+
+def _emitted_clauses(
+    function: BooleanFunction,
+    label_map: dict[BooleanFunction, list[int]]
+) -> list[tuple[int, ...]]:
+    """Every clause the nodes of a function emit, in post-order, repeats included.
+
+    The walk behind `tseytin_clauses` and `tseytin`, which each remove the
+    repeats once, over everything they return: collecting into one list and
+    removing repeats at the end costs one hash per clause, where removing them
+    node by node built a dict for every node.
+
+    :param function: The function whose nodes emit.
+    :type function: BooleanFunction
+    :param label_map: Wires for every node of the function.
+    :type label_map: dict[BooleanFunction, list[int]]
+    :return: The clauses, in the order emitted.
+    :rtype: list[tuple[int, ...]]
+    """
+    emitted: list[tuple[int, ...]] = []
+    extend = emitted.extend
+    for node in function.postorder():
+        extend(node._tseytin_clauses(label_map))
+    return emitted
 
 def satisfiable(self,
-    solver_name: str = "cadical195",
+    solver_name: str | None = None,
 ) -> dict[int,bool] | None:
     """Solve the SAT problem for a given BooleanFunction
 
@@ -224,26 +348,38 @@ def satisfiable(self,
     details of the encoding. 
 
     :param solver_name: A string giving the name of a sat solver provided by PySAT
-        which will be used as the solver, defaults to "cadical195", which we observed
-        to work well experimentally.
-    :type solver_name: str, optional
+        which will be used as the solver. Defaults to None: the solver chosen with
+        `set_sat_solver` or `using_sat_solver`, and "cadical195", which we observed
+        to work well experimentally, if none was.
+    :type solver_name: str | None, optional
 
     :return: if the function is unsatisfiable, return None. otherwise, returns a dictionary
         which maps variables to their boolean values in a satisfying assignment. Any variables 
         which don't appear in the dict are "don't care" .
     :rtype: dict[int,bool] | None
     """
+    if solver_name is None:
+        solver_name = get_sat_solver()
+
     clauses, node_map, var_map = self.tseytin()
     clauses += [(node_map[self][-1],)]
     log.debug("Tseytin encoding: %d variables, %d clauses", node_map[self][-1] + 1, len(clauses))
 
-    cnf = CNF(from_clauses=clauses)
-    with Solver(name = solver_name, bootstrap_with=cnf, use_timer=True) as solver:
+    # The solver reads the clauses as they are. They are not wrapped in a
+    # pysat `CNF`: making one copies the clauses and records its variables in a
+    # list pysat keeps for the whole process and sorts again on each addition
+    # (`Formula._vpool`), so every call would be slower than the one before.
+    with Solver(name = solver_name, bootstrap_with=clauses, use_timer=True) as solver:
         satisfiable = solver.solve()
         assignments: Any = solver.get_model()
-    solve_time = solver.time()   # None when the solver kept no timer
-    log.debug("SAT solve (%s): %s", solver_name,
-              "untimed" if solve_time is None else format_duration(solve_time))
+
+    if log.logger.isEnabledFor(logging.DEBUG):
+        # None when the solver kept no timer
+        solve_time = solver.time()
+        log.debug(
+            "SAT solve (%s): %s", solver_name,
+            "untimed" if solve_time is None else format_duration(solve_time)
+        )
 
     if satisfiable:
         return {k: (assignments[v-1]>0) for k,v in var_map.items()}
@@ -251,7 +387,7 @@ def satisfiable(self,
         return None
 
 def enumerate_models(self,
-    solver_name: str = 'cadical195',
+    solver_name: str | None = None,
 ) -> Iterator[dict[int,bool]]:
     """Enumerate solutions to the SAT problem for a given BooleanFunction
 
@@ -267,21 +403,29 @@ def enumerate_models(self,
     a much simpler interface, abstracting away details of the encoding. 
 
     :param solver_name: A string giving the name of a sat solver provided by PySAT
-        which will be used as the solver, defaults to "cadical195", which we observed
-        to work well experimentally.
-    :type solver_name: str, optional
+        which will be used as the solver. Defaults to None: the solver chosen with
+        `set_sat_solver` or `using_sat_solver`, and "cadical195", which we observed
+        to work well experimentally, if none was.
+    :type solver_name: str | None, optional
 
-    :return: if the function is unsatisfiable, return None. otherwise, on each iteration,
-        return a dictionary which maps variables to their boolean values in a satisfying 
+    :return: if the function is unsatisfiable, yield nothing. otherwise, on each iteration,
+        yield a dictionary which maps variables to their boolean values in a satisfying 
         assignment. Any variables which don't appear in the dict are "don't care".
-    :rtype: dict[int,bool] | None
+    :rtype: Iterator[dict[int,bool]]
     """
+    if solver_name is None:
+        solver_name = get_sat_solver()
+
     clauses, node_map, var_map = self.tseytin()
     clauses += [(node_map[self][-1],)]
-    cnf = CNF(from_clauses=clauses)
-    log.debug("Tseytin encoding: %d variables, %d clauses", cnf.nv, len(cnf.clauses))
+    if log.logger.isEnabledFor(logging.DEBUG):
+        # the highest wire any clause mentions
+        num_variables = max(abs(literal) for clause in clauses for literal in clause)
+        log.debug("Tseytin encoding: %d variables, %d clauses", num_variables, len(clauses))
 
-    with Solver(name = solver_name, bootstrap_with=cnf, use_timer=True) as solver:
+    # the clauses go to the solver as they are, not through a pysat `CNF`
+    # (see `satisfiable`)
+    with Solver(name = solver_name, bootstrap_with=clauses, use_timer=True) as solver:
         for assignment in solver.enum_models(): # type: ignore (this is from bad typing in pysat)
             yield {k: (assignment[v-1]>0) for k,v in var_map.items()}
 
@@ -296,6 +440,10 @@ def functionally_equivalent(self,
     and any one is an input on which they differ. The comparison is semantic,
     not structural. Deciding it is coNP-complete in general, so for large
     functions it may be expensive.
+
+    The answer does not depend on the solver; the time does. The solver is
+    the one `get_sat_solver` names: the one chosen with `set_sat_solver` or
+    `using_sat_solver`, "cadical195" if none was.
 
     :param other: The function to compare against.
     :type other: BooleanFunction
@@ -684,7 +832,7 @@ class _TseytinFuse(BooleanFunction):
         :return: The next unused solver variable after this node's claim.
         :rtype: int
         """
-        node_labels[self] = [next_idx + i for i in range(len(self._own_wires))]
+        node_labels[self] = list(range(next_idx, next_idx + len(self._own_wires)))
         return next_idx + len(self._own_wires)
 
     def _tseytin_clauses(

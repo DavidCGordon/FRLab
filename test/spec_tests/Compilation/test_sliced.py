@@ -42,6 +42,7 @@ def test_width_converts_the_first_bits_only():
     # a function of fewer bits than the register reads a prefix of its blocks
     states = np.random.default_rng(1).integers(0, 2, (70, 8), dtype=np.uint8)
     blocks = Sliced.to_blocks(states, 1, width=5)
+
     assert blocks.shape == (2, 5, 1)
     assert np.array_equal(Sliced.from_blocks(blocks, 70), states[:, :5])
 
@@ -57,11 +58,15 @@ def test_sliced_states_read_as_their_matrix():
     assert states[3].tolist() == matrix[3].tolist()
     assert states[4, 5] == matrix[4, 5]
     assert [row.tolist() for row in states] == matrix.tolist()
-    # numpy functions, operators and the rest of the array interface see the matrix
+
+    # numpy functions, operators and the rest of the array interface see the
+    # matrix
     assert np.array_equal(states ^ 1, matrix ^ 1)
     assert (states == matrix).all()
     assert states.sum() == matrix.sum()
     assert states.T.shape == (9, 700)
+
+    # a copy is a plain array, and writing it leaves the states as they were
     copied = states.copy()
     copied[0, 0] ^= 1
     assert type(copied) is np.ndarray

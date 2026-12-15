@@ -52,8 +52,8 @@ $`\operatorname{rev}_n`$ only when converting to and from `_state`. Either way
 the strategy is cell-exact, since $`\operatorname{rev}_n`$ is a bijection. For
 $`n > 64`$ the addition carries across words.
 
-**As implemented**, neither: a bit reversal has no instruction on x86, and two
-per clock made the counter's period search take 4.1 ns a clock. Adding 1 with
+**As implemented**, neither: a bit reversal has no instruction on x86, and with
+two per clock the counter's period search measured 4.1 ns a clock. Adding 1 with
 bit $`n-1`$ least significant turns the run of ones at the top of $`w`$ to zeros
 and the highest zero below them to one, so every bit from the highest zero of
 $`w`$ up flips. With $`z = (\lnot w \wedge (2^n - 1)) \vee 1`$ and $`h`$ the
@@ -65,7 +65,8 @@ w' = w \oplus \bigl(-h \wedge (2^n - 1)\bigr),
 
 $`-h`$ having every bit from $`h`$'s up set. The $`\vee 1`$ changes $`h`$ only
 when $`w`$ is all ones, which must flip every bit (to 0), or when its only zero
-is bit 0, which flips every bit too. This took 1.1 ns a clock
+is bit 0, which flips every bit too. This measured 1.06 ns a clock on
+`tfunction_24`
 ([Measurements](Measurements.md#the-period-on-the-packed-layout)).
 
 **Example.** $`n = 3`$ and state `[0,1,1]`: $`w = 110_2`$, $`N = \operatorname{rev}_3(w) = 011_2 = 3`$,

@@ -87,8 +87,9 @@ def shared_structure():
 
     def run():
         restored = parse_JSON(json.loads(json.dumps(generate_JSON(*functions))))
-        # A node the originals shared is one object in the copies too: as many
-        # distinct AND nodes come back as went in.
+
+        # a node the originals shared is one object in the copies too: as many
+        # distinct AND nodes come back as went in
         nodes = {id(arg) for function in restored for arg in function.args if isinstance(arg, AND)}
         originals = {id(arg) for function in functions for arg in function.args if isinstance(arg, AND)}
         assert len(nodes) == len(originals)

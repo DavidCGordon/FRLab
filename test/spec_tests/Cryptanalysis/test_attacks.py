@@ -245,10 +245,15 @@ def test_faa_recovers_with_a_true_annihilator(use_profiles):
 # phase therefore checks the relation against further random states.
 
 @pytest.mark.slow
-@pytest.mark.parametrize(("chain_seed", "use_profiles", "random_seed"), [(2, True, 23), (5, False, 1)],
-                         ids=["profile-path", "dynamic-path"])
-def test_faa_recovers_the_state_when_its_first_random_state_is_on_a_short_cycle(chain_seed, use_profiles,
-                                                                                 random_seed):
+@pytest.mark.parametrize(
+    ("chain_seed", "use_profiles", "random_seed"), [(2, True, 23), (5, False, 1)],
+    ids=["profile-path", "dynamic-path"]
+)
+def test_faa_recovers_the_state_when_its_first_random_state_is_on_a_short_cycle(
+    chain_seed,
+    use_profiles,
+    random_seed
+):
     """With random seeded as below, the first state FAA fits its relation to
     is on a 127-cycle, whose sequence's relation the target's sequence breaks.
     The relation the offline phase keeps must hold for the target anyway."""
@@ -258,6 +263,7 @@ def test_faa_recovers_the_state_when_its_first_random_state_is_on_a_short_cycle(
     cmpr.generate_chaining(template=arman_template(max_and=2))
     output_fn = XOR(AND(VAR(0), VAR(1)), VAR(2))
     g, h = VAR(0), AND(output_fn, VAR(0)).translate_ANF()
+
     # The premise: the offline phase's first random draw is this state, on a
     # cycle shorter than the 889 of the register's long cycle.
     random.seed(random_seed)
@@ -268,6 +274,7 @@ def test_faa_recovers_the_state_when_its_first_random_state_is_on_a_short_cycle(
     attack_data = FAA_offline(cmpr, g, h, 0, 4, _TIME_LIMIT, **_offline_path(cmpr, use_profiles))
     # The full relation: 189 or 190 long, not the 99 or 100 of a short cycle.
     assert len(attack_data.linear_relation) >= 189
+
     keystream = _keystream(cmpr, output_fn, attack_data.keystream_needed)
     recovered = FAA_online(cmpr, output_fn, keystream, attack_data)
 
@@ -307,7 +314,8 @@ def test_a_relation_at_the_profile_s_bound_is_kept_from_one_state():
     def sequences(states, count):
         calls.append(len(states))
         # s_n = s_(n-3) + s_(n-5), connection polynomial 1 + x^3 + x^5, the
-        # reciprocal of the primitive 1 + x^2 + x^5: an m-sequence, linear complexity 5
+        # reciprocal of the primitive 1 + x^2 + x^5: an m-sequence, linear
+        # complexity 5
         bits = [1, 0, 0, 0, 0]
         while len(bits) < count:
             bits.append(bits[-3] ^ bits[-5])
@@ -337,6 +345,27 @@ def test_without_a_bound_the_sequences_lengthen_until_the_relation_is_stable():
     assert list(relation) == [1, 0, 1]
 
 
+def test_without_a_bound_a_register_is_fitted_on_twice_its_number_of_states():
+    random.seed(5)
+    counts = []
+
+    # a 10-bit register whose 1,024 states form one cycle, read by a function
+    # that is 1 on one of them: the sequence is 1 once in every 1,024 terms,
+    # and its minimal relation is x^1024 + 1. Its first 1,024 terms, a one and
+    # then zeros, satisfy a relation of length 1, so the fit needs 2 * 2^10
+    # terms, which bound the linear complexity of any 10-bit register's sequence
+    def sequences(states, count):
+        counts.append(count)
+        return np.array([[int(i % 1024 == 0) for i in range(count)]] * len(states), dtype=np.uint8)
+
+    complexity, relation = fast_algebraic_attack._linear_relation(10, sequences)
+
+    # one draw, of 2 * 2^10 terms: no longer fit could differ from it
+    assert counts == [2048]
+    assert complexity == 1024
+    assert list(relation) == [1] + [0] * 1023 + [1]
+
+
 # ── initialization rounds ────────────────────────────────────────────────────
 # With init_rounds = r, the offline phase keeps no equation for the first r
 # clocks: row i of its equations is the one at clock r + i. Every attack takes
@@ -347,10 +376,15 @@ def test_without_a_bound_the_sequences_lengthen_until_the_relation_is_stable():
 @_PATHS
 @pytest.mark.parametrize("attack", ["NAA", "RAA", "FAA"])
 @pytest.mark.parametrize("init_rounds", [1, 5])
-def test_every_attack_recovers_the_state_after_initialization_rounds(attack, init_rounds, use_profiles):
+def test_every_attack_recovers_the_state_after_initialization_rounds(
+    attack,
+    init_rounds,
+    use_profiles
+):
     cmpr, output_fn = _target()
     path = _offline_path(cmpr, use_profiles)
     random.seed(1)
+
     if attack == "NAA":
         attack_data = NAA_offline(cmpr, output_fn, init_rounds, _TIME_LIMIT, **path)
         online = NAA_online
@@ -361,8 +395,11 @@ def test_every_attack_recovers_the_state_after_initialization_rounds(attack, ini
         online = RAA_online
     else:
         g = VAR(0)
-        attack_data = FAA_offline(cmpr, g, AND(output_fn, g).translate_ANF(), init_rounds, 4, _TIME_LIMIT, **path)
+        attack_data = FAA_offline(
+            cmpr, g, AND(output_fn, g).translate_ANF(), init_rounds, 4, _TIME_LIMIT, **path
+        )
         online = FAA_online
+
     keystream = _keystream(cmpr, output_fn, attack_data.keystream_needed)
 
     recovered = online(cmpr, output_fn, keystream, attack_data)

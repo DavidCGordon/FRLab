@@ -134,27 +134,36 @@ boolean_function_type = BooleanFunctionType()
 
 
 @typeof_impl.register(CompiledUpdate)
-def _typeof_update(handle: CompiledUpdate, context: object) -> CompiledUpdateType:
+def _typeof_update(
+    handle: CompiledUpdate,
+    context: object
+) -> CompiledUpdateType:
     return compiled_update_type
 
 
 @typeof_impl.register(CompiledFunction)
-def _typeof_function(handle: CompiledFunction, context: object) -> CompiledFunctionType:
+def _typeof_function(
+    handle: CompiledFunction,
+    context: object
+) -> CompiledFunctionType:
     return compiled_function_type
 
 
 @typeof_impl.register(BooleanFunction)
-def _typeof_boolean_function(function: BooleanFunction, context: object) -> BooleanFunctionType:
+def _typeof_boolean_function(
+    function: BooleanFunction,
+    context: object
+) -> BooleanFunctionType:
     return boolean_function_type
 
 
-# A handle is its kernel's address and the length of the states it reads: an
+# a handle is its kernel's address and the length of the states it reads: an
 # update reads and writes `size` bits, and a function reads the first `width`.
-# A function also carries its bit-sliced kernel, for a batch register, and the
+# a function also carries its bit-sliced kernel, for a batch register, and the
 # words in a block that kernel was compiled for, and its kernel on the packed
-# layout, for a register held packed: each 0 when it has none.
+# layout, for a register held packed: each 0 when it has none
 # (numba's struct fields may not start with an underscore, so the Python
-# attribute `_address` becomes the field `address`.)
+# attribute `_address` becomes the field `address`)
 @register_model(CompiledUpdateType)
 class _UpdateModel(models.StructModel):
     def __init__(self, dmm, fe_type):
@@ -164,13 +173,18 @@ class _UpdateModel(models.StructModel):
 @register_model(CompiledFunctionType)
 class _FunctionModel(models.StructModel):
     def __init__(self, dmm, fe_type):
-        super().__init__(dmm, fe_type, [("address", types.intp), ("width", types.intp),
-                                        ("sliced", types.intp), ("sliced_words", types.intp),
-                                        ("packed", types.intp)])
+        super().__init__(
+            dmm, fe_type,
+            [
+                ("address", types.intp), ("width", types.intp),
+                ("sliced", types.intp), ("sliced_words", types.intp),
+                ("packed", types.intp)
+            ]
+        )
 
 
-# A Boolean function is held as its compiled function, in the same struct, so
-# that its `eval` is the compiled function's call.
+# a Boolean function is held as its compiled function, in the same struct, so
+# that its `eval` is the compiled function's call
 register_model(BooleanFunctionType)(_FunctionModel)
 
 
@@ -189,7 +203,9 @@ def _function_parts(handle: CompiledFunction) -> tuple[int, int, int, int, int]:
     return handle._address, handle.width, sliced, words, handle._packed_kernel
 
 
-def _boolean_function_parts(function: BooleanFunction) -> tuple[int, int, int, int, int]:
+def _boolean_function_parts(
+    function: BooleanFunction
+) -> tuple[int, int, int, int, int]:
     """What numba holds of a Boolean function: the parts of its compiled function, compiled now if it has none.
 
     `eval` needs no compiling in Python, so none is asked for here: a function
@@ -207,16 +223,26 @@ def _update_parts(handle: CompiledUpdate) -> tuple[int, int]:
     return handle._address, handle.size
 
 
-def _unbox_handle(typ, obj, c, parts: Callable, fields: list[str]) -> NativeValue:
+def _unbox_handle(
+    typ,
+    obj,
+    c,
+    parts: Callable,
+    fields: list[str]
+) -> NativeValue:
     """Copy the fields of a handle out of the Python object, as the tuple `parts(obj)` gives them."""
     handle = cgutils.create_struct_proxy(typ)(c.context, c.builder)
+
+    # call `parts(obj)` from the compiled code
     parts_function = c.pyapi.unserialize(c.pyapi.serialize_object(parts))
     values = c.pyapi.call_function_objargs(parts_function, [obj])
+
     with cgutils.if_likely(c.builder, cgutils.is_not_null(c.builder, values)):
         # the tuple's items are borrowed, and plain integers
         for position, field in enumerate(fields):
             setattr(handle, field, c.unbox(types.intp, c.pyapi.tuple_getitem(values, position)).value)
         c.pyapi.decref(values)
+
     return NativeValue(handle._getvalue(), is_error=c.pyapi.c_api_error())
 
 
@@ -229,13 +255,17 @@ def _unbox_update(typ, obj, c):
 def _unbox_function(typ, obj, c):
     # the bit-sliced kernel is compiled here, the first time the handle
     # enters numba: about as long as the kernel itself took
-    return _unbox_handle(typ, obj, c, _function_parts, ["address", "width", "sliced", "sliced_words", "packed"])
+    return _unbox_handle(
+        typ, obj, c, _function_parts, ["address", "width", "sliced", "sliced_words", "packed"]
+    )
 
 
 @unbox(BooleanFunctionType)
 def _unbox_boolean_function(typ, obj, c):
-    return _unbox_handle(typ, obj, c, _boolean_function_parts,
-                         ["address", "width", "sliced", "sliced_words", "packed"])
+    return _unbox_handle(
+        typ, obj, c, _boolean_function_parts,
+        ["address", "width", "sliced", "sliced_words", "packed"]
+    )
 
 
 # ── Typing the calls ────────────────────────────────────────────────────────
@@ -256,18 +286,26 @@ def _omitted(out) -> bool:
 
 def _require_states(state) -> None:
     if not isinstance(state, types.Array) or state.dtype != types.uint8 or state.ndim not in (1, 2):
-        raise TypingError("a compiled handle takes a uint8 array of one state (one dimension) "
-                          f"or a batch of states, one per row (two dimensions), not {state}")
+        raise TypingError(
+            "a compiled handle takes a uint8 array of one state (one dimension) "
+            f"or a batch of states, one per row (two dimensions), not {state}"
+        )
 
 
-def _require_out(out, ndim: int) -> None:
+def _require_out(
+    out,
+    ndim: int
+) -> None:
     if not isinstance(out, types.Array) or out.dtype != types.uint8 or out.ndim != ndim:
         raise TypingError(f"out must be a {ndim}-dimensional uint8 array, not {out}")
     if out.layout != "C":
         raise TypingError("out must be C-contiguous: the kernel writes its result as one block of bytes")
 
 
-def _update_result(state, out) -> types.Type:
+def _update_result(
+    state,
+    out
+) -> types.Type:
     """An update returns a state for a state, and a batch for a batch: `out` if given."""
     _require_states(state)
     if _omitted(out):
@@ -276,7 +314,10 @@ def _update_result(state, out) -> types.Type:
     return out
 
 
-def _function_result(state, out) -> types.Type:
+def _function_result(
+    state,
+    out
+) -> types.Type:
     """A function returns one bit for a state, and one bit per row for a batch: `out` if given.
 
     A register, or a state `run` yields, stands for its state, or its batch
@@ -288,22 +329,29 @@ def _function_result(state, out) -> types.Type:
             if not _omitted(out):
                 raise TypingError("out is only for a batch of states")
             return types.int64
+
         if _omitted(out):
             return types.Array(types.uint8, 1, "C")
         _require_out(out, 1)
         return out
+
+    # an array: one state, or a batch of them
     _require_states(state)
     if state.ndim == 1:
         if not _omitted(out):
             raise TypingError("out is only for a batch of states")
         return types.int64
+
     if _omitted(out):
         return types.Array(types.uint8, 1, "C")
     _require_out(out, 1)
     return out
 
 
-def _register_call_typing(handle_type: type, result: Callable) -> None:
+def _register_call_typing(
+    handle_type: type,
+    result: Callable
+) -> None:
     """Type `__call__` on `handle_type`, with `result` giving the type of its result."""
 
     @infer_getattr
@@ -331,35 +379,54 @@ class _BooleanFunctionAttributes(AttributeTemplate):
         # as in Python, `eval(array)`: one state, a value per variable
         if len(args) + len(kws) != 1 or (kws and "array" not in kws):
             return None
+
         state = args[0] if args else kws["array"]
         if isinstance(state, RegisterLikeType):
             if state.batch:
-                raise TypingError("eval reads one state: a batch's values are the compiled function's call, "
-                                  "f.compile()(reg)")
+                raise TypingError(
+                    "eval reads one state: a batch's values are the compiled function's call, "
+                    "f.compile()(reg)"
+                )
             return signature(types.int64, state)
+
         if isinstance(state, (types.Array, types.List)) and getattr(state, "ndim", 1) == 1 \
                 and isinstance(state.dtype, (types.Integer, types.Boolean)):
             return signature(types.int64, state)
-        raise TypingError(f"eval in numba takes a register, or one state as a one-dimensional "
-                          f"array or list of bits, not {state}")
+
+        raise TypingError(
+            f"eval in numba takes a register, or one state as a one-dimensional "
+            f"array or list of bits, not {state}"
+        )
 
 
 # ── Code for a call on one state ────────────────────────────────────────────
 
-def _raise_if(context, builder: ir.IRBuilder, condition: ir.Value, message: str) -> None:
+def _raise_if(
+    context,
+    builder: ir.IRBuilder,
+    condition: ir.Value,
+    message: str
+) -> None:
     """Emit: if `condition`, raise `ValueError(message)` from the calling function."""
     with cgutils.if_unlikely(builder, condition):
         context.call_conv.return_user_exc(builder, ValueError, (message,))
 
 
-def _emit_overlap(builder: ir.IRBuilder, a, b) -> ir.Value:
+def _emit_overlap(
+    builder: ir.IRBuilder,
+    a,
+    b
+) -> ir.Value:
     """Emit whether two `uint8` arrays share any byte: whether their byte ranges intersect."""
     a_start = builder.ptrtoint(a.data, a.nitems.type)
     b_start = builder.ptrtoint(b.data, b.nitems.type)
     a_end = builder.add(a_start, a.nitems)
     b_end = builder.add(b_start, b.nitems)
-    return builder.and_(builder.icmp_unsigned("<", a_start, b_end),
-                        builder.icmp_unsigned("<", b_start, a_end))
+
+    return builder.and_(
+        builder.icmp_unsigned("<", a_start, b_end),
+        builder.icmp_unsigned("<", b_start, a_end)
+    )
 
 
 def _emit_next_state_into(context, builder, sig, args):
@@ -369,8 +436,10 @@ def _emit_next_state_into(context, builder, sig, args):
     state = context.make_array(state_type)(context, builder, value=args[1])
     out = context.make_array(out_type)(context, builder, value=args[2])
 
-    wrong_length = builder.or_(builder.icmp_signed("!=", state.nitems, handle.size),
-                               builder.icmp_signed("!=", out.nitems, handle.size))
+    wrong_length = builder.or_(
+        builder.icmp_signed("!=", state.nitems, handle.size),
+        builder.icmp_signed("!=", out.nitems, handle.size)
+    )
     _raise_if(context, builder, wrong_length, "the state's or out's length is not the register's size")
     _raise_if(context, builder, _emit_overlap(builder, state, out), "out must not overlap the input")
 
@@ -401,6 +470,7 @@ def _emit_register_value(context, builder, sig, args):
 
     if register_type.layout != PACKED:
         return builder.zext(emit_kernel_call(builder, handle.address, [current], returns_bit=True), _INT)
+
     # a packed state is read by the function's packed kernel, or, if it has
     # none (the numba backend), copied out a bit at a time for its byte kernel
     has_packed = builder.icmp_signed("!=", handle.packed, ir.Constant(handle.packed.type, 0))
@@ -413,6 +483,8 @@ def _emit_register_value(context, builder, sig, args):
             by_bytes_sig = signature(types.int64, handle_type, register_type)
             from_bytes = _compile_into_caller(context, builder, _value_by_bytes, by_bytes_sig, args[:2])
             bytes_block = builder.block
+
+    # the value from whichever branch ran
     value = builder.phi(from_packed.type)
     value.add_incoming(from_packed, packed_block)
     value.add_incoming(from_bytes, bytes_block)
@@ -446,6 +518,7 @@ def _next_states_into(handle, state, out=None):
         raise ValueError("out does not have the shape of the batch of states")
     if Drivers.overlap(state, out):
         raise ValueError("out must not overlap the input")
+
     Drivers.step_rows(handle.address, handle.size, state, out)
     return out
 
@@ -457,6 +530,7 @@ def _values_into(handle, state, out=None):
         raise ValueError("out does not have one entry per state")
     if Drivers.overlap(state, out):
         raise ValueError("out must not overlap the input")
+
     Drivers.evaluate_rows(handle.address, handle.width, state, out)
     return out
 
@@ -489,15 +563,18 @@ def _batch_values_into(handle, register, out=None):
         raise ValueError("the states are shorter than the highest bit the function reads")
     if out.shape[0] != rows:
         raise ValueError("out does not have one entry per state")
+
     group_bytes = 8 * size * words
     start = out.ctypes.data
     if start < blocks + groups * group_bytes and blocks < start + out.shape[0]:
         raise ValueError("out must not overlap the input")
+
     if handle.sliced == 0 or handle.sliced_words != words:
         # no bit-sliced kernel (the numba backend): one call per state
         for j in range(rows):
             out[j] = handle(register[j])
         return out
+
     # the bit-sliced kernel computes the values of a group's states as one
     # block, converted out of the bit-sliced layout as Python's call does
     values = np.empty((1, words), np.uint64)
@@ -506,6 +583,7 @@ def _batch_values_into(handle, register, out=None):
     for g in range(groups):
         Drivers.call_at(handle.sliced, blocks + g * group_bytes, values)
         unpack_group(values, g * lanes, min(lanes, rows - g * lanes), column)
+
     return out
 
 
@@ -514,6 +592,7 @@ def _compile_into_caller(context, builder, implementation, sig, args):
     flags = Flags()
     flags.nrt = True
     flags.forceinline = True
+
     compiled = context.compile_subroutine(builder, implementation, sig, flags=flags)
     return context.call_internal(builder, compiled.fndesc, sig, args)
 
@@ -527,6 +606,7 @@ def _compile_into_caller(context, builder, implementation, sig, args):
 def _lower_update_call(context, builder, sig, args):
     state_type = sig.args[1]
     out_given = len(sig.args) > 2 and not _omitted(sig.args[2])
+
     if state_type.layout != "C":
         implementation = _copy_then_call
     elif state_type.ndim == 1 and out_given:
@@ -537,6 +617,7 @@ def _lower_update_call(context, builder, sig, args):
         implementation = _next_states_into
     else:
         implementation = _next_states
+
     return _compile_into_caller(context, builder, implementation, sig, args)
 
 
@@ -544,6 +625,7 @@ def _lower_update_call(context, builder, sig, args):
 def _lower_function_call(context, builder, sig, args):
     state_type = sig.args[1]
     out_given = len(sig.args) > 2 and not _omitted(sig.args[2])
+
     if isinstance(state_type, RegisterLikeType):
         if not state_type.batch:
             return _emit_register_value(context, builder, sig, args)
@@ -556,6 +638,7 @@ def _lower_function_call(context, builder, sig, args):
         implementation = _values_into
     else:
         implementation = _values
+
     return _compile_into_caller(context, builder, implementation, sig, args)
 
 
@@ -564,6 +647,7 @@ def _lower_eval(context, builder, sig, args):
     # the function is held as its compiled function, and evaluated by it
     state_type = sig.args[1]
     call = signature(sig.return_type, compiled_function_type, state_type)
+
     if isinstance(state_type, RegisterLikeType):
         return _emit_register_value(context, builder, call, args)
     if isinstance(state_type, types.Array) and state_type.dtype == types.uint8 and state_type.layout == "C":

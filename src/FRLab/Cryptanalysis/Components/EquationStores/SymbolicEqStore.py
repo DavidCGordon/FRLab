@@ -34,11 +34,10 @@ class SymbolicEqStore(IndexedEqStore):
     def _expand_storage(self):
         """No-op — symbolic storage (list) grows naturally."""
 
-    def insert_equation(
-        self,
+    def insert_equation(self,
         equation: BooleanFunction | BooleanANF | np.ndarray[tuple[int], np.dtype[np.uint8]],
         identifier: Any = None,
-        translate_ANF: bool = True,
+        translate_ANF: bool = True
     ):
         """Insert an equation into the symbolic bag.
 
@@ -64,6 +63,7 @@ class SymbolicEqStore(IndexedEqStore):
                     f"Equation store has {self.num_vars} variables, "
                     + f"but the provided ndarray has shape {equation.shape}."
                 )
+
             anf = coef_vector_to_anf(equation, self.idx_to_comb)
 
         elif isinstance(equation, BooleanANF):

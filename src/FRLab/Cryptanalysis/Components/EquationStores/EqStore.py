@@ -40,8 +40,7 @@ class EqStore(IndexedEqStore):
         )
         self.equations = new_equations
 
-    def insert_equation(
-        self,
+    def insert_equation(self,
         equation: BooleanFunction | BooleanANF | np.ndarray[tuple[int], np.dtype[np.uint8]],
         identifier: Any = None,
         translate_ANF: bool = True
@@ -57,6 +56,7 @@ class EqStore(IndexedEqStore):
                     f"Equation store has {self.num_vars} variables, " +
                     f"but the provided ndarray has shape {equation.shape}."
                 )
+
             coef_vector = equation
 
         elif isinstance(equation, (BooleanFunction, BooleanANF)):
@@ -69,6 +69,7 @@ class EqStore(IndexedEqStore):
                 f"Equation must be a BooleanFunction, BooleanANF or ndarray, not {type(equation)}."
             )
 
+        # full: double the rows
         if self.num_eqs == self.equations.shape[0]:
             new_equations = np.zeros([
                 self.equations.shape[0] * 2,

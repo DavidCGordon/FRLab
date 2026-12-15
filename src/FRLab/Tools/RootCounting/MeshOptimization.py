@@ -12,7 +12,11 @@ from FRLab.Tools.RootCounting.RootExpression import RootExpression
 i32 = nb_types.int32
 
 # use the iterator and convert output to a RE
-def re_compute_single_mesh(sizes,degrees,locked_list: list | None = None):
+def re_compute_single_mesh(
+    sizes,
+    degrees,
+    locked_list: list | None = None
+):
     deg_arr = np.array(degrees, dtype='int32')
     size_arr = np.array(sizes, dtype='int32')
     if not locked_list:
@@ -37,11 +41,13 @@ def re_compute_single_mesh(sizes,degrees,locked_list: list | None = None):
             if count != 0 and size != 0:
                 field.append(size)
                 counts.append(count)
+
         # a vector whose weight lies only in locked blocks has no roots: an
         # empty field here would otherwise read as the root 1, which only a
         # constant in the chaining can supply (added by the caller)
         if not field:
             continue
+
         field_tuple = tuple(sorted(field))
         js = JordanSet({k:min(k,v) for k,v, in zip(field,counts)}, {1})
 
@@ -102,8 +108,9 @@ def _re_mesh_iterator(sizes, degrees, locked_list):
         # return condition
         max_depth_reached = (depth == len(degrees)-1)
         no_more_trades = (arr[depth][block] == 0)
-        #end_saturated = np.all((arr[depth] > sizes)[:block])
-        if max_depth_reached or no_more_trades: # or end_saturated:
+        # end_saturated = np.all((arr[depth] > sizes)[:block])
+        # or end_saturated:
+        if max_depth_reached or no_more_trades:
             depth -= 1
             continue
 
@@ -111,7 +118,6 @@ def _re_mesh_iterator(sizes, degrees, locked_list):
         num_traded = max(1, arr[depth][block] - sizes[block])
         arr[depth][block] -= num_traded
         arr[depth][block-1] += num_traded * degrees[block]
-
 
         # yield before moving down tree (pre-order)
         row = arr[depth]
@@ -153,15 +159,12 @@ def _re_mesh_iterator(sizes, degrees, locked_list):
                         fillable_space = True
                         break
 
-
         if leftmost_assignment and not fillable_space:
             yield row
-
 
         # recurse down tree
         arr[depth + 1] = arr[depth]
         depth += 1
-
 
 
 # every vector the iterator yields, in order, one per row
@@ -172,6 +175,7 @@ def _re_mesh_outputs(sizes, degrees, locked_list):
     rows = []
     for row in _re_mesh_iterator(sizes, degrees, locked_list):
         rows.append(row.copy())
+
     outputs = np.empty((len(rows), len(degrees)), dtype=np.int32)
     for k in range(len(rows)):
         outputs[k] = rows[k]

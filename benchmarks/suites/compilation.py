@@ -32,8 +32,8 @@ def build_and_compile(kind, optimize):
     expected.clock(compiled=False)
 
     def run():
-        # A fresh register every time: compile() keeps the compiled update on
-        # the feedback function, so reusing one would time a cache hit.
+        # a fresh register every time: compile() keeps the compiled update on
+        # the feedback function, so reusing one would time a cache hit
         fn = build()
         fn.compile(optimize=optimize)
         reg = FeedbackRegister(start, fn)

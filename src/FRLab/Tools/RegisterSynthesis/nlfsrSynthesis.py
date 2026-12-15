@@ -43,9 +43,10 @@ def KMP_table(seq):
     """The Knuth-Morris-Pratt prefix function of `seq`.
 
     Entry ``output[i]`` is the length of the longest proper prefix of
-    ``seq[:i+1]`` that is also a suffix of it. `BM_NL` uses it on the *reversed*
-    prefix of the observed sequence, where it answers a question about repeated
-    windows -- see that function's docstring.
+    ``seq[:i+1]`` that is also a suffix of it. On the *reversed* prefix of the
+    observed sequence it answers the question `BM_NL` asks about repeated
+    windows -- see that function's docstring, and `_repeated_suffix`, which
+    computes the same maximum in place.
 
     :param seq: The sequence to build the table for.
     :type seq: list[int]
@@ -179,11 +180,15 @@ def _bijective_table(seq):
     N = seq.shape[0]
     base = np.uint64(0x9E3779B97F4A7C15)
     mix = np.uint64(0xD6E8FEB86659FD93)
-    # prefix[i] is the hash of seq[:i]; the hash of seq[a:b] is prefix[b] - prefix[a] base^(b - a)
+
+    # prefix[i] is the hash of seq[:i];
+    # the hash of seq[a:b] is prefix[b] - prefix[a] base^(b - a)
     prefix = np.empty(N + 1, np.uint64)
     prefix[0] = 0
     for i in range(N):
         prefix[i + 1] = prefix[i] * base + np.uint64(seq[i]) + np.uint64(1)
+
+    # a table of at least 2N slots, indexed by the top bits of the mixed hash
     size = 4
     shift = 62
     while size < 2 * N:
@@ -192,14 +197,18 @@ def _bijective_table(seq):
     slots = np.empty(size, np.int64)
     ones = np.empty(N, np.int64)
     power = np.uint64(1)
+
     for m in range(1, N):
         slots[:] = -1
         found = 0
         consistent = True
+
         for t in range(N - m):
             key = prefix[t + m] - prefix[t + 1] * power
             slot = np.int64((key * mix) >> np.uint64(shift))
             d = seq[t + m] ^ seq[t]
+
+            # probe from the hash's slot until the window or an empty slot
             while True:
                 earlier = slots[slot]
                 if earlier < 0:
@@ -208,6 +217,7 @@ def _bijective_table(seq):
                         ones[found] = t
                         found += 1
                     break
+
                 same = True
                 for j in range(1, m):
                     if seq[earlier + j] != seq[t + j]:
@@ -220,11 +230,14 @@ def _bijective_table(seq):
                         consistent = False
                     break
                 slot = (slot + 1) & (size - 1)
+
             if not consistent:
                 break
+
         if consistent:
             return m, ones[:found].copy()
         power *= base
+
     return 0, np.empty(0, np.int64)
 
 
@@ -239,6 +252,7 @@ def _repeated_suffix(seq, n):
     table[0] = 0
     longest = 0
     pref_len = 0
+
     for idx in range(1, n):
         while pref_len > 0 and seq[n - 1 - pref_len] != seq[n - 1 - idx]:
             pref_len = table[pref_len - 1]
@@ -246,6 +260,7 @@ def _repeated_suffix(seq, n):
             pref_len += 1
         table[idx] = pref_len
         longest = max(longest, pref_len)
+
     return longest
 
 
@@ -269,6 +284,7 @@ def _nl_steps(seq, start, stop, m, k, at, length, count):
     :return: `m`, `k` and `count` after the steps.
     """
     for n in range(start, stop):
+        # the prediction: seq[0] plus the minterms that are 1 on this frame
         predicted = seq[0]
         for j in range(count):
             earlier = at[j]
@@ -278,6 +294,9 @@ def _nl_steps(seq, start, stop, m, k, at, length, count):
                 i += 1
             if i > frame:
                 predicted ^= 1
+
+        # k counts down every position; on a mismatch, a correction here, after
+        # growing the frame if need be
         k -= 1
         if seq[n] != predicted:
             if m == 0:
@@ -293,6 +312,7 @@ def _nl_steps(seq, start, stop, m, k, at, length, count):
             at[count] = n
             length[count] = m
             count += 1
+
     return m, k, count
 
 
@@ -383,7 +403,7 @@ def BM_NL(seq, bijective = False):
     if bijective:
         return _BM_NL_bijective(seq)
 
-    #h is the current feedback function:
+    # h is the current feedback function:
     h = XOR(CONST(seq[0]))
 
     # the search runs compiled (`_nl_steps`): k, the current shift / next jump
@@ -449,7 +469,7 @@ def BM_NL_iterator(seq, yield_rate = 1000, yield_corrected = True, bijective = F
     # declared here so the rest of the loop can see it is always bound
     h = XOR(CONST(0))
 
-    #seq can be a generator
+    # seq can be a generator
     for n, bit in enumerate(seq):
 
         # initialize the feedback function:
@@ -460,6 +480,7 @@ def BM_NL_iterator(seq, yield_rate = 1000, yield_corrected = True, bijective = F
             arr = np.concatenate((arr, np.zeros(n, np.uint8)))
             at = np.concatenate((at, np.empty(n, np.int64)))
             length = np.concatenate((length, np.empty(n, np.int64)))
+
         arr[n] = bit
 
         if n % yield_rate == 0:
@@ -473,6 +494,7 @@ def BM_NL_iterator(seq, yield_rate = 1000, yield_corrected = True, bijective = F
                 yield m, h.remap_indices(reverse_labels)
             else:
                 yield m, h
+
         read = n + 1
 
     # the bits after the last yield

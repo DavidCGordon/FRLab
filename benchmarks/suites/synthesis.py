@@ -18,7 +18,11 @@ from benchmarks import targets
 from benchmarks.harness import benchmark, same_every_time
 
 
-def _output(fn, count: int, bit: int = 0) -> list[int]:
+def _output(
+    fn,
+    count: int,
+    bit: int = 0
+) -> list[int]:
     fn.compile()
     return [int(r[bit]) for r in FeedbackRegister((1 << fn.size) - 1, fn).run(count)]
 
@@ -28,7 +32,7 @@ def _random_bits(count: int) -> list[int]:
     return [rng.randint(0, 1) for _ in range(count)]
 
 
-# Each source: what the description calls it, and how to make `count` bits.
+# each source: what the description calls it, and how to make `count` bits
 _SOURCES = {
     "fibonacci_23": ("a 23-bit primitive LFSR's output", lambda n: _output(targets.fibonacci(23), n)),
     "cmpr_8": ("the 8-bit CMPR's output", lambda n: _output(targets.cmpr("cmpr8"), n)),
@@ -42,7 +46,10 @@ _SOURCES = {
 
 
 def _cases(lengths: dict[str, int]) -> dict[str, dict]:
-    return {name: {"name": name, "source": _SOURCES[name][0], "length": length} for name, length in lengths.items()}
+    return {
+        name: {"name": name, "source": _SOURCES[name][0], "length": length}
+        for name, length in lengths.items()
+    }
 
 
 @benchmark("Berlekamp-Massey on {length:,} bits of {source}.",
@@ -52,16 +59,16 @@ def berlekamp_massey_on(name, source, length):
     sequence = _SOURCES[name][1](length)
     if name == "fibonacci_23":
         def run():
-            # An m-sequence of a degree-23 primitive polynomial has linear
-            # complexity 23.
+            # an m-sequence of a degree-23 primitive polynomial has linear complexity 23
             assert berlekamp_massey(sequence)[0] == 23
         return run
+
     return same_every_time(lambda: berlekamp_massey(sequence)[0])
 
 
-# Several sequences fitted together: bit 0 of a register from 512 random
-# states. The joint relation is the minimal polynomial of the span of the
-# register's bit-0 sequences, whatever the states, when one of them is full.
+# several sequences fitted together: bit 0 of a register from 512 random
+# states; the joint relation is the minimal polynomial of the span of the
+# register's bit-0 sequences, whatever the states, when one of them is full
 _JOINT_SOURCES = {
     "cmpr_12": (lambda: targets.cmpr("cmpr12"), 4_000),
     "cmpr_23": (lambda: targets.cmpr("cmpr23"), 4_000),
@@ -92,9 +99,9 @@ def berlekamp_massey_rows_alone(name, length):
 
 @benchmark("Berlekamp-Massey restricted to bijective registers, on 10,000 bits of the 12-bit CMPR.")
 def berlekamp_massey_bijective():
-    # The bijective fit eliminates afresh at every length (lfsrSynthesis.py),
+    # the bijective fit eliminates afresh at every length (lfsrSynthesis.py),
     # so its cost grows with the length it ends at, 33 here; the next
-    # benchmark ends at 1,001.
+    # benchmark ends at 1,001
     cmpr = targets.cmpr("cmpr12")
     sequence = _output(cmpr, 10_000)
     return same_every_time(lambda: berlekamp_massey(sequence, bijective=True)[0])
@@ -113,7 +120,9 @@ def berlekamp_massey_bijective_long():
 @benchmark("Streaming Berlekamp-Massey over 200,000 bits of the 23-bit CMPR, a yield every 1,000.")
 def berlekamp_massey_streaming():
     sequence = _SOURCES["cmpr_23"][1](200_000)
-    return same_every_time(lambda: [step[0] for step in berlekamp_massey_iterator(sequence, yield_rate=1000)][-1])
+    return same_every_time(
+        lambda: [step[0] for step in berlekamp_massey_iterator(sequence, yield_rate=1000)][-1]
+    )
 
 
 @benchmark("Nonlinear synthesis (BM_NL) on {length:,} bits of {source}.",

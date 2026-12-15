@@ -13,6 +13,6 @@ for a SAT solver, and how polynomials in ANF are held for algebraic attacks.
 - [SAT Encoding](SAT%20Encoding.md): the Tseytin encoding into CNF, the
   invariant it rests on, and fusion nodes.
 - [Graded ANF](Graded%20ANF.md): how `BooleanANF` holds polynomials as
-  bitsets (a frozenset of ints when small, graded arrays with numba kernels when
-  large), how ANFs pass into `numba.njit` functions, and the Gröbner store
-  built on the arrays.
+  bitsets (a frozenset when small, graded arrays with numba kernels when
+  large), how large products run on threads, how ANFs pass into `numba.njit`
+  functions, and the Gröbner store built on the arrays.

@@ -33,8 +33,7 @@ from FRLab.Cryptanalysis.Components.Adapters.equation_repr import coef_vector_to
 log = get_logger(__name__)
 
 
-def make_online_inserter(store, idx_to_comb, *, total_eqs, num_vars,
-                         stall_limit=100):
+def make_online_inserter(store, idx_to_comb, *, total_eqs, num_vars, stall_limit=100):
     """Inspect store properties once, return specialized hot-loop closures.
 
     The returned ``insert_fn`` and ``finalize_fn`` capture the store and
@@ -164,11 +163,14 @@ def make_online_inserter(store, idx_to_comb, *, total_eqs, num_vars,
             substituted.update()
             if substituted.shown:
                 substituted.set_status(f"Solved: {_last_solved}/{num_vars}")
+
             if store.is_determined:
                 return _stop("System determined after %d/%d equations", eq_idx + 1, total_eqs)
             if stall_limit is not None and _stall_count >= stall_limit:
-                return _stop("Stalled for %d insertions -- stopping (solved %d/%d)",
-                             stall_limit, _last_solved, num_vars)
+                return _stop(
+                    "Stalled for %d insertions -- stopping (solved %d/%d)",
+                    stall_limit, _last_solved, num_vars
+                )
             return False
 
         insert_fn = _insert_converting_stopping

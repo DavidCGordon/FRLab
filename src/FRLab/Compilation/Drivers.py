@@ -49,8 +49,12 @@ def _for_any_batch(*before, after=()):
     return [types.void(*before, batch, *after) for batch in (_batch, _read_only_batch)]
 
 
-def emit_kernel_call(builder: ir.IRBuilder, address: ir.Value, data: list[ir.Value],
-                     returns_bit: bool) -> ir.Value:
+def emit_kernel_call(
+    builder: ir.IRBuilder,
+    address: ir.Value,
+    data: list[ir.Value],
+    returns_bit: bool
+) -> ir.Value:
     """Emit a call to the kernel at `address`, an integer, on the given data pointers.
 
     This is the kernel's C signature, in one place: `void k(const u8 *in, u8 *out)`
@@ -61,6 +65,7 @@ def emit_kernel_call(builder: ir.IRBuilder, address: ir.Value, data: list[ir.Val
     byte_pointer = ir.IntType(8).as_pointer()
     result = ir.IntType(8) if returns_bit else ir.VoidType()
     kernel_type = ir.FunctionType(result, [byte_pointer] * len(data))
+
     kernel = builder.inttoptr(address, kernel_type.as_pointer())
     return builder.call(kernel, [builder.bitcast(pointer, byte_pointer) for pointer in data])
 
@@ -179,6 +184,7 @@ def step_into(address, size, state, out):
         raise ValueError("out does not have the shape of the result")
     if overlap(state, out):
         raise ValueError("out must not overlap the input")
+
     _call_into(address, state, out)
 
 
@@ -187,6 +193,7 @@ def step_new(address, size, state):
     """The successor of `state` as a new array, after checking its length."""
     if state.shape[0] != size:
         raise ValueError("the state's length is not the size the update was compiled for")
+
     out = np.empty(size, np.uint8)
     _call_into(address, state, out)
     return out
@@ -205,6 +212,7 @@ def step_rows(address, size, states, out):
     """Write the successor of each row of `states` into the same row of `out`."""
     if states.shape[1] != size or out.shape[0] != states.shape[0] or out.shape[1] != size:
         raise ValueError("the states' length is not the size the update was compiled for")
+
     for row in range(states.shape[0]):
         _call_into(address, states[row], out[row])
 
@@ -214,6 +222,7 @@ def evaluate_rows(address, width, states, out):
     """Write a function's value on each row of `states` into `out`."""
     if states.shape[1] < width or out.shape[0] != states.shape[0]:
         raise ValueError("the states are shorter than the highest bit the function reads")
+
     for row in range(states.shape[0]):
         out[row] = _call_value(address, states[row])
 
@@ -232,6 +241,7 @@ def step_sliced(address, words, width, outputs, states, out):
     rows = states.shape[0]
     if states.shape[1] < width or out.shape[0] != rows or out.shape[1] != outputs:
         raise ValueError("the states or out do not have the shape the kernel was compiled for")
+
     # one group at a time, so that its bits stay in cache from packing to unpacking
     lanes = 64 * words
     blocks_in = np.zeros((width, words), np.uint64)
@@ -254,6 +264,7 @@ def step_blocks(address, words, width, outputs, blocks, out):
     if (blocks.shape[1] < width or blocks.shape[2] != words or out.shape[0] != blocks.shape[0]
             or out.shape[1] != outputs or out.shape[2] != words):
         raise ValueError("the blocks do not have the shape the kernel was compiled for")
+
     for g in range(blocks.shape[0]):
         _call_into(address, blocks[g], out[g])
 
@@ -271,12 +282,31 @@ def run(state, prev_state, address, size, limit):
     """
     if state.shape[0] != size or prev_state.shape[0] != size:
         raise ValueError("the state's length is not the size the update was compiled for")
+
     count = 0
     while limit is None or count < limit:
         yield
         prev_state[:] = state
         _call_into(address, prev_state, state)
         count += 1
+
+
+@njit(types.void(intp, intp, u8[::1], u8[:, ::1], intp), cache=True)
+def run_into(address, size, state, states, count):
+    """Write `state` and its next `count` successors into the first `count + 1` rows of `states`.
+
+    Row 0 is `state` and row `i + 1` the successor of row `i`, so one call
+    from Python computes `count` clocks. A buffered `FeedbackRegister.run`
+    hands out rows 0 to `count - 1` and starts its next call from row `count`.
+    """
+    if state.shape[0] != size or states.shape[1] != size:
+        raise ValueError("the state's length is not the size the update was compiled for")
+    if count < 0 or states.shape[0] <= count:
+        raise ValueError("states does not have a row for every state to write")
+
+    states[0] = state
+    for i in range(count):
+        _call_into(address, states[i], states[i + 1])
 
 
 @njit(types.boolean(u8[::1], u8[::1]), cache=True)
@@ -303,6 +333,7 @@ def period_unsafe(state, address, size, limit):
     """
     if state.shape[0] != size:
         raise ValueError("the state's length is not the size the update was compiled for")
+
     prev_state = np.zeros_like(state)
     init_state = state.copy()
     state = state.copy()
@@ -313,8 +344,10 @@ def period_unsafe(state, address, size, limit):
     for count in range(1, limit + 1):
         if _same_state(state, init_state):
             return (np.uint64(count), np.uint64(0))
+
         state, prev_state = prev_state, state
         _call_into(address, prev_state, state)
+
     return None
 
 
@@ -327,6 +360,7 @@ def period_safe(state, address, size, limit):
     """
     if state.shape[0] != size:
         raise ValueError("the state's length is not the size the update was compiled for")
+
     slow_state = state.copy()
     fast_state = state.copy()
     slow_prev_state = np.zeros_like(state)
@@ -339,7 +373,8 @@ def period_safe(state, address, size, limit):
     power = 1
 
     while not _same_state(slow_state, fast_state):
-        if power == period:  # time to start a new power of two
+        # time to start a new power of two
+        if power == period:
             slow_state = fast_state.copy()
             period = 0
             power *= 2
@@ -357,6 +392,7 @@ def period_safe(state, address, size, limit):
     for _ in range(period):
         fast_state, fast_prev_state = fast_prev_state, fast_state
         _call_into(address, fast_prev_state, fast_state)
+
     preperiod = 0
     while not _same_state(slow_state, fast_state):
         slow_state, slow_prev_state = slow_prev_state, slow_state
@@ -381,15 +417,18 @@ def period_packed(state, address, size, words, limit, safe):
     """
     if state.shape[0] != size or words * 64 < size:
         raise ValueError("the state's length is not the size the update was compiled for")
+
     packed = np.zeros(words, np.uint64)
     for i in range(size):
         if state[i]:
             packed[i >> 6] |= np.uint64(1) << np.uint64(i & 63)
+
     if not safe:
         count = _call_packed_unsafe(address, packed, limit)
         if count == 0:
             return None
         return (count, np.uint64(0))
+
     out = np.zeros(2, np.uint64)
     if _call_packed_safe(address, packed, limit, out) == 0:
         return None
@@ -418,22 +457,30 @@ def same_blocks(a, b, rows):
     The lanes past `rows` in the last group are padding: zero states that are
     clocked with the rest, whose own cycle must not count.
     """
+    # every group but the last: all lanes are states
     groups, width, words = a.shape
     for g in range(groups - 1):
         for k in range(width):
             for w in range(words):
                 if a[g, k, w] != b[g, k, w]:
                     return False
+
+    # the last group: only its first `lanes` lanes are states
     last = groups - 1
     lanes = rows - 64 * words * last
     for w in range(words):
         valid = min(64, max(0, lanes - 64 * w))
         if valid == 0:
             break
-        mask = np.uint64(0xFFFFFFFFFFFFFFFF) if valid == 64 else (np.uint64(1) << np.uint64(valid)) - np.uint64(1)
+
+        mask = (
+            np.uint64(0xFFFFFFFFFFFFFFFF) if valid == 64
+            else (np.uint64(1) << np.uint64(valid)) - np.uint64(1)
+        )
         for k in range(width):
             if (a[last, k, w] ^ b[last, k, w]) & mask:
                 return False
+
     return True
 
 
@@ -449,6 +496,7 @@ def period_blocks_unsafe(blocks, rows, address, words, size, limit):
     """
     if blocks.shape[1] != size or blocks.shape[2] != words:
         raise ValueError("the blocks do not have the shape the kernel was compiled for")
+
     start = blocks.copy()
     state = blocks.copy()
     spare = np.empty_like(blocks)
@@ -457,6 +505,7 @@ def period_blocks_unsafe(blocks, rows, address, words, size, limit):
         state, spare = spare, state
         if same_blocks(state, start, rows):
             return (np.uint64(count), np.uint64(0))
+
     return None
 
 
@@ -471,6 +520,7 @@ def period_blocks_safe(blocks, rows, address, words, size, limit):
     """
     if blocks.shape[1] != size or blocks.shape[2] != words:
         raise ValueError("the blocks do not have the shape the kernel was compiled for")
+
     slow = blocks.copy()
     fast = np.empty_like(blocks)
     spare = np.empty_like(blocks)
@@ -479,13 +529,16 @@ def period_blocks_safe(blocks, rows, address, words, size, limit):
     period = 1
     power = 1
     while not same_blocks(slow, fast, rows):
-        if power == period:  # time to start a new power of two
+        # time to start a new power of two
+        if power == period:
             slow[:] = fast
             period = 0
             power *= 2
+
         _step_groups(address, fast, spare)
         fast, spare = spare, fast
         period += 1
+
         if period > limit:
             return None
 
@@ -495,6 +548,7 @@ def period_blocks_safe(blocks, rows, address, words, size, limit):
     for _ in range(period):
         _step_groups(address, fast, spare)
         fast, spare = spare, fast
+
     preperiod = 0
     slow_spare = np.empty_like(blocks)
     while not same_blocks(slow, fast, rows):
@@ -503,4 +557,5 @@ def period_blocks_safe(blocks, rows, address, words, size, limit):
         _step_groups(address, fast, spare)
         fast, spare = spare, fast
         preperiod += 1
+
     return (np.uint64(period), np.uint64(preperiod))

@@ -44,10 +44,14 @@ def test_a_two_dimensional_seed_holds_a_batch():
 
     assert type(batch) is FeedbackRegister
     assert type(batch._state) is SlicedStates
-    # len counts states, as a single register's counts bits; size is the bits of each
+
+    # len counts states, as a single register's counts bits; size is the bits of
+    # each
     assert len(batch) == 3
     assert batch.size == 5
     assert batch._state.shape == (3, 5)
+
+    # a one-dimensional seed is one state
     assert type(FeedbackRegister(random_states(3, 5)[0], fn)._state) is np.ndarray
 
 
@@ -84,10 +88,47 @@ def test_run_yields_what_single_registers_yield():
 
     assert len(yielded) == 5
     assert all(np.array_equal(a, b) for a, b in zip(yielded, expected, strict=True))
+
     # one clock after the last yield, as for a single register
     for single in singles:
         single.clock()
     assert np.array_equal(batch._state, [single._state for single in singles])
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda reg: reg.set_state(random_states(40, 8, seed=3)),
+        lambda reg: reg.reset(),
+        lambda reg: reg.clock(),
+        # the register holds one state from here on, or a batch of another size
+        lambda reg: reg.set_state(random_states(1, 8, seed=3)[0]),
+        lambda reg: reg.set_state(random_states(700, 8, seed=3)),
+    ],
+    ids=["set_state", "reset", "clock", "one_state", "larger_batch"]
+)
+def test_a_write_in_the_loop_body_of_a_batch_run_is_followed(write):
+    fn = chained_cmpr()
+    fn.compile()
+    states = random_states(40, 8)
+
+    # the reference: an uncompiled run clocks whatever its loop body leaves
+    expected = []
+    reference = FeedbackRegister(states, fn)
+    for t, r in enumerate(reference.run(8, compiled=False)):
+        expected.append(str(r))
+        if t in (2, 3, 7):
+            write(r)
+
+    seen = []
+    batch = FeedbackRegister(states, fn)
+    for t, r in enumerate(batch.run(8)):
+        seen.append(str(r))
+        if t in (2, 3, 7):
+            write(r)
+
+    assert seen == expected
+    assert str(batch) == str(reference)
 
 
 def test_uncompiled_clock_matches_compiled_clock():
@@ -122,6 +163,7 @@ def test_an_update_compiled_by_numba_clocks_a_batch():
 
 def test_clocking_without_a_compiled_update_raises():
     batch = FeedbackRegister(random_states(4, 8), chained_cmpr())
+
     with pytest.raises(ValueError, match="not compiled"):
         batch.clock()
     with pytest.raises(ValueError, match="not compiled"):
@@ -134,12 +176,14 @@ def test_a_compiled_function_takes_the_batch_or_the_register(backend):
     fn.compile()
     output = BooleanFunction.from_ANF([[0, 3], [5], [1, 6, 7]])
     compiled_output = output.compile(backend=backend)
+
     batch = FeedbackRegister(random_states(700, 8), fn)
     batch.clock()
     expected = [output.eval(row) for row in batch._state]
 
     assert np.array_equal(compiled_output(batch._state), expected)
     assert np.array_equal(compiled_output(batch), expected)
+
     written = np.empty(700, np.uint8)
     assert compiled_output(batch._state, out=written) is written
     assert np.array_equal(written, expected)
@@ -158,6 +202,7 @@ def test_a_compiled_update_takes_the_batch_and_keeps_it_sliced():
     assert type(successors) is SlicedStates
     assert np.array_equal(successors, as_rows)
     assert np.array_equal(written, as_rows)
+
     with pytest.raises(ValueError, match="overlap"):
         update(batch._state, out=batch._state)
 
@@ -174,11 +219,14 @@ def test_the_state_reads_as_its_matrix_and_writes_through():
     assert batch[2].tolist() == [1, 1, 1, 1, 0]
     assert batch[0, 0] == 0
     assert [state.tolist() for state in batch] == [[0, 1, 1, 1, 1], [1, 1, 1, 1, 1], [1, 1, 1, 1, 0]]
+
     # one line per state, most significant bit first, as a single register prints
     assert str(batch) == "11110\n11111\n01111"
     with pytest.raises(TypeError):
         int(batch)
-    # the matrix the blocks are read as is read-only: a write into it would be lost
+
+    # the matrix the blocks are read as is read-only: a write into it would be
+    # lost
     with pytest.raises(ValueError, match="read-only"):
         batch._state.matrix()[0, 0] = 1
 
@@ -192,6 +240,7 @@ def test_the_state_given_decides_between_one_state_and_a_batch():
     register.clock()
     single = FeedbackRegister([1, 0, 0, 0, 0], fn)
     single.clock()
+
     assert type(register._state) is np.ndarray
     assert len(register) == 5
     assert int(register) == int(single)
@@ -213,6 +262,7 @@ def test_reset_returns_every_state_to_its_seed():
     fn.compile()
     states = random_states(700, 8)
     batch = FeedbackRegister(states, fn)
+
     batch.clock()
     batch.reset()
     assert np.array_equal(batch._state, states)
@@ -242,6 +292,7 @@ def test_period_is_the_lcm_of_the_periods_and_the_largest_preperiod(compiled):
     singles = [FeedbackRegister(row, fn).period() for row in states]
 
     batch = FeedbackRegister(states, fn)
+
     assert batch.period(compiled=compiled) == (lcm(*(p for p, _ in singles)), max(q for _, q in singles))
     # the search leaves the register where it was
     assert np.array_equal(batch._state, states)
@@ -254,6 +305,7 @@ def test_unsafe_period_is_the_first_return_of_every_state(compiled):
     fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
     fn.compile()
     states = np.array([[(s >> i) & 1 for i in range(5)] for s in range(32)], np.uint8)
+
     assert FeedbackRegister(states, fn).period(compiled=compiled, safe=False) == (31, 0)
 
 
@@ -263,6 +315,7 @@ def test_period_with_an_update_compiled_by_numba():
     states = random_states(100, 8)
     singles = [FeedbackRegister(row, fn).period(compiled=False) for row in states]
     expected = (lcm(*(p for p, _ in singles)), max(q for _, q in singles))
+
     assert FeedbackRegister(states, fn).period() == expected
 
 
@@ -282,8 +335,12 @@ def test_a_comparison_of_batches_ignores_the_padding_lanes():
     # 64 to 69 in its lowest 6 bits, and its other 58 lanes are padding
     a = np.zeros((2, 3, 1), np.uint64)
     b = a.copy()
+
+    # a difference in a padding lane, bit 6, is no difference
     b[1, 2, 0] = np.uint64(1) << np.uint64(6)
     assert Drivers.same_blocks(a, b, 70)
+
+    # bit 5 holds state 69
     b[1, 2, 0] |= np.uint64(1) << np.uint64(5)
     assert not Drivers.same_blocks(a, b, 70)
 
@@ -302,6 +359,8 @@ def test_json_pickle_and_copy_keep_seed_and_states():
     ):
         assert type(restored._state) is SlicedStates
         assert np.array_equal(restored._state, batch._state)
+
+        # the seed is kept too
         restored.fn.compile()
         restored.clock()
         restored.reset()
@@ -335,6 +394,7 @@ def test_a_batch_clocks_in_numba_as_in_python(clocks):
 
     assert type(in_numba._state) is SlicedStates
     assert np.array_equal(in_numba._state, in_python._state)
+
     # the batch goes on clocking from Python where numba left it
     in_numba.clock()
     in_python.clock()
@@ -366,11 +426,13 @@ def test_a_batch_is_read_and_written_in_numba_as_in_python():
     fn.compile()
     states = random_states(700, 8)
     batch = FeedbackRegister(states, fn)
-    batch._state.matrix()      # held as the matrix, which numba's writes must replace
+    # held as the matrix, which numba's writes must replace
+    batch._state.matrix()
 
     @numba.njit
     def read_and_write(reg):
-        # state 699 sits in the last group, past its first word on every processor
+        # state 699 sits in the last group, past its first word on every
+        # processor
         reg[699, 3] = 1 - reg[699, 3]
         reg[-2, -1] = 1
         reg[5] = np.zeros(reg.size, np.uint8)
@@ -382,6 +444,7 @@ def test_a_batch_is_read_and_written_in_numba_as_in_python():
     expected[699, 3] ^= 1
     expected[698, 7] = 1
     expected[5] = 0
+
     assert np.array_equal(state_699, expected[699])
     assert (bit, rows, size) == (1, 700, 8)
     assert np.array_equal(batch._state, expected)
@@ -403,6 +466,7 @@ def test_an_index_out_of_the_batch_raises_in_numba():
     for j, i in [(700, 0), (-701, 0), (0, 8), (0, -9)]:
         with pytest.raises(IndexError):
             read(batch, j, i)
+
     with pytest.raises(ValueError, match="as many bits"):
         write_state(batch, 0, np.zeros(7, np.uint8))
 
@@ -432,6 +496,7 @@ def test_a_batch_needs_a_bit_sliced_kernel_in_numba():
     batch = FeedbackRegister(random_states(700, 8), fn)
     with pytest.raises(ValueError, match="not compiled"):
         clock_times(batch, 1)
+
     # the numba backend compiles no bit-sliced kernel
     fn.compile(backend="numba")
     with pytest.raises(ValueError, match="bit-sliced kernel"):
@@ -449,10 +514,13 @@ def test_a_batch_needs_a_bit_sliced_kernel_in_numba():
 def test_a_batch_of_any_size_clocks_and_reads_as_its_states(groups, extra):
     lanes = 64 * slice_words()
     rows = groups * lanes + extra
+
     fn = chained_cmpr()
     F = fn.compile()
     output = BooleanFunction.from_ANF([[0, 3], [5], [1, 6, 7]])
     f = output.compile()
+
+    # three clocks of each state on its own
     states = random_states(rows, 8)
     expected = states.copy()
     for _ in range(3):
@@ -461,6 +529,7 @@ def test_a_batch_of_any_size_clocks_and_reads_as_its_states(groups, extra):
     batch = FeedbackRegister(states, fn)
     for _ in range(3):
         batch.clock()
+
     in_numba = FeedbackRegister(states, fn)
     clock_times(in_numba, 3)
 
@@ -468,7 +537,8 @@ def test_a_batch_of_any_size_clocks_and_reads_as_its_states(groups, extra):
     assert np.array_equal(in_numba._state, expected)
     assert np.array_equal(f(batch), [output.eval(row) for row in expected])
 
-    # the last state, in the last group's last lane in use, read and written in numba
+    # the last state, in the last group's last lane in use, read and written in
+    # numba
     @numba.njit
     def flip_last(reg):
         for i in range(reg.size):
@@ -476,6 +546,7 @@ def test_a_batch_of_any_size_clocks_and_reads_as_its_states(groups, extra):
         return reg[len(reg) - 1]
 
     assert np.array_equal(flip_last(in_numba), 1 - expected[-1])
+
     expected[-1] ^= 1
     assert np.array_equal(in_numba._state, expected)
 
@@ -488,8 +559,10 @@ def test_a_function_of_a_batch_of_any_size_in_numba_is_its_value_on_each_state(g
     output = BooleanFunction.from_ANF([[0, 3], [5], [1, 6, 7]])
     f = output.compile()
     states = random_states(rows, 8)
-    expected = np.array([[output.eval(r) for r in reg.run(6)] for reg in
-                         (FeedbackRegister(row, fn) for row in states)], np.uint8)
+    expected = np.array(
+        [[output.eval(r) for r in reg.run(6)] for reg in (FeedbackRegister(row, fn) for row in states)],
+        np.uint8
+    )
 
     @numba.njit
     def keystreams(reg, f, n):
@@ -508,7 +581,8 @@ def test_a_function_of_a_batch_of_any_size_in_numba_is_its_value_on_each_state(g
 
 
 def test_a_function_without_a_bit_sliced_kernel_reads_a_batch_in_numba():
-    # the numba backend compiles no bit-sliced kernel: the batch is read a state at a time
+    # the numba backend compiles no bit-sliced kernel: the batch is read a state
+    # at a time
     fn = chained_cmpr()
     fn.compile()
     output = BooleanFunction.from_ANF([[0, 3], [5], [1, 6, 7]])
@@ -518,8 +592,10 @@ def test_a_function_without_a_bit_sliced_kernel_reads_a_batch_in_numba():
     def values(reg, f):
         return f(reg)
 
-    assert np.array_equal(values(FeedbackRegister(states, fn), output.compile(backend="numba")),
-                          [output.eval(row) for row in states])
+    assert np.array_equal(
+        values(FeedbackRegister(states, fn), output.compile(backend="numba")),
+        [output.eval(row) for row in states]
+    )
 
 
 def test_a_function_of_a_batch_is_checked_in_numba():
@@ -533,6 +609,7 @@ def test_a_function_of_a_batch_is_checked_in_numba():
 
     with pytest.raises(ValueError, match="one entry per state"):
         values_into(batch, BooleanFunction.from_ANF([[0]]).compile(), np.empty(699, np.uint8))
+
     # the function reads bit 8 of 8-bit states
     with pytest.raises(ValueError, match="shorter than the highest bit"):
         values_into(batch, BooleanFunction.from_ANF([[8]]).compile(), np.empty(700, np.uint8))
@@ -546,13 +623,18 @@ def test_the_period_of_a_batch_of_any_size(groups, extra):
     fn = chained_cmpr()
     fn.compile()
     states = random_states(rows, 8)
+
+    # each distinct state's period, found once
     single = {}
     for row in states:
         if row.tobytes() not in single:
             single[row.tobytes()] = FeedbackRegister(row, fn).period()
     singles = [single[row.tobytes()] for row in states]
 
-    assert FeedbackRegister(states, fn).period() == (lcm(*(p for p, _ in singles)), max(q for _, q in singles))
+    assert (
+        FeedbackRegister(states, fn).period()
+        == (lcm(*(p for p, _ in singles)), max(q for _, q in singles))
+    )
 
 
 def test_a_batch_of_wide_states_clocks_in_python_and_numba():
@@ -565,6 +647,7 @@ def test_a_batch_of_wide_states_clocks_in_python_and_numba():
     batch = FeedbackRegister(states, fn)
     batch.clock()
     batch.clock()
+
     in_numba = FeedbackRegister(states, fn)
     clock_times(in_numba, 2)
 
@@ -579,6 +662,8 @@ def test_step_blocks_checks_the_shape_of_the_blocks():
     blocks = np.zeros((2, 8, words), np.uint64)
 
     Drivers.step_blocks(address, words, 8, 8, blocks, np.zeros((2, 8, words), np.uint64))
+
+    # a wrong output, then a wrong input
     for wrong_out in ((1, 8, words), (2, 7, words), (2, 8, words + 1)):
         with pytest.raises(ValueError, match="shape the kernel was compiled for"):
             Drivers.step_blocks(address, words, 8, 8, blocks, np.zeros(wrong_out, np.uint64))

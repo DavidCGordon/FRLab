@@ -107,8 +107,10 @@ def _unbox_boolean_anf(typ, obj, c):
     space = c.unbox(SPACE, c.pyapi.tuple_getitem(parts, 2))
     # the unboxed arrays hold their own references to the numpy arrays
     c.pyapi.decref(parts)
+
     anf = cgutils.create_struct_proxy(typ)(c.context, c.builder)
     anf.terms, anf.starts, anf.space = terms.value, starts.value, space.value
+
     is_error = c.builder.or_(c.builder.or_(terms.is_error, starts.is_error), space.is_error)
     return NativeValue(anf._getvalue(), is_error=is_error)
 
@@ -120,8 +122,10 @@ def _box_boolean_anf(typ, val, c):
     terms = c.box(TERMS, anf.terms)
     starts = c.box(STARTS, anf.starts)
     space = c.box(SPACE, anf.space)
+
     make = c.pyapi.unserialize(c.pyapi.serialize_object(BooleanANF._from_numba))
     result = c.pyapi.call_function_objargs(make, (terms, starts, space))
+
     for obj in (make, terms, starts, space):
         c.pyapi.decref(obj)
     return result
@@ -129,7 +133,10 @@ def _box_boolean_anf(typ, val, c):
 
 # ── operations ───────────────────────────────────────────────────────────────
 
-def _both_anfs(a, b) -> bool:
+def _both_anfs(
+    a,
+    b
+) -> bool:
     return isinstance(a, BooleanANFType) and isinstance(b, BooleanANFType)
 
 
@@ -159,8 +166,10 @@ def _complement(a):
         def impl(a):
             # 1 is one empty monomial, over no variables
             one = np.zeros((1, 1), np.uint64)
-            terms, starts, space = spaced_add(a.terms, a.starts, a.space,
-                                              one, np.array([0, 1], np.int64), np.zeros(0, np.int64))
+            terms, starts, space = spaced_add(
+                a.terms, a.starts, a.space,
+                one, np.array([0, 1], np.int64), np.zeros(0, np.int64)
+            )
             return _anf(terms, starts, space)
         return impl
 

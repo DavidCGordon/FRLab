@@ -15,7 +15,11 @@ from FRLab.Tools.RegisterSynthesis.nlfsrSynthesis import BM_NL
 if TYPE_CHECKING:
     from FRLab.FeedbackRegister import FeedbackRegister
 
-def feedback_word(size: int, polynomial: list[int]) -> int:
+
+def feedback_word(
+    size: int,
+    polynomial: list[int]
+) -> int:
     """The bits whose XOR `_from_poly` feeds into the top bit, as a word.
 
     Each coefficient `idx` with `polynomial[idx] = 1` taps bit `size - idx`,
@@ -137,11 +141,11 @@ class Fibonacci(FeedbackFunction):
             entry of his tables gives a primitive polynomial here.
         :type primitive_polynomial: str | list[int]
         """
-        #convert koopman strings
+        # convert koopman strings
         if isinstance(primitive_polynomial, str):
             primitive_polynomial = [int(x) for x in format(int(primitive_polynomial,16), f"0>{size}b")] + [1]
 
-        #assign attributes
+        # assign attributes
         self.primitive_polynomial = primitive_polynomial
         self.size = size
         self.is_inverted = False
@@ -205,18 +209,18 @@ class Fibonacci(FeedbackFunction):
         n = self.size
 
         if not self.is_inverted:
-            # shift toward 0: bit 0 is discarded, the feedback lands on bit n-1.
-            # Undoing it shifts toward n-1, and B's variables move down one index.
+            # shift toward 0: bit 0 is discarded, the feedback lands on bit n-1;
+            # undoing it shifts toward n-1, and B's variables move down one index
             discarded, feedback_at, offset = 0, n - 1, -1
         else:
-            # mirror image: bit n-1 is discarded, the feedback lands on bit 0.
+            # mirror image: bit n-1 is discarded, the feedback lands on bit 0
             discarded, feedback_at, offset = n - 1, 0, +1
 
         feedback = self.fn_list[feedback_at]
 
-        # The summands of the feedback, read through nested XOR gates. A XOR
+        # the summands of the feedback, read through nested XOR gates; a XOR
         # gate met a second time is kept whole: its two occurrences cancel, and
-        # expanding shared gates again could take exponential time.
+        # expanding shared gates again could take exponential time
         summands: list[BooleanFunction] = []
         expanded: set[BooleanFunction] = set()
         stack: list[BooleanFunction] = [feedback]
@@ -240,6 +244,7 @@ class Fibonacci(FeedbackFunction):
                 lone.append(summand)
             else:
                 rest.append(summand)
+
         remainder = XOR(*rest) if rest else XOR(CONST(0))
 
         if len(lone) % 2 == 1 and discarded not in remainder.idxs_used():
@@ -264,9 +269,9 @@ class Fibonacci(FeedbackFunction):
             substitution[discarded] = CONST(0)
             b = feedback.compose(substitution)
 
-        # The recovered bit: the feedback's own value, XOR B re-indexed through
-        # the undone shift. Every other bit just reads the neighbour the undone
-        # shift brought it from.
+        # the recovered bit: the feedback's own value, XOR B re-indexed through
+        # the undone shift; every other bit just reads the neighbour the undone
+        # shift brought it from
         return [
             XOR(VAR(feedback_at), b) if i == discarded else BooleanFunction.from_ANF([[i + offset]])
             for i in range(n)
@@ -391,7 +396,7 @@ class Fibonacci(FeedbackFunction):
             the linear path, `_BM_NL_bijective` on the nonlinear one.
         """
         if not nonlinear:
-            #run berlekamp massey to determine primitive polynomial
+            # run berlekamp massey to determine primitive polynomial
             size, poly = berlekamp_massey(seq, bijective = bijective)
             fn = Fibonacci(size, poly[:size+1].tolist())
 
@@ -400,7 +405,7 @@ class Fibonacci(FeedbackFunction):
             fn = Fibonacci(size, [])
             fn[size-1].add_arguments(f)
 
-        #return Fibonacci LFSR parameters
+        # return Fibonacci LFSR parameters
         init_state = seq[:size]
         return init_state, fn
 
@@ -472,7 +477,7 @@ class Fibonacci(FeedbackFunction):
 
         for inpt in range(self.size):
             for outpt in range(self.size):
-                #iterate through the VAR objects in the linear function portion
+                # iterate through the VAR objects in the linear function portion
                 for leaf in self.fn_list[outpt].inputs():
                     if isinstance(leaf,VAR) and leaf.index == inpt:
                         matrix[outpt][inpt] = 1

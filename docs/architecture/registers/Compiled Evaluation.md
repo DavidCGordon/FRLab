@@ -34,7 +34,10 @@ handle, stored as `_compiled`:
 - `_compiled(states)`, on a two-dimensional array with one state per row,
   returns the next state of every row (section 4).
 
-The state is one `uint8` per bit. Compilation happens in `compile()` itself.
+The state is one `uint8` per bit. Compilation happens in `compile()` itself,
+except for two forms compiled on first use: the packed form `period()` runs
+on (section 3), at the first `period()`, and the bit-sliced kernel, at the
+first batch that uses it.
 An update holding a node class other than the built-in gates, `VAR` and a 0/1
 `CONST` cannot be lowered, and is compiled from the statements of
 `generate_python` with numba instead (`Compilation.Backends.Numba`), behind the
@@ -107,16 +110,30 @@ calling stays alive.
 |--------|-----------|----------------|
 | `clock()` | A Python call into `Drivers.step`, which checks the lengths and calls the kernel by address | Dominated by the Python call: 220 to 235 ns, in the `registers.clock_calls` benchmarks (200,000 clocks in 43.6 to 46.9 ms) |
 | `run(n)` | A compiled generator (`Drivers.run`) that clocks and yields to Python each cycle | 50 to 66 ns per state for an empty loop body, in the `registers.run_compiled` benchmarks |
-| `period()` | A loop compiled as a whole (section 3) | Tens of nanoseconds |
+| `run(n, buffer=K)` | One call into `Drivers.run_into` per `K` states, which writes them into the rows of an array; a Python generator points `_state` at each row in turn ([Interface Changes](../compilation/compilation-design/Interface%20Changes.md#buffered-run)) | A Python generator's yield per state, with the call into compiled code shared among `K` states: less than `run(n)` for `K` of 64 or more |
+| `period()` | A loop compiled as a whole (section 3), on the packed layout when the update's family reports facts (`Compilation/Packed.py`) | Tens of nanoseconds on bytes in the measurements of section 3; 0.88 to 5.5 ns on the packed layout in the `registers.period_compiled_unsafe` benchmarks ([Measurements](../compilation/compilation-design/Measurements.md#the-period-on-the-packed-layout), 2026-12-12) |
 | `reg.clock()`, `reg.run(n)` inside a user's `numba.njit` function | The kernel call, emitted into the user's code, on the packed layout where that clocks faster ([User Code in Numba](../compilation/compilation-design/User%20Code%20in%20Numba.md#registers-inside-numba)) | The update's own cost: 1.06 to 12.4 ns per state in the `registers.njit_register_*` benchmarks (2026-12-13); held as bytes, the same as a hand-written loop over two buffers, and held packed, 1.06 ns on `fibonacci_32` and `tfunction_32` against 2.8 and 11.4 ns for that loop |
 
-The two benchmark figures were measured 2026-12-11 on the development machine
+The `clock()` and `run(n)` figures were measured 2026-12-11 on the development machine
 of [Measurements](../compilation/compilation-design/Measurements.md); the
 numba implementation measured the same within 12% on both.
 
 `run` hands control back to Python once per clock, which costs several times
 what the update does. Nothing about the update's code changes
-that. Work that needs many clocks without Python seeing each state belongs in a
+that. A buffer, `run(n, buffer=K)`, makes each return cheaper, by computing
+`K` states per call, but the loop body still runs in Python at every state.
+
+`Drivers.run` clocks the two arrays it was given for the whole run, and a
+loop body can leave the state in another array: `set_state` and `reset` make
+the register hold a new one, and `clock()` swaps the two. So after each state
+`_run_compiled` checks that `_state` is still the array being clocked, and if
+it is not, copies the state it finds back into that array before the next
+clock. The states that follow a write are therefore computed from the state
+the write left, as in an uncompiled run. If the write made the register hold
+a batch, the rest of the run is the batch's. A batch's run reads `_state` at
+every clock, so it follows a write without a check of that kind; if the write
+left one state, or a batch sliced another way than the one the run started
+with, the handle clocks it from then on in place of the bit-sliced kernel. Work that needs many clocks without Python seeing each state belongs in a
 compiled loop of its own, as `period` is.
 
 ## 3. The compiled loops
@@ -131,6 +148,16 @@ to a function, and each clock is a call through it. Before `Compilation`, the
 loops were in `FeedbackRegister.py` and took the numba-compiled update as an
 argument of type `FunctionType(void(uint8[:], uint8[:]))`; the design, and the
 measurements below, are of that form.
+
+When the update has a packed form, `period()` does not use these loops but
+`Drivers.period_packed`, which packs the state and calls the same two
+searches emitted in LLVM IR beside the packed kernel
+(`Compilation.Runtime.PackedKernel`, `Compilation.Backends.LLVM.packed_ir`).
+Those searches are compiled with each packed kernel, and inline the update
+when its residue has at most `INLINE_RESIDUE_GATES` gates
+([Measurements](../compilation/compilation-design/Measurements.md#the-period-on-the-packed-layout)).
+The rejection below is of inlining into the numba loops, which serve every
+update.
 
 ### The state comparison does not allocate
 
@@ -227,8 +254,8 @@ states on each of them.
 
 ## 4. How close this is to the machine's limit
 
-The compiled loops are not close to that limit, and the gap is in the design,
-not the compiler. numba compiles
+The compiled loops of the numba implementation measured here were not close to
+that limit, and the gap is in the design, not the compiler. numba compiles
 through LLVM, the backend clang uses, so the same program written in C is
 expected to produce much the same machine code; that expectation was not
 tested, and no C build was timed. The table compares four ways of
@@ -237,7 +264,7 @@ stream:
 
 | Variant | ns per clock |
 |---------|-------------:|
-| Update called through a pointer once per clock, as the library's loops do | 46.4 |
+| Update called through a pointer once per clock, as the library's loops did | 46.4 |
 | The same byte-per-bit update inlined in the loop | 6.5 |
 | The whole state packed into one 64-bit word, parity by shifts | 6.6 |
 | Bit-sliced: each array element a 64-bit word carrying 64 registers | 6.3, or 0.098 per register |
@@ -264,7 +291,12 @@ The possible improvements are these:
 - **Packed state.** One word per register removes the per-bit loads and
   stores. The measurement above used a shift-based parity and came out level
   with the inlined byte version; a population-count instruction would do
-  better, but that was not measured.
+  better, but that was not measured. Implemented for `period()` and for a
+  register inside a user's numba code: a family reports facts about its
+  update, compiled on the packed layout with the parity as `llvm.ctpop`
+  (`Compilation/Facts.py`, `Compilation/Packed.py`); the period search of a
+  23-bit Fibonacci LFSR measured 0.88 ns per clock there
+  ([Measurements](../compilation/compilation-design/Measurements.md#the-period-on-the-packed-layout)).
 - **Inlining the update into the loops.** Measured and rejected; see section 3.
 - **The cube equation generator's loops.** Done:
   `Cryptanalysis/Components/EquationGenerators/CubeEqGenerator.py` holds its

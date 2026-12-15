@@ -29,7 +29,7 @@ jobs:
   benchmark:
     name: Benchmark
     runs-on: ubuntu-latest
-    # The run takes about 80 minutes and stops itself at 110
+    # The run takes about 110 minutes and stops itself at 110
     # (benchmarks/__main__.py), reporting what it measured; this limit is for
     # a hang. Public repositories' runners are free, and a job may run for six
     # hours.

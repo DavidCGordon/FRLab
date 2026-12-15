@@ -239,12 +239,12 @@ class FCSR(FeedbackFunction):
         if den == 1 and num == 1:
             return (2,[1,0,1])
 
-        # Sizes and the split in integers: num and den are as long as the
-        # sequence they came from, past what a float holds exactly. For an
+        # sizes and the split in integers: num and den are as long as the
+        # sequence they came from, past what a float holds exactly; for an
         # integer x >= 1, ceil(log2(x)) is (x - 1).bit_length(), and
         # ceil(log2(|num|/3 + 1)) is the least s with 3 * 2^s >= |num| + 3,
-        # which is ceil((|num| + 3) / 3) - 1 written in s bits.
-        if  num > 0:
+        # which is ceil((|num| + 3) / 3) - 1 written in s bits
+        if num > 0:
             size = 1 + (max(den, num) - 1).bit_length()
             values = 2**size - num
             carries = 0

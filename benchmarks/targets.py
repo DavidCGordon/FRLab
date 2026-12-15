@@ -78,9 +78,9 @@ def mpr(size: int) -> MPR:
 
 # ── chained registers ────────────────────────────────────────────────────────
 
-# Each CMPR's block sizes have pairwise coprime periods 2^n - 1. The suites
+# each CMPR's block sizes have pairwise coprime periods 2^n - 1: the suites
 # check a CMPR's period against their product (`cmpr_period`) only where they
-# have measured that the state they start from lies on such a cycle.
+# have measured that the state they start from lies on such a cycle
 CMPR_SIZES = {
     "cmpr8": (5, 3),
     "cmpr12": (7, 5),
@@ -90,7 +90,11 @@ CMPR_SIZES = {
 }
 
 
-def cmpr(name: str, template: str = "arman", max_and: int = 2) -> CMPR:
+def cmpr(
+    name: str,
+    template: str = "arman",
+    max_and: int = 2
+) -> CMPR:
     """A CMPR with the block sizes `CMPR_SIZES` gives ``name``, chained by a
     seeded template."""
     _seed(1)
@@ -135,6 +139,8 @@ def cube_target() -> CMPR:
         MPR(3, [1, 1, 0, 1], [1, 0, 1]),
         MPR(2, [1, 1, 1], [1, 1]),
     ])
+
+    # the chaining, bit by bit:
     chained[0].add_arguments(BooleanFunction.from_ANF([True, [6], [2, 3, 7, 13]]))
     chained[1].add_arguments(BooleanFunction.from_ANF([[2], [3], [4, 9, 11, 14]]))
     chained[2].add_arguments(BooleanFunction.from_ANF([True, [10], [5, 7, 11, 15]]))
@@ -144,6 +150,7 @@ def cube_target() -> CMPR:
     chained[7].add_arguments(BooleanFunction.from_ANF([[10], [15], [11, 12, 13, 14]]))
     chained[8].add_arguments(BooleanFunction.from_ANF([True, [10], [11, 12, 14, 16]]))
     chained[9].add_arguments(BooleanFunction.from_ANF([[11], [12], [13, 14, 15, 16]]))
+
     return chained
 
 
@@ -183,7 +190,12 @@ def fcsr(bits: int) -> FCSR:
 
 # ── Boolean functions ────────────────────────────────────────────────────────
 
-def random_anf(num_vars: int, num_terms: int, max_degree: int, seed: int) -> BooleanFunction:
+def random_anf(
+    num_vars: int,
+    num_terms: int,
+    max_degree: int,
+    seed: int
+) -> BooleanFunction:
     """A seeded random function in ANF: ``num_terms`` monomials of degree 1
     to ``max_degree`` over ``num_vars`` variables."""
     rng = random.Random(seed)
@@ -191,32 +203,48 @@ def random_anf(num_vars: int, num_terms: int, max_degree: int, seed: int) -> Boo
     return BooleanFunction.from_ANF(terms)
 
 
-def random_dag(num_vars: int, num_gates: int, seed: int) -> BooleanFunction:
+def random_dag(
+    num_vars: int,
+    num_gates: int,
+    seed: int
+) -> BooleanFunction:
     """A seeded random circuit of AND, XOR, OR and NOT gates, each reading
-    two or three earlier nodes, so that nodes are shared: a DAG rather than a
-    tree. The output XORs the last eight gates."""
+    two or three earlier nodes (a NOT reads one), so that nodes are shared: a
+    DAG rather than a tree. The output XORs the last eight gates."""
     rng = random.Random(seed)
     nodes: list[BooleanFunction] = [VAR(i) for i in range(num_vars)]
+
     for _ in range(num_gates):
         kind = rng.choice((AND, XOR, XOR, OR, NOT))
         if kind is NOT:
             nodes.append(NOT(rng.choice(nodes)))
         else:
             nodes.append(kind(*rng.sample(nodes, rng.randint(2, 3))))
+
     return XOR(*nodes[-8:])
 
 
-def random_circuit(num_vars: int, num_gates: int, seed: int) -> BooleanFunction:
+def random_circuit(
+    num_vars: int,
+    num_gates: int,
+    seed: int
+) -> BooleanFunction:
     """A seeded random circuit like `random_dag`, but whose output XORs every
     gate that no other gate reads, so that every gate is part of it."""
     rng = random.Random(seed)
     nodes: list[BooleanFunction] = [VAR(i) for i in range(num_vars)]
     read: set[int] = set()
+
     for _ in range(num_gates):
         kind = rng.choice((AND, XOR, XOR, OR, NOT))
-        chosen = [rng.randrange(len(nodes))] if kind is NOT else rng.sample(range(len(nodes)), rng.randint(2, 3))
+        chosen = (
+            [rng.randrange(len(nodes))] if kind is NOT
+            else rng.sample(range(len(nodes)), rng.randint(2, 3))
+        )
         read.update(chosen)
         nodes.append(kind(*[nodes[i] for i in chosen]))
+
+    # the output reads every gate nothing else reads
     return XOR(*[node for i, node in enumerate(nodes) if i >= num_vars and i not in read])
 
 

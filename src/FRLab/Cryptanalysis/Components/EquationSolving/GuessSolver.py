@@ -41,7 +41,7 @@ def keystream_verifier(
     feedback_fn,
     output_fn,
     keystream,
-    test_length: int = 1000,
+    test_length: int = 1000
 ) -> Callable[[np.ndarray], bool]:
     """Build the default check: does a candidate state reproduce the keystream?
 
@@ -66,12 +66,13 @@ def keystream_verifier(
         raise ValueError("guess_and_solve needs a keystream or a verify function")
 
     F = FeedbackRegister(0, feedback_fn)
-    # Use the compiled clocking when the caller has compiled the function,
-    # and the uncompiled path otherwise -- they produce the same states.
-    # Defaulting to compiled made this raise for any caller that hadn't,
+
+    # use the compiled clocking when the caller has compiled the function,
+    # and the uncompiled path otherwise -- they produce the same states;
+    # defaulting to compiled made this raise for any caller that hadn't,
     # which is every attack's dynamic (no monomial profile) path except
     # FAA's, whose offline phase happens to compile the function for its
-    # own use.
+    # own use
     compiled = getattr(feedback_fn, "_compiled", None) is not None
     test_length = min(test_length, len(keystream))
     test_keystream = np.asarray(keystream[:test_length], dtype=np.uint8)
@@ -82,6 +83,7 @@ def keystream_verifier(
         F.set_state(candidate)
         if compiled:
             return _reads(F, output, test_keystream)
+
         for t, state in enumerate(F.run(test_length, compiled=False)):
             if output_fn.eval(state) != test_keystream[t]:
                 return False

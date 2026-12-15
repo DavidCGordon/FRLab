@@ -15,3 +15,6 @@ properties built on it.
 - [Division Property](Division%20Property.md): what algebraic information
   remains in a multiset of intermediate values, as integral cryptanalysis uses
   it.
+- [Cryptographic Properties](Cryptographic%20Properties.md): the Walsh
+  transform, balance, nonlinearity, correlation immunity, resiliency and
+  algebraic immunity, and how each is computed from a truth table.

@@ -4,12 +4,14 @@ This part of [Compilation Design](../Compilation%20Design.md) records what was
 measured before the design was settled: a prototype's period loop against
 numba's, the throughput of bit-sliced updates, how compile time grows with the
 size of a kernel, and what it costs to call an llvmlite-compiled kernel from
-numba. The layouts are those of
+numba; and, measured after it was built, the period search on the packed
+layout. The layouts are those of
 [Layouts and Observation](Layouts%20and%20Observation.md).
 
 ## Conditions
 
-All figures were measured on 2026-12-11 on one Windows 11 machine with an AMD
+Tables 1 to 3 were measured on 2026-12-11, and Table 4 on 2026-12-12 (its
+section gives its conditions), on one Windows 11 machine with an AMD
 Zen 5 processor (llvmlite reports it as `znver5`; AVX-512 is available), under
 Python 3.15.2, numba 0.68.1, and llvmlite 0.50.0 with LLVM 22.1.0. Each figure
 is the minimum over 3 runs. On this kind of machine run-to-run noise is about
@@ -56,7 +58,7 @@ that compares each state with the start state), from the all-ones start state
 with a limit of 20 million clocks.
 
 - **numba** is `FeedbackRegister.period(safe=False)` after warm-up: the library's
-  code today.
+  code at the time, before `Compilation`.
 - **Pointer call** is the kernel compiled in a module of its own, marked
   `noinline`, and called through a function-pointer argument from a loop written
   in LLVM IR, in the byte layout, comparing states byte by byte and stopping at
@@ -107,7 +109,9 @@ the unrolled 8-bit CMPR.
   CMPRs, made `fibonacci_64` 1.9 times slower (10.6 against 5.5 ns), and made
   `tfunction_32` 4.1 times slower (46.3 against 11.3 ns). The causes were not
   investigated. This is why inlining is a per-register choice for the planner
-  (decision 4 of the overview), not a rule.
+  (decision 4 of the overview), not a rule. With no planner built, the period
+  searches on the byte layout call the kernel, and those on the packed layout
+  inline it when its residue is small ([Table 4](#the-period-on-the-packed-layout)).
 - **Bit-slicing.** At 512 lanes one register cost 0.011 to 0.043 ns per clock:
   about 140 to 1,070 times less than the pointer-call loop clocking one
   register, and about 600 to 2,000 times less than numba's. This helps batch
@@ -178,14 +182,17 @@ first; the other two are untested:
   between the two" of
   [Compiled Evaluation](../../registers/Compiled%20Evaluation.md) §3, which
   starts a period search in a shared loop and moves to a specialized one only if
-  the search runs long, and which the library does not implement.
+  the search runs long, and which the library does not implement. Of it, only
+  a threshold is built: with `opt_level=None`, a kernel of more than
+  `Runtime.FAST_COMPILE_ABOVE` (8,000) gates is compiled at O0 and never
+  recompiled at O3.
 - **Chunking.** Split a very large kernel into pieces of about 2,000 operations.
   LLVM's instruction selection works on one basic block at a time, so bounding
-  the size of what it is given at once should bound its cost. Untested, and
-  since the dominant stage was not measured, it is not known that instruction
-  selection is where the time goes.
+  the size of what it is given at once should bound its cost. Untested and not
+  built, and since the dominant stage was not measured, it is not known that
+  instruction selection is where the time goes.
 - **A disk cache** of compiled kernels, so that a kernel compiled once is not
-  compiled again. Untested.
+  compiled again. Untested and not built.
 
 ## Calling an llvmlite kernel from numba
 
@@ -209,13 +216,13 @@ the njit loop, each equal to the uncompiled clock. Each figure is the minimum of
 |---|---:|
 | the ctypes function object, called from Python | 1,414.5 per call |
 | a one-line `@njit` wrapper that calls the kernel, called from Python | 165.6 per call |
-| today's numba-compiled update (`fn.compile()`, then `_compiled_inplace(a, b)`), called from Python | 161.1 per call |
+| the numba-compiled update of the time (`fn.compile()`, then `_compiled_inplace(a, b)`, both since replaced by the handle), called from Python | 161.1 per call |
 | inside a user-style `@njit` loop: clock, swap the two buffers, add `a[0]` to a counter (a stand-in for analysing each state) | 13.5 per clock |
 
 ### What the table shows
 
 - **Calls from Python.** Through a numba wrapper the llvmlite kernel cost
-  165.6 ns per call, level with today's compiled update at 161.1 ns (within the
+  165.6 ns per call, level with the numba-compiled update at 161.1 ns (within the
   ±7% noise), so `clock()` need not get slower under the design. Through ctypes
   it cost 1,414.5 ns, about 8.5 times more, which rules ctypes out for calls
   once per clock, as the reading of Table 2 had estimated.
@@ -229,7 +236,7 @@ the njit loop, each equal to the uncompiled clock. Each figure is the minimum of
   50 to 66 ns per state in the `registers.run_compiled` benchmarks
   ([Compiled Evaluation](../../registers/Compiled%20Evaluation.md) §2), and any
   analysis written in its body adds Python's cost per operation. The 13.5 ns is
-  also below today's numba period loop for the
+  also below the numba period loop of the time for the
   same register, 31.0 ns in [Table 1](#the-period-loop); Table 1 was a different
   run on the same day, so that comparison is to be taken with care.
 - **What was not tried here.** In this probe the kernel was a global constant

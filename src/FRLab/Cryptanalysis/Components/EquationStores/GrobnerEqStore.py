@@ -94,13 +94,20 @@ def _lead(poly: GradedANF) -> int | None:
     return int.from_bytes(poly.terms[-1].tobytes(), "little")
 
 
-def _bits(monomial: int, words: int) -> np.ndarray:
+def _bits(
+    monomial: int,
+    words: int
+) -> np.ndarray:
     """An integer bitset as the words of a `GradedANF` monomial."""
     words = max(words, -(-monomial.bit_length() // 64), 1)
     return np.frombuffer(monomial.to_bytes(8 * words, "little"), dtype="<u8").astype(np.uint64)
 
 
-def _linear(variable: int, value: int, words: int) -> GradedANF:
+def _linear(
+    variable: int,
+    value: int,
+    words: int
+) -> GradedANF:
     """The polynomial $`x_v + c`$, which says variable $`v`$ is the constant $`c`$."""
     terms = np.zeros((1 + value, words), np.uint64)
     terms[value, variable >> 6] = np.uint64(1) << np.uint64(variable & 63)
@@ -117,7 +124,10 @@ def _variables(monomial: int) -> frozenset[int]:
     return frozenset(variables)
 
 
-def _bisect(leads: list[int], lead: int) -> int:
+def _bisect(
+    leads: list[int],
+    lead: int
+) -> int:
     """Where `bisect.bisect` puts `lead` in `leads` when both hold frozensets.
 
     Frozensets compare by inclusion, `a < b` when `a` is a proper subset of
@@ -132,6 +142,7 @@ def _bisect(leads: list[int], lead: int) -> int:
             high = middle
         else:
             low = middle + 1
+
     return low
 
 
@@ -142,7 +153,10 @@ class PQNode:
     """
     __slots__ = ("lead_term", "poly")
 
-    def __init__(self, lead_monomial: int, poly: GradedANF):
+    def __init__(self,
+        lead_monomial: int,
+        poly: GradedANF
+    ):
         self.poly = poly
         self.lead_term = lead_monomial
 
@@ -194,10 +208,13 @@ class GroebnerEqStore(FilteringEqStore):
         if self._basis is None:
             empty = np.empty((0, self._width), np.uint64)
             rows = np.concatenate([poly.terms for poly in self._polys] or [empty])
+
             offsets = np.zeros(len(self._polys) + 1, np.int64)
             np.cumsum([len(poly) for poly in self._polys], out=offsets[1:])
+
             leads = np.array([poly.terms[-1] for poly in self._polys], np.uint64).reshape(-1, self._width)
             self._basis = (rows, offsets, leads)
+
         return self._basis
 
     def _widen_to(self, words: int) -> None:
@@ -209,14 +226,20 @@ class GroebnerEqStore(FilteringEqStore):
         self._solved_polys = {v: poly.widened(words) for v, poly in self._solved_polys.items()}
         self._basis = None
 
-    def _insert(self, index: int, poly: GradedANF, lead: int) -> None:
+    def _insert(self,
+        index: int,
+        poly: GradedANF,
+        lead: int
+    ) -> None:
         self._leads.insert(index, lead)
         self._polys.insert(index, poly)
         self.num_eqs += 1
+
         if self._basis is not None:
             # splice the polynomial into the mirror rather than rebuilding it
             rows, offsets, leads = self._basis
             at = offsets[index]
+
             rows = np.concatenate((rows[:at], poly.terms, rows[at:]))
             offsets = np.concatenate((offsets[:index + 1], offsets[index:] + len(poly)))
             leads = np.concatenate((leads[:index], poly.terms[-1:], leads[index:]))
@@ -243,11 +266,16 @@ class GroebnerEqStore(FilteringEqStore):
             return self._reduce(poly)
         return self._reduce(GradedANF.from_anf(poly)).to_anf()
 
-    def _syzygy(self, i: int, j: int) -> GradedANF:
+    def _syzygy(self,
+        i: int,
+        j: int
+    ) -> GradedANF:
         lead_i, lead_j = self._leads[i], self._leads[j]
         words = max(self._polys[i].words, self._polys[j].words)
-        return (self._polys[i].times_monomial(_bits(lead_j & ~lead_i, words))
-                + self._polys[j].times_monomial(_bits(lead_i & ~lead_j, words)))
+        return (
+            self._polys[i].times_monomial(_bits(lead_j & ~lead_i, words))
+            + self._polys[j].times_monomial(_bits(lead_i & ~lead_j, words))
+        )
 
     def syzygy(self, i, j):
         """The S-polynomial of basis elements `i` and `j`, as a `BooleanANF`."""
@@ -283,6 +311,7 @@ class GroebnerEqStore(FilteringEqStore):
                 equation = equation.compose({
                     var: BooleanANF([True]) if val else BooleanANF() for var, val in self.solved_vars.items()
                 })
+
             anf = equation
             variables = {var for monomial in anf.monomials() for var in monomial}
         else:
@@ -292,11 +321,11 @@ class GroebnerEqStore(FilteringEqStore):
             anf = BooleanANF.from_BooleanFunction(equation)
             variables = set(equation.idxs_used())
 
-        # num_vars counts the variables this store has ever seen. Solved
+        # num_vars counts the variables this store has ever seen: solved
         # variables were composed out above, so they cannot reappear in
         # `variables` and the growth of unknown_vars is exactly the number of
-        # new ones. This is the only place the set grows; every other site
-        # moves a variable to solved_vars, which leaves the total alone.
+        # new ones (this is the only place the set grows; every other site
+        # moves a variable to solved_vars, which leaves the total alone)
         prev_unknown = len(self.unknown_vars)
         self.unknown_vars |= variables
         self.num_vars += len(self.unknown_vars) - prev_unknown
@@ -315,9 +344,9 @@ class GroebnerEqStore(FilteringEqStore):
         return f"Basis: {self.num_eqs} -- Queue: {len(self.queue)} -- Solved: {len(self.solved_vars)}"
 
     def _consume_queue(self, num=None):
-        # A full reduction (no num) reports its own progress. A batch is a
+        # a full reduction (no num) reports its own progress; a batch is a
         # slice of a loop its caller is running -- SplitGrob calls this
-        # hundreds of times per solve -- so reporting is left to that caller.
+        # hundreds of times per solve -- so reporting is left to that caller
         progress = log.progress("Groebner reduction: processed") if num is None and self.queue else None
 
         # if no num provided, consume the whole queue
@@ -389,8 +418,9 @@ class GroebnerEqStore(FilteringEqStore):
                                 consumed, self._status(),
                             )
                             raise
-                        # _simplify rebuilds the equation/lead_term lists;
-                        # relocate insert_idx in the newly filtered basis.
+
+                        # _simplify rebuilds the equation/lead_term lists:
+                        # relocate insert_idx in the newly filtered basis
                         try:
                             insert_idx = self._leads.index(reduced_lead)
                         except ValueError:
@@ -439,8 +469,10 @@ class GroebnerEqStore(FilteringEqStore):
         mirror_rows, mirror_offsets, _ = self._mirror()
         rows, offsets, starts, start_offsets = assign_each(mirror_rows, mirror_offsets, zeros, ones)
         for i in range(len(self._polys)):
-            new_equation = GradedANF.from_arrays(rows[offsets[i]:offsets[i + 1]],
-                                                 starts[start_offsets[i]:start_offsets[i + 1]])
+            new_equation = GradedANF.from_arrays(
+                rows[offsets[i]:offsets[i + 1]],
+                starts[start_offsets[i]:start_offsets[i + 1]]
+            )
             if new_equation.is_one():
                 raise ValueError("Inconsistent")
 
@@ -453,9 +485,12 @@ class GroebnerEqStore(FilteringEqStore):
         for v, val in self.solved_vars.items():
             if v not in self._solved_polys:
                 self._solved_polys[v] = _linear(v, val, self._width)
+
         prefix = [self._solved_polys[v] for v in self.solved_vars]
         self._polys = prefix + new_eqs
         self.num_eqs = len(self._polys)
+
+        # the leading monomials, and a mirror to be rebuilt when next needed
         self._leads = []
         for eq in self._polys:
             lt = _lead(eq)

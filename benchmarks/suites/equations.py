@@ -56,6 +56,7 @@ def _system(kind: str):
     else:
         (fn, output), clocks = targets.attack_target(), 120
         secret = FeedbackRegister(0b10110101, fn)
+
     state = [int(b) for b in secret._state]
     keystream = [int(output.eval(r._state)) for r in secret.copy().run(clocks, compiled=False)]
     return fn, output, state, keystream
@@ -64,8 +65,10 @@ def _system(kind: str):
 def _equations(kind: str):
     """Each clock's equation, f(state_t) + z_t = 0, as a Boolean function."""
     fn, output, state, keystream = _system(kind)
-    equations = [XOR(equation, CONST(bit)) for equation, bit in
-                 zip(SymbolicEqGenerator(fn, output, len(keystream) - 1), keystream, strict=True)]
+    equations = [
+        XOR(equation, CONST(bit)) for equation, bit in
+        zip(SymbolicEqGenerator(fn, output, len(keystream) - 1), keystream, strict=True)
+    ]
     return fn, state, equations
 
 
@@ -82,8 +85,10 @@ def generate_equations(generator, kind):
 
     def run():
         equations = [equation.translate_ANF() for equation in make(fn, output, len(keystream) - 1)]
-        # Compared as ANFs: the same polynomial can be written in either order.
-        assert [BooleanANF.from_BooleanFunction(e) for e in equations] ==             [BooleanANF.from_BooleanFunction(e) for e in expected]
+        # compared as ANFs: the same polynomial can be written in either order
+        assert [BooleanANF.from_BooleanFunction(e) for e in equations] == [
+            BooleanANF.from_BooleanFunction(e) for e in expected
+        ]
     return run
 
 
@@ -169,6 +174,8 @@ def reduce_nonlinear(solver):
             for equation in equations:
                 store.insert_equation(equation)
             return sorted(Grob_Solver.reduce(store).solved_vars.items())
+
+        # LU or Gauss:
         store = LUEqStore(consistent=True) if solver == "lu" else EqStore(comb_to_idx=comb_to_idx)
         for equation in equations:
             store.insert_equation(equation)

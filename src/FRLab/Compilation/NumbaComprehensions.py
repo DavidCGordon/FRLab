@@ -144,6 +144,7 @@ def _min(iterable):
             empty = False
         elif value < best:
             best = value
+
     if empty:
         raise ValueError("min() iterable argument is empty")
     return best
@@ -157,6 +158,7 @@ def _min_default(iterable, default):
             empty = False
         elif value < best:
             best = value
+
     if empty:
         return default
     return best
@@ -173,6 +175,7 @@ def _min_key(iterable, key):
         elif rank < least:
             best = value
             least = rank
+
     if empty:
         raise ValueError("min() iterable argument is empty")
     return best
@@ -189,6 +192,7 @@ def _min_key_default(iterable, key, default):
         elif rank < least:
             best = value
             least = rank
+
     if empty:
         return default
     return best
@@ -202,6 +206,7 @@ def _max(iterable):
             empty = False
         elif value > best:
             best = value
+
     if empty:
         raise ValueError("max() iterable argument is empty")
     return best
@@ -215,6 +220,7 @@ def _max_default(iterable, default):
             empty = False
         elif value > best:
             best = value
+
     if empty:
         return default
     return best
@@ -231,6 +237,7 @@ def _max_key(iterable, key):
         elif rank > most:
             best = value
             most = rank
+
     if empty:
         raise ValueError("max() iterable argument is empty")
     return best
@@ -247,6 +254,7 @@ def _max_key_default(iterable, key, default):
         elif rank > most:
             best = value
             most = rank
+
     if empty:
         return default
     return best
@@ -303,10 +311,14 @@ def _next_default(iterable, default):
 
 # min and max, by which of `key` and `default` the call names
 _EXTREMES = {
-    builtins.min: {(False, False): _min, (False, True): _min_default,
-                   (True, False): _min_key, (True, True): _min_key_default},
-    builtins.max: {(False, False): _max, (False, True): _max_default,
-                   (True, False): _max_key, (True, True): _max_key_default},
+    builtins.min: {
+        (False, False): _min, (False, True): _min_default,
+        (True, False): _min_key, (True, True): _min_key_default
+    },
+    builtins.max: {
+        (False, False): _max, (False, True): _max_default,
+        (True, False): _max_key, (True, True): _max_key_default
+    },
 }
 
 _UNSUPPORTED = (
@@ -317,7 +329,10 @@ _UNSUPPORTED = (
     "order numba does not keep stable). Write it as a list comprehension, or as the loop.")
 
 
-def _template(function: Any, call: ir.Expr) -> Any:
+def _template(
+    function: Any,
+    call: ir.Expr
+) -> Any:
     """The loop that stands for `function(<generator expression>, ...)`, or None if there is none.
 
     :param function: The function called, as Python object.
@@ -331,27 +346,34 @@ def _template(function: Any, call: ir.Expr) -> Any:
     names = {name for name, _ in call.kws}
     if call.vararg is not None or call.varkwarg is not None:
         return None
+
     if function is builtins.sum or function is math.prod:
         if positional <= 2 and names <= {"start"} and positional + len(names) <= 2:
             return _sum if function is builtins.sum else _prod
         return None
+
     if function is builtins.min or function is builtins.max:
         # with a second positional argument, min compares its arguments
         if positional == 1 and names <= {"key", "default"}:
             return _EXTREMES[function]["key" in names, "default" in names]
         return None
+
     if function is builtins.sorted:
         # not with `key`: numba's sort is not stable, and values with equal
         # keys would come out in another order than Python's
         if positional != 1 or not names <= {"reverse"}:
             return None
         return _sorted_reverse if names else _sorted
+
     if function is builtins.next:
         if names or positional > 2:
             return None
         return _next if positional == 1 else _next_default
+
+    # the rest take the iterable alone
     if positional != 1 or names:
         return None
+
     if function is builtins.any:
         return _any
     if function is builtins.all:
@@ -414,9 +436,11 @@ def _read_by(stmt: ir.Stmt) -> list[ir.Var]:
         return []
     if not isinstance(stmt, ir.Assign):
         return stmt.list_vars()
+
     value = stmt.value
     if isinstance(value, ir.Var):
         return [value]
+
     # an expression or a yield; an argument, constant or global reads nothing
     if isinstance(value, (ir.Expr, ir.Yield)):
         return value.list_vars()
@@ -432,10 +456,14 @@ def _read_counts(func_ir: ir.FunctionIR) -> dict[str, int]:
                     counts[var.name] += 1
                 else:
                     counts[var.name] = 1
+
     return counts
 
 
-def _generator_in(func_ir: ir.FunctionIR, var: Any) -> tuple[ir.Expr, ir.Expr, list[str]] | None:
+def _generator_in(
+    func_ir: ir.FunctionIR,
+    var: Any
+) -> tuple[ir.Expr, ir.Expr, list[str]] | None:
     """The generator expression `var` holds, if it holds one that only `var` reads.
 
     A generator expression reaches its consumer through a chain of names, one
@@ -453,6 +481,8 @@ def _generator_in(func_ir: ir.FunctionIR, var: Any) -> tuple[ir.Expr, ir.Expr, l
     """
     if not isinstance(var, ir.Var):
         return None
+
+    # back along the chain to the first value that is not a name
     chain = [var.name]
     while True:
         definitions = func_ir._definitions.get(chain[-1], [])
@@ -462,23 +492,30 @@ def _generator_in(func_ir: ir.FunctionIR, var: Any) -> tuple[ir.Expr, ir.Expr, l
         if not isinstance(value, ir.Var):
             break
         chain.append(value.name)
+
     if not (isinstance(value, ir.Expr) and value.op == "call"):
         return None
     maker = guard(get_definition, func_ir, value.func)
     if not _is_generator_expression(maker):
         return None
+
     counts = _read_counts(func_ir)
     for name in chain:
         if counts.get(name, 0) != 1:
             return None
+
     return value, maker, chain
 
 
-def _called(func_ir: ir.FunctionIR, call: ir.Expr) -> Any:
+def _called(
+    func_ir: ir.FunctionIR,
+    call: ir.Expr
+) -> Any:
     """The Python object a call calls, where it is a global or an attribute of a global module."""
     callee = guard(get_definition, func_ir, call.func)
     if isinstance(callee, (ir.Global, ir.FreeVar)):
         return callee.value
+
     if isinstance(callee, ir.Expr) and callee.op == "getattr":
         module = guard(get_definition, func_ir, callee.value)
         if isinstance(module, (ir.Global, ir.FreeVar)) and inspect.ismodule(module.value):
@@ -490,24 +527,38 @@ def _inline_consumer(func_ir: ir.FunctionIR) -> bool:
     """Replace one call of a consumer on a generator expression by the consumer's loop."""
     for block in list(func_ir.blocks.values()):
         for i, stmt in enumerate(block.body):
-            if not (isinstance(stmt, ir.Assign) and isinstance(stmt.value, ir.Expr) and stmt.value.op == "call"):
+            if not (
+                isinstance(stmt, ir.Assign) and isinstance(stmt.value, ir.Expr) and stmt.value.op == "call"
+            ):
                 continue
+
             call = stmt.value
             if not call.args or _generator_in(func_ir, call.args[0]) is None:
                 continue
             template = _template(_called(func_ir, call), call)
             if template is None:
                 continue
-            inline_closurecall.inline_closure_call(func_ir, func_ir.func_id.func.__globals__, block, i, template)
+
+            inline_closurecall.inline_closure_call(
+                func_ir, func_ir.func_id.func.__globals__, block, i, template
+            )
             return True
+
     return False
 
 
-def _is_op(value: Any, op: str) -> bool:
+def _is_op(
+    value: Any,
+    op: str
+) -> bool:
     return isinstance(value, ir.Expr) and value.op == op
 
 
-def _loop_started_at(func_ir: ir.FunctionIR, block: ir.Block, i: int) -> tuple[int, ir.Var, list, int, int] | None:
+def _loop_started_at(
+    func_ir: ir.FunctionIR,
+    block: ir.Block,
+    i: int
+) -> tuple[int, ir.Var, list, int, int] | None:
     """The `for` loop the `getiter` at `block.body[i]` starts.
 
     numba translates `for x in it` as `getiter`, a jump to the loop's head,
@@ -525,37 +576,56 @@ def _loop_started_at(func_ir: ir.FunctionIR, block: ir.Block, i: int) -> tuple[i
     iterators = {block.body[i].target.name}
     for k in range(i + 1, len(block.body)):
         later = block.body[k]
+        # a copy of the iterator
         if isinstance(later, ir.Assign) and isinstance(later.value, ir.Var) and later.value.name in iterators:
             iterators.add(later.target.name)
             continue
-        if isinstance(later, ir.Assign) and _is_op(later.value, "iternext") and later.value.value.name in iterators:
+
+        # a head merged into this block: split it off
+        if (
+            isinstance(later, ir.Assign) and _is_op(later.value, "iternext")
+            and later.value.value.name in iterators
+        ):
             head = next_label()
             func_ir.blocks[head] = ir.Block(block.scope, later.loc)
             func_ir.blocks[head].body = block.body[k:]
             block.body = block.body[:k] + [ir.Jump(head, later.loc)]
             break
+
+        # anything else before the terminator: not the start of such a loop
         if k < len(block.body) - 1:
             return None
+
     if not isinstance(block.terminator, ir.Jump):
         return None
+
     head = block.terminator.target
     body = [stmt for stmt in func_ir.blocks[head].body if not isinstance(stmt, ir.Del)]
     if not (body and isinstance(body[0], ir.Assign) and _is_op(body[0].value, "iternext")
             and body[0].value.value.name in iterators and isinstance(body[-1], ir.Branch)):
         return None
+
+    # the value, the test of whether there was one, and the head's other statements
     pair = body[0].target.name
     item = None
     kept = []
     for stmt in body[1:-1]:
-        if isinstance(stmt, ir.Assign) and _is_op(stmt.value, "pair_first") and stmt.value.value.name == pair:
+        if (
+            isinstance(stmt, ir.Assign) and _is_op(stmt.value, "pair_first")
+            and stmt.value.value.name == pair
+        ):
             if item is not None:
                 return None
             item = stmt.target
-        elif isinstance(stmt, ir.Assign) and _is_op(stmt.value, "pair_second") and stmt.value.value.name == pair:
+        elif (
+            isinstance(stmt, ir.Assign) and _is_op(stmt.value, "pair_second")
+            and stmt.value.value.name == pair
+        ):
             if stmt.target.name != body[-1].cond.name:
                 return None
         else:
             kept.append(stmt)
+
     if item is None:
         return None
     return head, item, kept, body[-1].truebr, body[-1].falsebr
@@ -567,18 +637,24 @@ def _fuse_loop(func_ir: ir.FunctionIR) -> bool:
         for i, stmt in enumerate(block.body):
             if not (isinstance(stmt, ir.Assign) and _is_op(stmt.value, "getiter")):
                 continue
+
             found = _generator_in(func_ir, stmt.value.value)
             if found is None:
                 continue
             loop = _loop_started_at(func_ir, block, i)
             if loop is None:
                 continue
+
             _fuse(func_ir, block, stmt, found, loop)
             return True
+
     return False
 
 
-def _function_of(func_ir: ir.FunctionIR, maker: ir.Expr) -> pytypes.FunctionType:
+def _function_of(
+    func_ir: ir.FunctionIR,
+    maker: ir.Expr
+) -> pytypes.FunctionType:
     """The function a `make_function` makes, as a Python function, to be read and inlined.
 
     Each cell of its closure holds the variable of the enclosing function it
@@ -590,11 +666,17 @@ def _function_of(func_ir: ir.FunctionIR, maker: ir.Expr) -> pytypes.FunctionType
         if not _is_op(closure, "build_tuple"):
             raise AssertionError(f"a closure is a tuple of the variables captured, not {closure}")
         captured = closure.items
+
     cells = tuple(pytypes.CellType(variable) for variable in captured)
     return pytypes.FunctionType(maker.code, func_ir.func_id.func.__globals__, maker.code.co_name, None, cells)
 
 
-def _inlined(func_ir: ir.FunctionIR, block: ir.Block, i: int, function: pytypes.FunctionType) -> dict[int, ir.Block]:
+def _inlined(
+    func_ir: ir.FunctionIR,
+    block: ir.Block,
+    i: int,
+    function: pytypes.FunctionType
+) -> dict[int, ir.Block]:
     """Put the body of `function` in place of its call, the statement `block.body[i]`.
 
     numba's `inline_closure_call` reads the function it inlines with its
@@ -619,40 +701,66 @@ def _inlined(func_ir: ir.FunctionIR, block: ir.Block, i: int, function: pytypes.
     callee_ir = compiler.run_frontend(function)
     compile_generator_expressions(callee_ir)
     inline_closurecall.InlineClosureCallPass(callee_ir, cpu.ParallelOptions(False), {}, False).run()
+
     names = function.__code__.co_freevars
     # the generator's own `yield` is what `_fuse` is here for: no validator
     worker = inline_closurecall.InlineWorker(validator=None)
     _, blocks, _, _ = worker.inline_ir(func_ir, block, i, callee_ir, names)
+
+    # a read of a cell becomes the variable it stands for
     captured = {}
     if function.__closure__ is not None:
         for name, cell in zip(names, function.__closure__, strict=True):
             captured[name] = cell.cell_contents
     for inlined in blocks.values():
         for stmt in inlined.body:
-            if isinstance(stmt, ir.Assign) and isinstance(stmt.value, ir.FreeVar) and stmt.value.name in captured:
+            if (
+                isinstance(stmt, ir.Assign) and isinstance(stmt.value, ir.FreeVar)
+                and stmt.value.name in captured
+            ):
                 stmt.value = captured[stmt.value.name]
+
     func_ir._definitions = build_definitions(func_ir.blocks)
     return blocks
 
 
-def _remove_function(func_ir: ir.FunctionIR, maker: ir.Expr) -> None:
+def _remove_function(
+    func_ir: ir.FunctionIR,
+    maker: ir.Expr
+) -> None:
     """Remove a `make_function` whose calls are all inlined, with its closure, its defaults and its code.
 
     numba would otherwise try to compile the function, or to type it.
     """
     for other in func_ir.blocks.values():
-        other.body = [stmt for stmt in other.body if not (isinstance(stmt, ir.Assign) and stmt.value is maker)]
+        other.body = [
+            stmt for stmt in other.body if not (isinstance(stmt, ir.Assign) and stmt.value is maker)
+        ]
+
+    # then the closure and the defaults, where nothing else reads them, and the code
     counts = _read_counts(func_ir)
-    unread = {operand.name for operand in (maker.closure, maker.defaults)
-              if isinstance(operand, ir.Var) and operand.name not in counts}
+    unread = {
+        operand.name for operand in (maker.closure, maker.defaults)
+        if isinstance(operand, ir.Var) and operand.name not in counts
+    }
     for other in func_ir.blocks.values():
-        other.body = [stmt for stmt in other.body
-                      if not (isinstance(stmt, ir.Assign)
-                              and (stmt.target.name in unread
-                                   or (isinstance(stmt.value, ir.Const) and stmt.value.value is maker.code)))]
+        other.body = [
+            stmt for stmt in other.body
+            if not (
+                isinstance(stmt, ir.Assign)
+                and (
+                    stmt.target.name in unread
+                    or (isinstance(stmt.value, ir.Const) and stmt.value.value is maker.code)
+                )
+            )
+        ]
 
 
-def _call_in_full(func_ir: ir.FunctionIR, maker: ir.Expr, call: ir.Expr) -> ir.Expr | None:
+def _call_in_full(
+    func_ir: ir.FunctionIR,
+    maker: ir.Expr,
+    call: ir.Expr
+) -> ir.Expr | None:
     """The call of a nested function with every parameter given by position.
 
     The function's default values are variables of the enclosing function,
@@ -670,16 +778,20 @@ def _call_in_full(func_ir: ir.FunctionIR, maker: ir.Expr, call: ir.Expr) -> ir.E
     if (call.vararg is not None or call.varkwarg is not None or code.co_kwonlyargcount
             or code.co_flags & (inspect.CO_VARARGS | inspect.CO_VARKEYWORDS)):
         return None
+
     defaults = []
     if maker.defaults is not None:
         made = guard(get_definition, func_ir, maker.defaults)
         if not _is_op(made, "build_tuple"):
             return None
         defaults = made.items
+
     names = code.co_varnames[:code.co_argcount]
     keywords = dict(call.kws)
     arguments = list(call.args)
     first_default = len(names) - len(defaults)
+
+    # each parameter past those given by position: by keyword, else its default
     for index in range(len(arguments), len(names)):
         name = names[index]
         if name in keywords:
@@ -692,6 +804,7 @@ def _call_in_full(func_ir: ir.FunctionIR, maker: ir.Expr, call: ir.Expr) -> ir.E
             arguments.append(default)
         else:
             return None
+
     if keywords or len(arguments) != len(names):
         return None
     return ir.Expr.call(call.func, arguments, (), call.loc)
@@ -707,55 +820,71 @@ def _inline_function_holding_one(func_ir: ir.FunctionIR) -> bool:
         for i, stmt in enumerate(block.body):
             if not (isinstance(stmt, ir.Assign) and _is_op(stmt.value, "call")):
                 continue
+
             maker = guard(get_definition, func_ir, stmt.value.func)
             if not _is_function_holding_one(maker):
                 continue
             call = _call_in_full(func_ir, maker, stmt.value)
             if call is None:
                 continue
+
             block.body[i] = ir.Assign(call, stmt.target, stmt.loc)
             _inlined(func_ir, block, i, _function_of(func_ir, maker))
             return True
+
     return False
 
 
 def _remove_unread_functions(func_ir: ir.FunctionIR) -> None:
     """Remove the nested functions `_inline_function_holding_one` has left with no call."""
     counts = _read_counts(func_ir)
-    makers = [stmt.value for block in func_ir.blocks.values() for stmt in block.body
-              if isinstance(stmt, ir.Assign) and _is_function_holding_one(stmt.value)
-              and stmt.target.name not in counts]
+    makers = [
+        stmt.value for block in func_ir.blocks.values() for stmt in block.body
+        if isinstance(stmt, ir.Assign) and _is_function_holding_one(stmt.value)
+        and stmt.target.name not in counts
+    ]
     for maker in makers:
         _remove_function(func_ir, maker)
 
 
-def _fuse(func_ir: ir.FunctionIR, block: ir.Block, start: ir.Assign,
-          generator: tuple[ir.Expr, ir.Expr, list[str]], loop: tuple[int, ir.Var, list, int, int]) -> None:
+def _fuse(
+    func_ir: ir.FunctionIR,
+    block: ir.Block,
+    start: ir.Assign,
+    generator: tuple[ir.Expr, ir.Expr, list[str]],
+    loop: tuple[int, ir.Var, list, int, int]
+) -> None:
     call, maker, chain = generator
     head, item, kept, loop_body, loop_exit = loop
     loc = start.loc
     target = start.value.value
 
-    # The generator is made where the loop starts, not where it was written:
-    # take its call, and the names it was passed through, out of where they
-    # are, and call it in place of the `getiter`. What follows the call is the
-    # way out of the loop, which is where the generator's return then goes.
+    # the generator is made where the loop starts, not where it was written:
+    # take its call, and the names it was passed through, out of where they are
     names = set(chain)
     for other in func_ir.blocks.values():
-        other.body = [stmt for stmt in other.body
-                      if not (isinstance(stmt, ir.Assign) and stmt.target.name in names)]
+        other.body = [
+            stmt for stmt in other.body
+            if not (isinstance(stmt, ir.Assign) and stmt.target.name in names)
+        ]
+
+    # and call it in place of the `getiter`. What follows the call is the way
+    # out of the loop, which is where the generator's return then goes
     i = block.body.index(start)
     block.body = block.body[:i] + [ir.Assign(call, target, loc), ir.Jump(loop_exit, loc)]
     func_ir._definitions = build_definitions(func_ir.blocks)
     generator_blocks = _inlined(func_ir, block, i, _function_of(func_ir, maker))
 
-    # The yield hands its value to the loop's body, and what follows the
-    # yield is where the body's jumps back to the loop's head now go.
-    yields = [(label, j) for label, generator_block in generator_blocks.items()
-              for j, stmt in enumerate(generator_block.body)
-              if isinstance(stmt, ir.Assign) and isinstance(stmt.value, ir.Yield)]
+    # the yield hands its value to the loop's body, and what follows the
+    # yield is where the body's jumps back to the loop's head now go
+    yields = [
+        (label, j) for label, generator_block in generator_blocks.items()
+        for j, stmt in enumerate(generator_block.body)
+        if isinstance(stmt, ir.Assign) and isinstance(stmt.value, ir.Yield)
+    ]
     if len(yields) != 1:
         raise AssertionError(f"a generator expression yields in one place, and this one in {len(yields)}")
+
     label, j = yields[0]
     yielding = func_ir.blocks[label]
     resume = next_label()
@@ -764,14 +893,17 @@ def _fuse(func_ir: ir.FunctionIR, block: ir.Block, start: ir.Assign,
     value = yielding.body[j].value.value
     yielding.body = yielding.body[:j] + [ir.Assign(value, item, loc)] + kept + [ir.Jump(loop_body, loc)]
 
+    # the loop's head removed, and every jump to it sent to `resume`
     del func_ir.blocks[head]
     for other in func_ir.blocks.values():
         jump = other.terminator
         if isinstance(jump, ir.Jump) and jump.target == head:
             other.body[-1] = ir.Jump(resume, jump.loc)
         elif isinstance(jump, ir.Branch) and head in (jump.truebr, jump.falsebr):
-            other.body[-1] = ir.Branch(jump.cond, resume if jump.truebr == head else jump.truebr,
-                                       resume if jump.falsebr == head else jump.falsebr, jump.loc)
+            other.body[-1] = ir.Branch(
+                jump.cond, resume if jump.truebr == head else jump.truebr,
+                resume if jump.falsebr == head else jump.falsebr, jump.loc
+            )
 
     _remove_function(func_ir, maker)
 
@@ -779,9 +911,13 @@ def _fuse(func_ir: ir.FunctionIR, block: ir.Block, start: ir.Assign,
 _INLINED_BY_PYTHON = (builtins.any, builtins.all, builtins.tuple, builtins.list, builtins.set)
 
 
-def _is_call_of_bool(func_ir: ir.FunctionIR, value: Any) -> bool:
+def _is_call_of_bool(
+    func_ir: ir.FunctionIR,
+    value: Any
+) -> bool:
     if not (_is_op(value, "call") and len(value.args) == 1):
         return False
+
     callee = guard(get_definition, func_ir, value.func)
     return isinstance(callee, (ir.Global, ir.FreeVar)) and callee.value is bool
 
@@ -799,11 +935,14 @@ def _keep_the_calls(func_ir: ir.FunctionIR) -> bool:
         branch = block.terminator
         if not isinstance(branch, ir.Branch):
             continue
+
+        # the test, out of a call of `bool` if it is in one
         test = guard(get_definition, func_ir, branch.cond)
         if _is_call_of_bool(func_ir, test):
             test = guard(get_definition, func_ir, test.args[0])
         if not (_is_op(test, "binop") and test.fn is operator.is_):
             continue
+
         left = guard(get_definition, func_ir, test.lhs)
         right = guard(get_definition, func_ir, test.rhs)
         if not (isinstance(left, (ir.Global, ir.FreeVar)) and isinstance(right, (ir.Global, ir.FreeVar))):
@@ -811,15 +950,22 @@ def _keep_the_calls(func_ir: ir.FunctionIR) -> bool:
         if left.value is right.value and any(left.value is inlined for inlined in _INLINED_BY_PYTHON):
             block.body[-1] = ir.Jump(branch.falsebr, branch.loc)
             changed = True
+
+    # the branch no longer taken, now unreachable
     if changed:
         for label in ir_utils.compute_cfg_from_blocks(func_ir.blocks).dead_nodes():
             del func_ir.blocks[label]
+
     return changed
 
 
-def _is_module_attribute(func_ir: ir.FunctionIR, value: Any) -> bool:
+def _is_module_attribute(
+    func_ir: ir.FunctionIR,
+    value: Any
+) -> bool:
     if not _is_op(value, "getattr"):
         return False
+
     module = guard(get_definition, func_ir, value.value)
     return isinstance(module, (ir.Global, ir.FreeVar)) and inspect.ismodule(module.value)
 
@@ -850,6 +996,7 @@ def _remove_unread_temporaries(func_ir: ir.FunctionIR) -> None:
                         continue
                 kept.append(stmt)
             block.body = kept
+
         if not removed:
             return
 
@@ -857,7 +1004,7 @@ def _remove_unread_temporaries(func_ir: ir.FunctionIR) -> None:
 def compile_generator_expressions(func_ir: ir.FunctionIR) -> bool:
     """Replace each generator expression of a function by the loop that consumes it.
 
-    A function with no generator expression is returned as it is, after one
+    A function with no generator expression is left as it is, after one
     pass over its statements. One the fusion does not reach (used twice, or
     handed to a function that is not one of the consumers) is an error, with
     the forms that compile; numba itself rejects every one.
@@ -871,13 +1018,16 @@ def compile_generator_expressions(func_ir: ir.FunctionIR) -> bool:
     """
     if not _has_one(func_ir):
         return False
+
     try:
         ir_utils.remove_dels(func_ir.blocks)
         func_ir._definitions = build_definitions(func_ir.blocks)
         if _keep_the_calls(func_ir):
             func_ir._definitions = build_definitions(func_ir.blocks)
+
         while _inline_function_holding_one(func_ir) or _inline_consumer(func_ir) or _fuse_loop(func_ir):
             func_ir._definitions = build_definitions(func_ir.blocks)
+
         _remove_unread_temporaries(func_ir)
         _remove_unread_functions(func_ir)
         func_ir._definitions = build_definitions(func_ir.blocks)
@@ -890,6 +1040,7 @@ def compile_generator_expressions(func_ir: ir.FunctionIR) -> bool:
             f"FRLab.njit could not compile a generator expression in {func_ir.func_id.func_qualname} as a "
             f"loop ({type(error).__name__}: {error}). This is a fault in FRLab, not in the function: written "
             f"as a for loop, it compiles.", loc=func_ir.loc) from error
+
     left = _first_generator_expression(func_ir)
     if left is not None:
         raise errors.UnsupportedError(_UNSUPPORTED, loc=left.loc)
@@ -904,7 +1055,12 @@ def compile_generator_expressions(func_ir: ir.FunctionIR) -> bool:
 # `numba.extending.overload`, as a type is added to `len`: numba's function is
 # not replaced, and it still computes the lengths it knew.
 
-def _inner_length(context: Any, builder: Any, iterator_type: Any, iterator: Any) -> Any:
+def _inner_length(
+    context: Any,
+    builder: Any,
+    iterator_type: Any,
+    iterator: Any
+) -> Any:
     """The length of an iterator held inside another, by `length_of_iterator`, numba's or the overload below."""
     function_type = context.typing_context.resolve_value_type(inline_closurecall.length_of_iterator)
     inner_signature = function_type.get_call_type(context.typing_context, (iterator_type,), {})
@@ -921,24 +1077,33 @@ def _length(typingctx, val):
             with builder.if_then(iterator.forever, likely=False):
                 context.call_conv.return_user_exc(
                     builder, ValueError,
-                    ("reg.run() with no count never ends, and an array cannot hold its states: give it a count",))
+                    ("reg.run() with no count never ends, and an array cannot hold its states: give it a count",)
+                )
+
             remaining = builder.load(iterator.remaining)
             zero = remaining.type(0)
             return builder.select(builder.icmp_signed("<", remaining, zero), zero, remaining)
+
         return signature(types.intp, val), codegen
+
     if isinstance(val, (BitsType, StatesType)):
         def codegen(context, builder, sig, args):
             iterator = cgutils.create_struct_proxy(sig.args[0])(context, builder, value=args[0])
             register_type = sig.args[0].register
             length = context.get_function(len, signature(types.intp, register_type))(
-                builder, (iterator.register,))
+                builder, (iterator.register,)
+            )
             return builder.sub(length, builder.load(iterator.index))
+
         return signature(types.intp, val), codegen
+
     if isinstance(val, types.EnumerateType):
         def codegen(context, builder, sig, args):
             enumerated = cgutils.create_struct_proxy(sig.args[0])(context, builder, value=args[0])
             return _inner_length(context, builder, sig.args[0].source_type, enumerated.iter)
+
         return signature(types.intp, val), codegen
+
     if isinstance(val, types.ZipType):
         def codegen(context, builder, sig, args):
             zipped = cgutils.create_struct_proxy(sig.args[0])(context, builder, value=args[0])
@@ -949,8 +1114,11 @@ def _length(typingctx, val):
                     shortest = length
                 else:
                     shortest = builder.select(builder.icmp_signed("<", length, shortest), length, shortest)
+
             return shortest
+
         return signature(types.intp, val), codegen
+
     return None
 
 
@@ -963,8 +1131,10 @@ def _length_of_more(val):
 if hasattr(inline_closurecall, "length_of_iterator"):
     overload(inline_closurecall.length_of_iterator)(_length_of_more)
 else:
-    warnings.warn("numba has no length_of_iterator: array comprehensions over reg.run(n) are not "
-                  "compiled with this numba", errors.NumbaWarning, stacklevel=2)
+    warnings.warn(
+        "numba has no length_of_iterator: array comprehensions over reg.run(n) are not "
+        "compiled with this numba", errors.NumbaWarning, stacklevel=2
+    )
 
 
 # ── any, all and sum over other iterables ───────────────────────────────────
@@ -1036,7 +1206,10 @@ class NumbaPipeline(compiler.Compiler):
         return pipelines
 
 
-def njit(*args: Any, **kwargs: Any) -> Any:
+def njit(
+    *args: Any,
+    **kwargs: Any
+) -> Any:
     """`numba.njit` with one more compiler pass, which compiles generator expressions as loops.
 
     This is numba's decorator, called with `pipeline_class=NumbaPipeline`:

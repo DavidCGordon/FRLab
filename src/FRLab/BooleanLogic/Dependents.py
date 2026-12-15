@@ -24,7 +24,11 @@ from weakref import WeakKeyDictionary, ref
 _compiled_from: WeakKeyDictionary[Any, list[tuple[ref, ref]]] = WeakKeyDictionary()
 
 
-def track_compiled(owner: Any, compiled: Any, roots: Iterable[Any]) -> None:
+def track_compiled(
+    owner: Any,
+    compiled: Any,
+    roots: Iterable[Any]
+) -> None:
     """Record that `owner` compiled `compiled` from every node under `roots`.
 
     :param owner: The object holding the compiled code as `_compiled`.
@@ -40,12 +44,14 @@ def track_compiled(owner: Any, compiled: Any, roots: Iterable[Any]) -> None:
     """
     entry = (ref(owner), ref(compiled))
     seen: set[Any] = set()
+
     for root in roots:
         if hasattr(root, "postorder"):
             # roots share nodes, so each is walked only below what is recorded
             nodes = list(root.postorder(stop=seen.__contains__))
         else:
             nodes = [root]
+
         for node in nodes:
             seen.add(node)
             if node in _compiled_from:
@@ -72,6 +78,7 @@ def invalidate_compiled(nodes: Iterable[Any]) -> None:
     """
     if not _compiled_from:
         return
+
     for node in nodes:
         if node not in _compiled_from:
             continue

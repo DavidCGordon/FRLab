@@ -50,23 +50,36 @@ FAST_COMPILE_ABOVE = 8000
 _U8 = np.dtype(np.uint8)
 
 
-def _opt_level(program: IR.Program, opt_level: int | None) -> int:
+def _opt_level(
+    program: IR.Program,
+    opt_level: int | None
+) -> int:
     if opt_level is None:
         return 0 if program.gate_count > FAST_COMPILE_ABOVE else 3
+
     if opt_level not in (0, 1, 2, 3):
         raise ValueError(f"opt_level must be 0, 1, 2 or 3, not {opt_level!r}")
     return opt_level
 
 
-def _as_byte_array(data: Any, name: str) -> np.ndarray:
+def _as_byte_array(
+    data: Any,
+    name: str
+) -> np.ndarray:
     array = np.ascontiguousarray(data, dtype=np.uint8)
     if array.ndim not in (1, 2):
-        raise ValueError(f"{name} must be one state (one dimension) or a batch of states, "
-                         f"one per row (two dimensions), not an array of {array.ndim}")
+        raise ValueError(
+            f"{name} must be one state (one dimension) or a batch of states, "
+            f"one per row (two dimensions), not an array of {array.ndim}"
+        )
     return array
 
 
-def _check_out(out: Any, shape: tuple[int, ...], source: np.ndarray) -> np.ndarray:
+def _check_out(
+    out: Any,
+    shape: tuple[int, ...],
+    source: np.ndarray
+) -> np.ndarray:
     if not isinstance(out, np.ndarray) or out.dtype != _U8 or not out.flags.c_contiguous:
         raise ValueError("out must be a C-contiguous uint8 numpy array")
     if out.shape != shape:
@@ -86,7 +99,10 @@ def _register_state(value: Any) -> Any:
 class _Sliced:
     """The bit-sliced form of a program, compiled on the first batch that uses it."""
 
-    def __init__(self, program: IR.Program, opt_level: int):
+    def __init__(self,
+        program: IR.Program,
+        opt_level: int
+    ):
         self.words = LLVM.slice_words()
         self._engine, addresses = LLVM.compile_ir(
             [LLVM.sliced_ir(program, "sliced", self.words)], ["sliced"], opt_level)
@@ -111,7 +127,9 @@ class PackedKernel:
         self.program = program
         names = ["packed_step", "packed_period_unsafe", "packed_period_safe"]
         self._engine, addresses = LLVM.compile_ir([LLVM.packed_ir(program)], names, 3)
-        # one clock, `void packed_step(const u64 *in, u64 *out)`: what a register clocks with in numba
+
+        # one clock, `void packed_step(const u64 *in, u64 *out)`: what a register
+        # clocks with in numba
         self.step_address = addresses["packed_step"]
         self._step = _STEP(self.step_address)
         self._period_unsafe = addresses["packed_period_unsafe"]
@@ -128,6 +146,7 @@ class PackedKernel:
         size = self.program.size
         if state.shape != (size,):
             raise ValueError(f"a state of {size} bits was expected, not one of shape {state.shape}")
+
         words = np.zeros(8 * self.program.words, dtype=np.uint8)
         packed = np.packbits(state.astype(np.bool_), bitorder="little")
         words[:packed.size] = packed
@@ -156,7 +175,11 @@ class PackedKernel:
         self._step(words.ctypes.data, out.ctypes.data)
         return self.unpack(out)
 
-    def period(self, state: np.ndarray, limit: int, safe: bool) -> tuple[int, int] | None:
+    def period(self,
+        state: np.ndarray,
+        limit: int,
+        safe: bool
+    ) -> tuple[int, int] | None:
         """The period from `state`, as `Drivers.period_safe` and `period_unsafe` find it.
 
         :param state: The starting state, one cell per byte.
@@ -170,15 +193,23 @@ class PackedKernel:
         :rtype: tuple[int, int] | None
         """
         address = self._period_safe if safe else self._period_unsafe
-        return Drivers.period_packed(np.ascontiguousarray(state), address, self.program.size,
-                                     self.program.words, limit, safe)
+        return Drivers.period_packed(
+            np.ascontiguousarray(state), address, self.program.size,
+            self.program.words, limit, safe
+        )
 
 
 class _Compiled:
     """What both handles hold: the program, the kernel and how a batch is run."""
 
-    def __init__(self, program: IR.Program | None, backend: str, opt_level: int,
-                 keep_alive: Any, address: int, python_lines: list[str] | None = None):
+    def __init__(self,
+        program: IR.Program | None,
+        backend: str,
+        opt_level: int,
+        keep_alive: Any,
+        address: int,
+        python_lines: list[str] | None = None
+    ):
         self.program = program
         self.backend = backend
         self.opt_level = opt_level
@@ -207,7 +238,7 @@ class _Compiled:
         return self._sliced.address, self._sliced.words
 
     def _sliced_kernel_for(self, states: SlicedStates) -> int:
-        """The bit-sliced kernel's address for blocks of the states' width; 0 when there is none."""
+        """The bit-sliced kernel's address if its blocks are as wide as the states' blocks; 0 otherwise."""
         address, words = self._sliced_kernel
         return address if words == states.words else 0
 
@@ -241,9 +272,16 @@ class CompiledUpdate(_Compiled):
     :vartype backend: str
     """
 
-    def __init__(self, size: int, program: IR.Program | None, backend: str, opt_level: int,
-                 keep_alive: Any, address: int, python_lines: list[str] | None = None,
-                 plan: Callable[[], Packed.PackedProgram | None] | None = None):
+    def __init__(self,
+        size: int,
+        program: IR.Program | None,
+        backend: str,
+        opt_level: int,
+        keep_alive: Any,
+        address: int,
+        python_lines: list[str] | None = None,
+        plan: Callable[[], Packed.PackedProgram | None] | None = None
+    ):
         super().__init__(program, backend, opt_level, keep_alive, address, python_lines)
         self.size = size
         self._plan = plan
@@ -311,7 +349,10 @@ class CompiledUpdate(_Compiled):
             return (_llvm_update, (self.size, self.program, self.opt_level, self.packed_program))
         return (_numba_update, (self.size, self._python_lines))
 
-    def __call__(self, state: Any, out: np.ndarray | None = None) -> np.ndarray:
+    def __call__(self,
+        state: Any,
+        out: np.ndarray | SlicedStates | None = None
+    ) -> np.ndarray | SlicedStates:
         """The successor of a state, or of every row of a batch.
 
         :param state: A state of `size` bits, an array with one state per row,
@@ -339,13 +380,19 @@ class CompiledUpdate(_Compiled):
             return self._step_sliced_states(state, out)
         elif (register_state := _register_state(state)) is not None:
             return self(register_state, out)
+
+        # as an array of bytes, converted if need be
         state = _as_byte_array(state, "state")
         if state.shape[-1] != self.size:
-            raise ValueError(f"a state has {state.shape[-1]} bits, and the update was compiled for {self.size}")
+            raise ValueError(
+                f"a state has {state.shape[-1]} bits, and the update was compiled for {self.size}"
+            )
+
         if out is None:
             out = np.empty_like(state)
         else:
             out = _check_out(out, state.shape, state)
+
         if state.ndim == 1:
             Drivers.step(self._address, self.size, state, out)
         elif self._use_sliced(state.shape[0]):
@@ -353,18 +400,29 @@ class CompiledUpdate(_Compiled):
             Drivers.step_sliced(address, words, self.size, self.size, state, out)
         else:
             Drivers.step_rows(self._address, self.size, state, out)
+
         return out
 
-    def _step_sliced_states(self, states: SlicedStates, out: Any) -> np.ndarray | SlicedStates:
+    def _step_sliced_states(self,
+        states: SlicedStates,
+        out: Any
+    ) -> np.ndarray | SlicedStates:
         """The next states of a batch held bit-sliced, computed on its blocks."""
         if states.shape[1] != self.size:
-            raise ValueError(f"a state has {states.shape[1]} bits, and the update was compiled for {self.size}")
+            raise ValueError(
+                f"a state has {states.shape[1]} bits, and the update was compiled for {self.size}"
+            )
+
         if isinstance(out, SlicedStates):
             if out.blocks.shape != states.blocks.shape or out.rows != states.rows:
-                raise ValueError(f"out holds {out.rows} states of {out.shape[1]} bits, "
-                                 f"and the result {states.rows} of {self.size}")
+                raise ValueError(
+                    f"out holds {out.rows} states of {out.shape[1]} bits, "
+                    f"and the result {states.rows} of {self.size}"
+                )
             if np.shares_memory(out.blocks, states.blocks):
-                raise ValueError("out must not overlap the input: the kernel writes before it has read every bit")
+                raise ValueError(
+                    "out must not overlap the input: the kernel writes before it has read every bit"
+                )
             result = out
         elif out is None:
             result = SlicedStates(np.empty_like(states.blocks), states.rows)
@@ -372,36 +430,47 @@ class CompiledUpdate(_Compiled):
             # into an array of bytes: computed on the blocks, then converted once
             _check_out(out, states.shape, states.blocks)
             result = SlicedStates(np.empty_like(states.blocks), states.rows)
+
         address = self._sliced_kernel_for(states)
         if address:
-            Drivers.step_blocks(address, states.words, self.size, self.size, states.blocks, result.blocks)
+            Drivers.step_blocks(
+                address, states.words, self.size, self.size, states.blocks, result.blocks
+            )
         else:
             # no bit-sliced kernel (the numba backend): one call per row
             Sliced._pack(self(states.matrix()), result.blocks)
         result.changed()
+
         if out is None or out is result:
             return result
         return Sliced.from_blocks(result.blocks, states.rows, out=out)
 
 
-# The clocks each layout is timed over, and how many times, to choose between them
+# the clocks each layout is timed over, and how many times, to choose between them
 _CHOICE_CLOCKS = 4096
 _CHOICE_REPEATS = 3
 
 
-def _packed_clocks_faster(update: CompiledUpdate, packed: PackedKernel) -> bool:
+def _packed_clocks_faster(
+    update: CompiledUpdate,
+    packed: PackedKernel
+) -> bool:
     """Whether `packed` takes less time a clock than `update`'s byte kernel, each called through its address."""
     state = np.random.default_rng(0).integers(0, 2, update.size, dtype=np.uint8)
     words = packed.pack(state)
+
     timings = {}
     for name, address, start in (("bytes", update._address, state), ("packed", packed.step_address, words)):
+        # a warm-up call, not timed
         Drivers.clock_times(address, start, 1)
+
         best = float("inf")
         for _ in range(_CHOICE_REPEATS):
             began = time.perf_counter()
             Drivers.clock_times(address, start, _CHOICE_CLOCKS)
             best = min(best, time.perf_counter() - began)
         timings[name] = best
+
     return timings["packed"] < timings["bytes"]
 
 
@@ -418,8 +487,15 @@ class CompiledFunction(_Compiled):
     :vartype width: int
     """
 
-    def __init__(self, width: int, program: IR.Program | None, backend: str, opt_level: int,
-                 keep_alive: Any, address: int, python_lines: list[str] | None = None):
+    def __init__(self,
+        width: int,
+        program: IR.Program | None,
+        backend: str,
+        opt_level: int,
+        keep_alive: Any,
+        address: int,
+        python_lines: list[str] | None = None
+    ):
         super().__init__(program, backend, opt_level, keep_alive, address, python_lines)
         self.width = width
         self._packed_engine: Any = None
@@ -435,6 +511,7 @@ class CompiledFunction(_Compiled):
         """
         if self.program is None or self.backend != "llvm":
             return 0
+
         if not self._packed_address:
             self._packed_engine, addresses = LLVM.compile_ir(
                 [LLVM.packed_function_ir(self.program, "packed")], ["packed"], self.opt_level)
@@ -449,7 +526,10 @@ class CompiledFunction(_Compiled):
             return (_llvm_function, (self.program, self.opt_level))
         return (_numba_function, (self.width, self._python_lines))
 
-    def __call__(self, state: Any, out: np.ndarray | None = None) -> Any:
+    def __call__(self,
+        state: Any,
+        out: np.ndarray | None = None
+    ) -> Any:
         """The function's value on a state, or on every row of a batch.
 
         :param state: A state, an array with one state per row, a
@@ -472,25 +552,37 @@ class CompiledFunction(_Compiled):
             return self._evaluate_sliced_states(state, out)
         elif (register_state := _register_state(state)) is not None:
             return self(register_state, out)
+
+        # as an array of bytes, converted if need be
         state = _as_byte_array(state, "state")
         if state.shape[-1] < self.width:
-            raise ValueError(f"a state has {state.shape[-1]} bits, and the function reads bit {self.width - 1}")
+            raise ValueError(
+                f"a state has {state.shape[-1]} bits, and the function reads bit {self.width - 1}"
+            )
+
         if state.ndim == 1:
             if out is not None:
                 raise ValueError("out is only for a batch of states")
             return Drivers.evaluate(self._address, self.width, state)
+
+        # a batch
         if out is None:
             out = np.empty(state.shape[0], dtype=np.uint8)
         else:
             out = _check_out(out, (state.shape[0],), state)
+
         if self._use_sliced(state.shape[0]):
             address, words = self._sliced_address()
             Drivers.step_sliced(address, words, self.width, 1, state, out.reshape(-1, 1))
         else:
             Drivers.evaluate_rows(self._address, self.width, state, out)
+
         return out
 
-    def _evaluate_sliced_states(self, states: SlicedStates, out: np.ndarray | None) -> np.ndarray:
+    def _evaluate_sliced_states(self,
+        states: SlicedStates,
+        out: np.ndarray | None
+    ) -> np.ndarray:
         """The value on every state of a batch held bit-sliced, computed on its blocks.
 
         Only the one bit of each value is converted out of the bit-sliced
@@ -500,13 +592,17 @@ class CompiledFunction(_Compiled):
         groups, bits, words = states.blocks.shape
         if bits < self.width:
             raise ValueError(f"a state has {bits} bits, and the function reads bit {self.width - 1}")
+
         if out is None:
             out = np.empty(states.rows, dtype=np.uint8)
         else:
             out = _check_out(out, (states.rows,), states.blocks)
+
+        # no bit-sliced kernel: through the matrix
         address = self._sliced_kernel_for(states)
         if not address:
             return self(states.matrix(), out=out)
+
         values = np.empty((groups, 1, words), np.uint64)
         Drivers.step_blocks(address, words, self.width, 1, states.blocks, values)
         Sliced._unpack(values, out.reshape(-1, 1))
@@ -524,7 +620,7 @@ def compile_update(
     optimize: bool = True,
     backend: str = "llvm",
     opt_level: int | None = None,
-    facts: Sequence[Fact] = (),
+    facts: Sequence[Fact] = ()
 ) -> CompiledUpdate:
     """Compile an update, one function per bit, into a `CompiledUpdate`.
 
@@ -552,6 +648,7 @@ def compile_update(
     """
     _check_backend(backend)
     size = len(functions)
+
     if backend == "llvm":
         try:
             program = Lowering.lower(Lowering.choose_functions(functions, optimize), size)
@@ -560,13 +657,16 @@ def compile_update(
         else:
             if program.width != size:
                 raise ValueError(f"the update reads bit {program.width - 1} of a {size}-bit state")
+
             compiled = _llvm_update(size, program, _opt_level(program, opt_level))
             if facts:
                 functions, facts = tuple(functions), tuple(facts)
-                # the byte kernel also loads and stores every cell, which the packed one does not
+                # the byte kernel also loads and stores every cell, which the packed
+                # one does not
                 budget = program.gate_count + size
                 compiled._plan = lambda: Packed.plan(functions, facts, budget)
             return compiled
+
     return _numba_update(size, python_lines())
 
 
@@ -575,7 +675,7 @@ def compile_function(
     python_lines: Callable[[], list[str]],
     optimize: bool = True,
     backend: str = "llvm",
-    opt_level: int | None = None,
+    opt_level: int | None = None
 ) -> CompiledFunction:
     """Compile one Boolean function into a `CompiledFunction`.
 
@@ -604,30 +704,45 @@ def compile_function(
             log.debug("Compiling the function with numba: %s", reason)
         else:
             return _llvm_function(program, _opt_level(program, opt_level))
+
+    # the numba backend: the function reads bits up to its highest VAR
     width = 1 + max((node.index for node in function.postorder() if type(node) is VAR), default=-1)
     return _numba_function(width, python_lines())
 
 
-# The last step of each compile, which unpickling a handle repeats.
+# the last step of each compile, which unpickling a handle repeats
 
-def _llvm_update(size: int, program: IR.Program, opt_level: int,
-                 packed: Packed.PackedProgram | None = None) -> CompiledUpdate:
+def _llvm_update(
+    size: int,
+    program: IR.Program,
+    opt_level: int,
+    packed: Packed.PackedProgram | None = None
+) -> CompiledUpdate:
     engine, addresses = LLVM.compile_ir([LLVM.update_ir(program, "update")], ["update"], opt_level)
     compiled = CompiledUpdate(size, program, "llvm", opt_level, engine, addresses["update"])
     compiled._packed_program = packed
     return compiled
 
 
-def _numba_update(size: int, lines: list[str]) -> CompiledUpdate:
+def _numba_update(
+    size: int,
+    lines: list[str]
+) -> CompiledUpdate:
     callback, address = NumbaBackend.compile_update(lines, size)
     return CompiledUpdate(size, None, "numba", 0, callback, address, lines)
 
 
-def _llvm_function(program: IR.Program, opt_level: int) -> CompiledFunction:
+def _llvm_function(
+    program: IR.Program,
+    opt_level: int
+) -> CompiledFunction:
     engine, addresses = LLVM.compile_ir([LLVM.function_ir(program, "function")], ["function"], opt_level)
     return CompiledFunction(program.width, program, "llvm", opt_level, engine, addresses["function"])
 
 
-def _numba_function(width: int, lines: list[str]) -> CompiledFunction:
+def _numba_function(
+    width: int,
+    lines: list[str]
+) -> CompiledFunction:
     callback, address = NumbaBackend.compile_function(lines, width)
     return CompiledFunction(width, None, "numba", 0, callback, address, lines)

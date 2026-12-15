@@ -38,13 +38,14 @@ def field_eye(field, size):
 
 # Gaussian Elimination matrix inversion:
 def field_invert(field, matrix):
-    #check to ensure matrix is square:
+    # check to ensure matrix is square:
     if len(matrix.shape) != 2 or matrix.shape[0] != matrix.shape[1]:
         raise ValueError(f"Matrix must be square, not shape {matrix.shape}")
+
     size = matrix.shape[0]
     zero = field.zero()
 
-    #append the identity, to be transformed into the inverse
+    # append the identity, to be transformed into the inverse
     appended = field_eye(field, size)
     matrix = np.concatenate([matrix,appended], axis = 1)
 
@@ -60,7 +61,7 @@ def field_invert(field, matrix):
             if matrix[i, j] != zero:
                 matrix[i, j] = matrix[i, j] + zero
 
-    #gaussian reduction:
+    # gaussian reduction:
     for pivot in range(size):
         # swap for a row with nonzero pivot
         offset = ((matrix[pivot:, pivot]) != zero).argmax()
@@ -70,8 +71,12 @@ def field_invert(field, matrix):
         pivot_value = matrix[pivot, pivot]
         if pivot_value == zero:
             # no row from here down has a nonzero entry in this column
-            raise ZeroDivisionError("the matrix is singular: no nonzero pivot in column "
-                                    f"{pivot}")
+            raise ZeroDivisionError(
+                "the matrix is singular: no nonzero pivot in column "
+                f"{pivot}"
+            )
+
+        # only the pivot row's nonzero columns change the rows below
         columns = [col for col in range(pivot, 2*size) if matrix[pivot, col] != zero]
         for row in range(pivot+1, size):
             if matrix[row, pivot] == zero:

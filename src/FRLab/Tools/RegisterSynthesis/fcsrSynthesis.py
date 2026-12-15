@@ -76,7 +76,7 @@ def BM_FCSR(seq):
             res_curr += bit * den_curr
             res_prev += bit * (den_prev << (i-m))
 
-        #discrepancy check
+        # discrepancy check
         if res_curr & 1:
             scale = 1 << (i-m)
             if phi(num_curr,den_curr) < scale * phi(num_prev,den_prev):
@@ -84,19 +84,19 @@ def BM_FCSR(seq):
                 temp_den = den_curr
                 temp_res = res_curr
 
-                #scale the current guess
+                # scale the current guess
                 d = D(scale*num_prev, scale*den_prev, num_curr, den_curr)
                 num_curr = d * num_curr + scale * num_prev
                 den_curr = d * den_curr + scale * den_prev
                 res_curr = d * res_curr + res_prev
 
-                #update previous condition
+                # update previous condition
                 num_prev = temp_num
                 den_prev = temp_den
                 res_prev = temp_res
                 m = i
             else:
-                #scale previous guess:
+                # scale previous guess:
                 d = D(num_curr, den_curr, scale*num_prev, scale*den_prev)
                 num_curr = num_curr + d * scale * num_prev
                 den_curr = den_curr + d * scale * den_prev
@@ -110,15 +110,19 @@ def BM_FCSR(seq):
     return FCSR_size(num_curr,den_curr), num_curr, den_curr
 
 
-
-
-#takes an iterator and returns an iterator
+# takes an iterator and returns an iterator
 def BM_FCSR_iterator(seq, yield_rate):
     seq = enumerate(seq)
 
     k = 0
-    while next(seq)[1] == 0:
+    for _, bit in seq:
+        if bit != 0:
+            break
         k += 1
+    else:
+        # handle all zero case, as BM_FCSR does
+        yield 1,0,1
+        return
 
     m = k
 
@@ -135,7 +139,7 @@ def BM_FCSR_iterator(seq, yield_rate):
 
     for i, bit in seq:
 
-        #if it's time, yield:
+        # if it's time, yield:
         if i % yield_rate == 0:
             if den_curr < 0:
                 yield (
@@ -150,7 +154,6 @@ def BM_FCSR_iterator(seq, yield_rate):
                     den_curr
                 )
 
-
         # read term i into both residuals (see the top of the module)
         bit = int(bit)
         res_curr >>= 1
@@ -158,7 +161,7 @@ def BM_FCSR_iterator(seq, yield_rate):
             res_curr += bit * den_curr
             res_prev += bit * (den_prev << (i-m))
 
-        #discrepancy check
+        # discrepancy check
         if res_curr & 1:
             scale = 1 << (i-m)
             if phi(num_curr,den_curr) < scale * phi(num_prev,den_prev):
@@ -166,25 +169,25 @@ def BM_FCSR_iterator(seq, yield_rate):
                 temp_den = den_curr
                 temp_res = res_curr
 
-                #scale the current guess
+                # scale the current guess
                 d = D(scale*num_prev, scale*den_prev, num_curr, den_curr)
                 num_curr = d * num_curr + scale * num_prev
                 den_curr = d * den_curr + scale * den_prev
                 res_curr = d * res_curr + res_prev
 
-                #update previous condition
+                # update previous condition
                 num_prev = temp_num
                 den_prev = temp_den
                 res_prev = temp_res
                 m = i
             else:
-                #scale previous guess:
+                # scale previous guess:
                 d = D(num_curr, den_curr, scale*num_prev, scale*den_prev)
                 num_curr = num_curr + d * scale * num_prev
                 den_curr = den_curr + d * scale * den_prev
                 res_curr = res_curr + d * res_prev
 
-    #pseudo-return:
+    # pseudo-return:
     # fix numerator and denominator signs:
     if den_curr < 0:
         yield (

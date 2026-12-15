@@ -59,7 +59,7 @@ whole-function method calls it with the dict of results for its arguments.
 | Hook | Called by | Default |
 |------|-----------|---------|
 | `_eval(values, array)` | `eval` | none (required) |
-| `_eval_ANF(values, array)` | `eval_ANF`, `translate_ANF` | none (required) |
+| `_eval_ANF(values, array)` | `eval_ANF`; `BooleanANF.from_BooleanFunction` and so `translate_ANF`, for a function not already written as a sum of monomials | none (required) |
 | `_generate_python` / `_generate_c` / `_generate_VHDL(strings, array_name)` | the matching `generate_*` | none (required for that language) |
 | `_generate_latex(terms, style)` | `generate_latex` | looks the class name up in `style.operators` |
 | `_copy(child_copies)` | `copy`, `compose`, `merge_redundant` | rebuilds `type(self)(*copied_args, arg_limit=...)` |
@@ -133,13 +133,16 @@ either, so it is written inline in both.
 
 ### Compiled code
 
-`FeedbackFunction.generate_python` is a third register-level writer, and
-`compile` wraps its statements in a function. By default it calls
-`BooleanFunction.generate_python` per bit with a shared `overrides` dict,
-exactly as above. With `optimize=True`, which is what `compile` passes, and an
-update the optimizer can improve, it emits the optimized DAG with
-`_straight_line_program`, which gives a local to every gate with more than one
-user across *all* bits. See [Logic Optimization](Logic%20Optimization.md).
+`FeedbackFunction.generate_python` is a third register-level writer, whose
+statements `compile` wraps in a function and compiles with numba when it uses
+the numba backend (`backend="numba"`, or an update holding a node class the
+default LLVM backend does not lower; the LLVM backend lowers the DAG itself,
+not this text). By default it calls `BooleanFunction.generate_python` per bit
+with a shared `overrides` dict, exactly as above. With `optimize=True`, which
+is what `compile` passes by default, and an update the optimizer can improve,
+it emits the optimized DAG with `_straight_line_program`, which gives a local
+to every gate with more than one user across *all* bits. See
+[Logic Optimization](Logic%20Optimization.md).
 
 ## 4. LaTeX notation: `LatexStyle`
 

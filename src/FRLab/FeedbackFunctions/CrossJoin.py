@@ -302,11 +302,13 @@ class CrossJoin(FeedbackFunction):
             term_lengths = [len(term.args) for term in comp_list[bit].args if type(term) != CONST]
             count = max(term_lengths, default = 1)
             count = min(count,self.size)
+
             if count not in by_count:
                 by_count[count] = RootExpression({
                     (self.size,): {JordanSet({self.size: count}, {1})}
                 })
             REs.append(by_count[count])
+
         return REs
 
     def monomial_profiles(self) -> list[MonomialProfile]:
@@ -327,9 +329,11 @@ class CrossJoin(FeedbackFunction):
             term_lengths = [len(term.args) for term in comp_list[bit].args if type(term) != CONST]
             count = max(term_lengths, default = 1)
             count = min(count,self.size)
+
             if count not in by_count:
                 by_count[count] = MonomialProfile(term_list=[TermSet({0:self.size},{0:count})])
             MPs.append(by_count[count])
+
         return MPs
 
     @property

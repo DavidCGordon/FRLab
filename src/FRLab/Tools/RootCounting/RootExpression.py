@@ -164,6 +164,7 @@ def is_embedded_subset(a,b):
     # if all conditions pass, return true
     return True
 
+
 def is_root_subset(a,b):
     # all counts in A must be <= B to be a subset.
     for k in a.roots:
@@ -188,16 +189,21 @@ def _length_bits(lengths: Iterable[int]) -> int:
         if lengths.start < 1:
             raise ValueError(f"a Jordan length is at least 1, not {lengths.start}")
         return (1 << lengths.stop) - (1 << lengths.start)
+
     if not isinstance(lengths, (set, frozenset, list, tuple, range)):
         # read once, so that an iterator is not used up by min()
         lengths = list(lengths)
     if min(lengths) < 1:
         raise ValueError(f"a Jordan length is at least 1, not {min(lengths)}")
+
+    # few lengths: a bit at a time
     if len(lengths) <= 64:
         bits = 0
         for length in lengths:
             bits |= 1 << int(length)
         return bits
+
+    # many: as flags, packed into bytes
     flags = np.zeros(max(lengths) + 1, np.uint8)
     flags[np.fromiter(lengths, np.int64, len(lengths))] = 1
     return int.from_bytes(np.packbits(flags, bitorder="little").tobytes(), "little")
@@ -244,27 +250,36 @@ class RootExpression:
 
     __slots__ = ("_counted", "_table")
 
-    def __init__(self, root_table: Mapping[tuple[int, ...], Iterable[JordanSet]]) -> None:
+    def __init__(self,
+        root_table: Mapping[tuple[int, ...], Iterable[JordanSet]]
+    ) -> None:
         terms = [term for filed in root_table.values() for term in filed if term.mults]
         space = sorted({int(degree) for term in terms for degree in term.roots})
         if space and space[0] < 1:
             raise ValueError(f"the degree of a field is at least 1, not {space[0]}")
         column = {degree: i for i, degree in enumerate(space)}
+
         recorded = [_length_bits(term.mults) for term in terms]
-        # as few words as hold the largest length m, which is bit m: m // 64 + 1 of them
+        # as few words as hold the largest length m, which is bit m:
+        # m // 64 + 1 of them
         words = (max((bits.bit_length() for bits in recorded), default=1) + 63) // 64
+
         rows = [space + [LENGTHS] * words]
         for term, bits in zip(terms, recorded, strict=True):
+            # weights, capped at the field's degree
             row = [ABSENT] * len(space)
             for degree, weight in term.roots.items():
                 if weight < 0:
                     raise ValueError(f"the class of degree {degree} has the negative weight {weight}")
                 row[column[degree]] = min(int(weight), int(degree))
+
+            # then lengths
             if words == 1:
                 row.append(_signed(bits))
             else:
                 row.extend(np.frombuffer(bits.to_bytes(8 * words, "little"), "<i8").tolist())
             rows.append(row)
+
         table = np.array(rows, np.int64)
         # one term is a table as it stands
         self._table = expression_of(table) if len(terms) > 1 else table
@@ -285,11 +300,14 @@ class RootExpression:
         width = len(header)
         while width and header[width - 1] == LENGTHS:
             width -= 1
+
+        # the lengths: one word read unsigned, or several joined into one integer
         weights = table[1:, :width].tolist()
         if width + 1 == len(header):
             recorded = [word & _WORD for word in table[1:, width].tolist()]
         else:
             recorded = [int.from_bytes(row.astype("<i8").tobytes(), "little") for row in table[1:, width:]]
+
         return header[:width], list(zip(weights, recorded, strict=True))
 
     def _rows(self) -> list[tuple[list[tuple[int, int]], int]]:
@@ -298,8 +316,10 @@ class RootExpression:
         if counted is None:
             space, terms = self._unpacked()
             counted = [
-                ([(degree, weight) for degree, weight in zip(space, weights, strict=True) if weight >= 0],
-                 bits.bit_length() - 1)
+                (
+                    [(degree, weight) for degree, weight in zip(space, weights, strict=True) if weight >= 0],
+                    bits.bit_length() - 1
+                )
                 for weights, bits in terms
             ]
             self._counted = counted
@@ -311,15 +331,19 @@ class RootExpression:
         filed: dict[tuple[int, ...], list[JordanSet]] = {}
         for weights, bits in terms:
             roots = {degree: weight for degree, weight in zip(space, weights, strict=True) if weight >= 0}
+
+            # the lengths: bit by bit when few, else unpacked from bytes
             if bits.bit_length() <= 256:
                 lengths = {length for length in range(bits.bit_length()) if (bits >> length) & 1}
             else:
                 flags = np.frombuffer(bits.to_bytes(bits.bit_length() // 8 + 1, "little"), np.uint8)
                 lengths = set(np.flatnonzero(np.unpackbits(flags, bitorder="little")).tolist())
+
             field_tuple = tuple(roots)
             if field_tuple not in filed:
                 filed[field_tuple] = []
             filed[field_tuple].append(JordanSet(roots, lengths))
+
         return filed
 
     @property
@@ -364,6 +388,8 @@ class RootExpression:
         for degree in degrees:
             if roots[degree] < 0:
                 raise ValueError(f"the class of degree {degree} has the negative weight {roots[degree]}")
+
+        # the one term as a table; its length column is not read
         own = np.array([
             [*degrees, LENGTHS],
             [*(min(int(roots[degree]), degree) for degree in degrees), 0],
@@ -443,8 +469,10 @@ class RootExpression:
         #  - but each embedded term might needs to be added to multiple entries in the basis table.
         #       - because the roots span across several subfields.
         for roots, max_mult in self._rows():
-            full = []           # - All bases where b == c (contains the 1 coset)
-            partial = []        # - All bases where b != c (no embedded sets)
+            # - All bases where b == c (contains the 1 coset)
+            full = []
+            # - All bases where b != c (no embedded sets)
+            partial = []
 
             # Add each (b,c) pair to the right list:
             for b,c in roots:
@@ -509,7 +537,7 @@ class RootExpression:
             else:
                 basis_table[basis] = [counts]
 
-        #solve basis table using hyperrec algorithm:
+        # solve basis table using hyperrec algorithm:
         for basis, rectangle_list in basis_table.items():
             if len(_coprime_groups(basis)) < len(basis):
                 linear_complexity += _capped_basis_count(basis, rectangle_list, pessimistic=True)

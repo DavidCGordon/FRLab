@@ -180,7 +180,10 @@ class RegisterLikeType(types.IterableType):
     :vartype layout: str
     """
 
-    def __init__(self, layout: str, name: str) -> None:
+    def __init__(self,
+        layout: str,
+        name: str
+    ) -> None:
         self.layout = layout
         super().__init__(name=name)
 
@@ -251,9 +254,11 @@ def _view_type(layout: str) -> RegisterViewType:
 # also carries the period searches of its update's packed form, which
 # `period()` runs on as Python's does, and the words of a state in that form:
 # each 0 when the update has no packed form.
-_VIEW_FIELDS = {BYTES: ["words", "period_safe", "period_unsafe"],
-                PACKED: ["words", "period_safe", "period_unsafe"],
-                SLICED: ["words", "groups", "rows"]}
+_VIEW_FIELDS = {
+    BYTES: ["words", "period_safe", "period_unsafe"],
+    PACKED: ["words", "period_safe", "period_unsafe"],
+    SLICED: ["words", "groups", "rows"]
+}
 
 
 @register_model(RegisterViewType)
@@ -328,9 +333,13 @@ def register_numba_type(register_class: type) -> None:
     typeof_impl.register(register_class)(_typeof_register)
 
 
-def _typeof_register(register: Any, context: object) -> RegisterType:
+def _typeof_register(
+    register: Any,
+    context: object
+) -> RegisterType:
     if type(register._state) is SlicedStates:
         return _REGISTERS[SLICED]
+
     # an update whose family gives a packed form clocks on it, where that is faster
     compiled = getattr(register.fn, "_compiled", None)
     if compiled is not None and compiled.clocks_packed:
@@ -353,21 +362,36 @@ def _parts(register: Any) -> tuple:
     """
     compiled = getattr(register.fn, "_compiled", None)
     if compiled is None:
-        raise ValueError("Register Feedback Function is not compiled! "
-                         "Compile the function before passing the register into numba")
+        raise ValueError(
+            "Register Feedback Function is not compiled! "
+            "Compile the function before passing the register into numba"
+        )
+
+    # a buffered run has the state in its buffer: numba holds the register's own arrays
+    if register._buffered is not None: register._leave_buffer()
+
     state, prev_state = register._state, register._prev_state
     if type(state) is SlicedStates:
-        return _batch_parts(state, prev_state, compiled, _seed_matrix(register._seed, compiled.size))
+        return _batch_parts(
+            state, prev_state, compiled, _seed_matrix(register._seed, compiled.size)
+        )
+
     for array in (state, prev_state):
         if not (isinstance(array, np.ndarray) and array.dtype == np.uint8 and array.ndim == 1
                 and array.flags.c_contiguous and array.shape[0] == compiled.size):
-            raise ValueError("the register's state is not a contiguous uint8 array "
-                             "of the size its update was compiled for")
+            raise ValueError(
+                "the register's state is not a contiguous uint8 array "
+                "of the size its update was compiled for"
+            )
+
     seed = _seed_state(register._seed)
+
     # timing the layouts compiles the packed form, if the update has one
     clocks_packed = compiled.clocks_packed
     packed = compiled.packed
-    periods = (0, 0, 0) if packed is None else (packed.program.words, packed._period_safe, packed._period_unsafe)
+    periods = (0, 0, 0) if packed is None else (
+        packed.program.words, packed._period_safe, packed._period_unsafe
+    )
     address = packed.step_address if clocks_packed else compiled._address
     return state, prev_state, seed, address, compiled.size, *periods
 
@@ -380,7 +404,10 @@ def _seed_state(seed: Any) -> np.ndarray:
     return np.empty(0, np.uint8)
 
 
-def _seed_matrix(seed: Any, size: int) -> np.ndarray:
+def _seed_matrix(
+    seed: Any,
+    size: int
+) -> np.ndarray:
     """The seed of a register holding a batch, as numba holds it: one state per row, or none if it is one state."""
     if isinstance(seed, SlicedStates):
         seed = seed.matrix()
@@ -389,17 +416,26 @@ def _seed_matrix(seed: Any, size: int) -> np.ndarray:
     return np.empty((0, size), np.uint8)
 
 
-def _batch_parts(state: SlicedStates, prev_state: Any, compiled: Any, seed: np.ndarray) -> tuple:
+def _batch_parts(
+    state: SlicedStates,
+    prev_state: Any,
+    compiled: Any,
+    seed: np.ndarray
+) -> tuple:
     """`_parts` for a register holding a batch."""
     address = compiled._sliced_kernel_for(state)
     if not address:
-        raise ValueError("the register's update has no bit-sliced kernel for its batch: "
-                         "a batch register is clocked in numba only when compiled with the llvm backend")
+        raise ValueError(
+            "the register's update has no bit-sliced kernel for its batch: "
+            "a batch register is clocked in numba only when compiled with the llvm backend"
+        )
+
     groups, size, words = state.blocks.shape
     for blocks in (state.blocks, getattr(prev_state, "blocks", None)):
         if not (isinstance(blocks, np.ndarray) and blocks.dtype == np.uint64 and blocks.flags.c_contiguous
                 and blocks.shape == (groups, compiled.size, words)):
             raise ValueError("the register's states are not blocks of the shape its update was compiled for")
+
     return state.blocks, prev_state.blocks, seed, address, size, words, groups, state.rows
 
 
@@ -423,10 +459,12 @@ def _unbox_register(typ, obj, c):
         for position, field in enumerate(fields, start=3):
             setattr(view, field, c.unbox(types.intp, c.pyapi.tuple_getitem(parts, position)).value)
         c.pyapi.decref(parts)
+
         state_bytes = c.context.make_array(buffer)(c.context, builder, value=register.state).data
         if typ.layout != PACKED:
             view.state = state_bytes
             view.prev_state = c.context.make_array(buffer)(c.context, builder, value=register.prev_state).data
+
         seed = c.context.make_array(_SEEDS[typ.layout])(c.context, builder, value=register.seed)
         view.seed = seed.data
         view.seed_rows = builder.extract_value(seed.shape, 0)
@@ -438,6 +476,7 @@ def _unbox_register(typ, obj, c):
         if typ.layout == PACKED:
             buffers_bytes = builder.mul(view.words, c.context.get_constant(types.intp, 16))
             length = builder.add(c.context.get_constant(types.intp, 8), buffers_bytes)
+
         flag = c.context.nrt.meminfo_alloc_unchecked(builder, length)
         register.swapped = flag
         with builder.if_else(cgutils.is_null(builder, flag)) as (no_memory, allocated):
@@ -447,12 +486,15 @@ def _unbox_register(typ, obj, c):
                 data = builder.bitcast(c.context.nrt.meminfo_data(builder, flag), _BYTE.as_pointer())
                 view.swapped = data
                 builder.store(ir.Constant(_BYTE, 0), view.swapped)
+
+                # the two buffers of words after the flag, the state packed into the first
                 if typ.layout == PACKED:
                     words = builder.gep(data, [c.context.get_constant(types.intp, 8)])
                     cgutils.memset(builder, words, buffers_bytes, 0)
                     view.state = builder.bitcast(words, _WORD.as_pointer())
                     view.prev_state = builder.gep(view.state, [view.words])
                     _emit_pack(builder, state_bytes, view.state, view.size)
+
                 builder.store(cgutils.false_bit, failed)
 
     register.view = view._getvalue()
@@ -460,16 +502,28 @@ def _unbox_register(typ, obj, c):
     return NativeValue(register._getvalue(), is_error=builder.load(failed))
 
 
-def _emit_pack(builder: ir.IRBuilder, cells: ir.Value, words: ir.Value, size: ir.Value) -> None:
+def _emit_pack(
+    builder: ir.IRBuilder,
+    cells: ir.Value,
+    words: ir.Value,
+    size: ir.Value
+) -> None:
     """Pack `size` cells, a byte each, into zeroed words: cell i to bit i mod 64 of word i // 64."""
     with cgutils.for_range(builder, size) as loop:
-        bit = builder.zext(builder.and_(builder.load(builder.gep(cells, [loop.index])), ir.Constant(_BYTE, 1)), _WORD)
+        bit = builder.zext(
+            builder.and_(builder.load(builder.gep(cells, [loop.index])), ir.Constant(_BYTE, 1)), _WORD
+        )
         word = builder.gep(words, [builder.lshr(loop.index, ir.Constant(loop.index.type, 6))])
         shift = builder.zext(builder.and_(loop.index, ir.Constant(loop.index.type, 63)), _WORD)
         builder.store(builder.or_(builder.load(word), builder.shl(bit, shift)), word)
 
 
-def _emit_unpack(builder: ir.IRBuilder, words: ir.Value, cells: ir.Value, size: ir.Value) -> None:
+def _emit_unpack(
+    builder: ir.IRBuilder,
+    words: ir.Value,
+    cells: ir.Value,
+    size: ir.Value
+) -> None:
     """The inverse of `_emit_pack`: bit i mod 64 of word i // 64 into the byte of cell i."""
     with cgutils.for_range(builder, size) as loop:
         word = builder.load(builder.gep(words, [builder.lshr(loop.index, ir.Constant(loop.index.type, 6))]))
@@ -487,7 +541,11 @@ def _box_register(typ, value, c):
     return parent
 
 
-def _flag_set(builder: ir.IRBuilder, flag: ir.Value, bit: int) -> ir.Value:
+def _flag_set(
+    builder: ir.IRBuilder,
+    flag: ir.Value,
+    bit: int
+) -> ir.Value:
     return builder.icmp_unsigned("!=", builder.and_(flag, ir.Constant(_BYTE, bit)), ir.Constant(_BYTE, 0))
 
 
@@ -497,6 +555,7 @@ def _reflect_register(typ, value, c):
     register = cgutils.create_struct_proxy(typ)(c.context, builder, value=value)
     view = cgutils.create_struct_proxy(_view_type(typ.layout))(c.context, builder, value=register.view)
     flag = builder.load(view.swapped)
+
     if typ.layout == PACKED:
         # the Python register holds bytes: the state is unpacked back into
         # them, and after a clock the state before it into `_prev_state`, where
@@ -508,8 +567,10 @@ def _reflect_register(typ, value, c):
             with builder.if_then(_flag_set(builder, flag, _CLOCKED)):
                 prev_bytes = c.context.make_array(_STATE)(c.context, builder, value=register.prev_state).data
                 _emit_unpack(builder, before, prev_bytes, view.size)
+
         builder.store(ir.Constant(_BYTE, 0), view.swapped)
         return
+
     # the buffers were swapped an odd number of times in numba: swap the Python
     # register's references to match, as its own clock() would have
     with builder.if_then(_flag_set(builder, flag, _SWAPPED)):
@@ -519,6 +580,7 @@ def _reflect_register(typ, value, c):
         c.pyapi.object_setattr_string(register.parent, "_prev_state", state)
         c.pyapi.decref(state)
         c.pyapi.decref(prev_state)
+
     if typ.batch:
         # a batch's blocks were written behind its states' backs: the matrices
         # they hold of them are out of date
@@ -527,22 +589,32 @@ def _reflect_register(typ, value, c):
                 states = c.pyapi.object_getattr_string(register.parent, name)
                 c.pyapi.decref(c.pyapi.call_method(states, "changed"))
                 c.pyapi.decref(states)
+
     builder.store(ir.Constant(_BYTE, 0), view.swapped)
 
 
 # ── Code shared by the calls ────────────────────────────────────────────────
 
-def _view_of(context, builder, typ: RegisterLikeType, value: ir.Value):
+def _view_of(
+    context,
+    builder,
+    typ: RegisterLikeType,
+    value: ir.Value
+):
     """The view a register or a view value works through, in a function that may use one."""
     if isinstance(getattr(context, "fndesc", None) and context.fndesc.restype, types.Generator):
         # the swap is made when the generator is created, before it clocks
         raise UnsupportedError("a FeedbackRegister cannot be used in a numba generator function")
+
     if isinstance(typ, RegisterType):
         value = cgutils.create_struct_proxy(typ)(context, builder, value=value).view
     return cgutils.create_struct_proxy(_view_type(typ.layout))(context, builder, value=value)
 
 
-def _buffers(builder: ir.IRBuilder, view) -> tuple[ir.Value, ir.Value, ir.Value]:
+def _buffers(
+    builder: ir.IRBuilder,
+    view
+) -> tuple[ir.Value, ir.Value, ir.Value]:
     """The current state, the spare buffer, and the flag saying which is which."""
     flag = builder.load(view.swapped)
     swapped = _flag_set(builder, flag, _SWAPPED)
@@ -551,44 +623,74 @@ def _buffers(builder: ir.IRBuilder, view) -> tuple[ir.Value, ir.Value, ir.Value]
     return current, spare, flag
 
 
-def _emit_clock(builder: ir.IRBuilder, typ: RegisterLikeType, view) -> None:
+def _emit_clock(
+    builder: ir.IRBuilder,
+    typ: RegisterLikeType,
+    view
+) -> None:
     """Write the successor into the spare buffer, and make it the current state."""
     current, spare, flag = _buffers(builder, view)
     flag = builder.xor(flag, ir.Constant(_BYTE, _SWAPPED))
+
     if typ.batch:
         # one call of the bit-sliced kernel per group, each `size * words` words on
         group_words = builder.mul(view.size, view.words)
         with cgutils.for_range(builder, view.groups) as loop:
             offset = builder.mul(loop.index, group_words)
-            emit_kernel_call(builder, view.address, [builder.gep(current, [offset]), builder.gep(spare, [offset])],
-                             returns_bit=False)
+            emit_kernel_call(
+                builder, view.address, [builder.gep(current, [offset]), builder.gep(spare, [offset])],
+                returns_bit=False
+            )
+
         flag = builder.or_(flag, ir.Constant(_BYTE, _WRITTEN))
     else:
         emit_kernel_call(builder, view.address, [current, spare], returns_bit=False)
         if typ.layout == PACKED:
             flag = builder.or_(flag, ir.Constant(_BYTE, _WRITTEN | _CLOCKED))
+
     builder.store(flag, view.swapped)
 
 
-def _emit_index(context, builder, index_type, index: ir.Value, bound: ir.Value, message: str) -> ir.Value:
+def _emit_index(
+    context,
+    builder,
+    index_type,
+    index: ir.Value,
+    bound: ir.Value,
+    message: str
+) -> ir.Value:
     """`index` as an `intp` in `[0, bound)`, counted from the end if negative; raises IndexError otherwise."""
     index = context.cast(builder, index, index_type, types.intp)
     if index_type.signed:
         negative = builder.icmp_signed("<", index, ir.Constant(index.type, 0))
         index = builder.select(negative, builder.add(index, bound), index)
+
     with cgutils.if_unlikely(builder, builder.icmp_unsigned(">=", index, bound)):
         context.call_conv.return_user_exc(builder, IndexError, (message,))
+
     return index
 
 
-def _emit_bit_pointer(context, builder, view, index_type, index: ir.Value) -> ir.Value:
+def _emit_bit_pointer(
+    context,
+    builder,
+    view,
+    index_type,
+    index: ir.Value
+) -> ir.Value:
     """A pointer to bit `index` of the current state of one register."""
     index = _emit_index(context, builder, index_type, index, view.size, "register index out of range")
     current, _, _ = _buffers(builder, view)
     return builder.gep(current, [index])
 
 
-def _emit_packed_bit(context, builder, view, index_type, index: ir.Value) -> tuple[ir.Value, ir.Value]:
+def _emit_packed_bit(
+    context,
+    builder,
+    view,
+    index_type,
+    index: ir.Value
+) -> tuple[ir.Value, ir.Value]:
     """The word holding bit `index` of a packed state, and the bit's place in it: word `index // 64`, bit `index mod 64`."""
     index = _emit_index(context, builder, index_type, index, view.size, "register index out of range")
     current, _, _ = _buffers(builder, view)
@@ -597,30 +699,48 @@ def _emit_packed_bit(context, builder, view, index_type, index: ir.Value) -> tup
     return word, shift
 
 
-def _emit_lane(context, builder, view, index_type, index: ir.Value) -> tuple[ir.Value, ir.Value]:
+def _emit_lane(
+    context,
+    builder,
+    view,
+    index_type,
+    index: ir.Value
+) -> tuple[ir.Value, ir.Value]:
     """The word holding bit `i` of state `j` of a batch, for `index = (j, i)`, and the bit's place in it.
 
     State $`j`$ is lane $`r = j \\bmod 64W`$ of group $`g = \\lfloor j / 64W \\rfloor`$,
     and its bit $`i`$ is bit $`r \\bmod 64`$ of word $`\\lfloor r / 64 \\rfloor`$
     of block $`i`$ of that group (`Sliced`).
     """
-    row = _emit_index(context, builder, index_type[0], builder.extract_value(index, 0), view.rows,
-                      "batch index out of range")
-    bit = _emit_index(context, builder, index_type[1], builder.extract_value(index, 1), view.size,
-                      "register index out of range")
+    row = _emit_index(
+        context, builder, index_type[0], builder.extract_value(index, 0), view.rows,
+        "batch index out of range"
+    )
+    bit = _emit_index(
+        context, builder, index_type[1], builder.extract_value(index, 1), view.size,
+        "register index out of range"
+    )
+
     # `words` is the kernel's, a power of two (`slice_words`), so the division
     # by the lanes of a group is a shift and the remainder a mask
     lanes = builder.mul(view.words, ir.Constant(view.words.type, 64))
     group = builder.lshr(row, builder.cttz(lanes, cgutils.true_bit))
     lane = builder.and_(row, builder.sub(lanes, ir.Constant(lanes.type, 1)))
+
     block = builder.add(builder.mul(group, view.size), bit)
     word = builder.add(builder.mul(block, view.words), builder.lshr(lane, ir.Constant(lane.type, 6)))
     shift = builder.zext(builder.and_(lane, ir.Constant(lane.type, 63)), _WORD)
+
     current, _, _ = _buffers(builder, view)
     return builder.gep(current, [word]), shift
 
 
-def emit_current_state(context, builder: ir.IRBuilder, typ: RegisterLikeType, value: ir.Value) -> tuple:
+def emit_current_state(
+    context,
+    builder: ir.IRBuilder,
+    typ: RegisterLikeType,
+    value: ir.Value
+) -> tuple:
     """The current state of a register of one state, or a view of one, as a pointer to its bytes or words, and its size."""
     view = _view_of(context, builder, typ, value)
     current, _, _ = _buffers(builder, view)
@@ -643,23 +763,35 @@ def batch_view(typingctx, register):
         view = _view_of(context, builder, sig.args[0], args[0])
         current, _, _ = _buffers(builder, view)
         address = builder.ptrtoint(current, view.size.type)
-        return context.make_tuple(builder, sig.return_type,
-                                  [address, view.size, view.words, view.groups, view.rows])
+        return context.make_tuple(
+            builder, sig.return_type, [address, view.size, view.words, view.groups, view.rows]
+        )
 
     return signature, codegen
 
 
-def _borrowed_array(context, builder, array_type, data: ir.Value, shape: list[ir.Value]) -> ir.Value:
+def _borrowed_array(
+    context,
+    builder,
+    array_type,
+    data: ir.Value,
+    shape: list[ir.Value]
+) -> ir.Value:
     """An array over memory the register keeps alive: no reference of its own is counted."""
     array = context.make_array(array_type)(context, builder)
     itemsize = context.get_abi_sizeof(context.get_data_type(array_type.dtype))
+
+    # C-contiguous strides, from the last axis back
     strides = []
     stride = context.get_constant(types.intp, itemsize)
     for extent in reversed(shape):
         strides.insert(0, stride)
         stride = builder.mul(stride, extent)
-    context.populate_array(array, data=builder.bitcast(data, array.data.type), shape=shape, strides=strides,
-                           itemsize=context.get_constant(types.intp, itemsize), meminfo=None)
+
+    context.populate_array(
+        array, data=builder.bitcast(data, array.data.type), shape=shape, strides=strides,
+        itemsize=context.get_constant(types.intp, itemsize), meminfo=None
+    )
     return array._getvalue()
 
 
@@ -703,7 +835,9 @@ def _current_blocks(typingctx, register):
     def codegen(context, builder, sig, args):
         view = _view_of(context, builder, sig.args[0], args[0])
         current, _, _ = _buffers(builder, view)
-        return _borrowed_array(context, builder, sig.return_type, current, [view.groups, view.size, view.words])
+        return _borrowed_array(
+            context, builder, sig.return_type, current, [view.groups, view.size, view.words]
+        )
 
     return _BLOCKS(register), codegen
 
@@ -759,6 +893,7 @@ def _set_state_stub(state):
 def _period_stub(compiled=True, safe=True, limit=None):
     """`FeedbackRegister.period`."""
 
+
 def _limit_type(limit) -> bool:
     return isinstance(limit, (types.Integer, types.NoneType, types.Omitted))
 
@@ -781,6 +916,7 @@ def _register_method_typing(register_class: type) -> None:
             limit = args[0] if args else kws.get("limit")
             if len(args) + len(kws) > 1 or (kws and "limit" not in kws):
                 return None
+
             if limit is None:
                 return signature(RunType(register))
             if _limit_type(limit):
@@ -799,14 +935,20 @@ def _register_method_typing(register_class: type) -> None:
                 state = pysignature(_set_state_stub).bind(*args, **kws).arguments["state"]
             except TypeError:
                 return None
+
             if register.batch:
                 # one state per row, as many as the batch holds
                 if not (isinstance(state, types.Array) and state.ndim == 2 and _is_bit(state.dtype)):
-                    raise TypingError("a register holding a batch is set in numba from a two-dimensional "
-                                      f"array, one state per row, not {state}")
+                    raise TypingError(
+                        "a register holding a batch is set in numba from a two-dimensional "
+                        f"array, one state per row, not {state}"
+                    )
             elif not (isinstance(state, types.Integer) or _is_bits(state)):
-                raise TypingError("a register is set in numba from an integer, or a one-dimensional "
-                                  f"array or list of bits, not {state}")
+                raise TypingError(
+                    "a register is set in numba from an integer, or a one-dimensional "
+                    f"array or list of bits, not {state}"
+                )
+
             return signature(types.none, state).replace(pysig=pysignature(_set_state_stub))
 
         @bound_function("FeedbackRegister.period")
@@ -815,15 +957,21 @@ def _register_method_typing(register_class: type) -> None:
                 arguments = pysignature(_period_stub).bind(*args, **kws).arguments
             except TypeError:
                 return None
+
             # an omitted argument still has a place in the signature, as its default
             compiled = arguments.get("compiled", types.Omitted(True))
             safe = arguments.get("safe", types.Omitted(True))
             limit = arguments.get("limit", types.Omitted(None))
+
             for flag in (compiled, safe):
                 if not isinstance(flag, (types.Boolean, types.Omitted)):
                     raise TypingError(f"period's compiled and safe are booleans, not {flag}")
-            if not (_limit_type(limit) or (isinstance(limit, types.Optional) and isinstance(limit.type, types.Integer))):
+            if not (
+                _limit_type(limit)
+                or (isinstance(limit, types.Optional) and isinstance(limit.type, types.Integer))
+            ):
                 raise TypingError(f"period's limit is an integer or None, not {limit}")
+
             return signature(_PERIOD, compiled, safe, limit).replace(pysig=pysignature(_period_stub))
 
         def resolve_size(self, register):
@@ -845,7 +993,10 @@ def _is_bit(value) -> bool:
 
 
 def _is_bits(value) -> bool:
-    return isinstance(value, (types.Array, types.List)) and getattr(value, "ndim", 1) == 1 and _is_bit(value.dtype)
+    return (
+        isinstance(value, (types.Array, types.List)) and getattr(value, "ndim", 1) == 1
+        and _is_bit(value.dtype)
+    )
 
 
 @infer_global(operator.getitem)
@@ -853,14 +1004,16 @@ class _GetItem(AbstractTemplate):
     def generic(self, args, kws):
         if len(args) != 2 or not isinstance(args[0], RegisterLikeType):
             return None
+
         register, index = args
         if isinstance(index, types.Integer):
             # a bit of one state, or a copy of one state of a batch. A bit is
             # an int64, numba's Python int, as `reg[i]` is an int in Python:
-            # typed uint8 it would stay unsigned in arithmetic, and `reg[0] -
-            # reg[1]` be 2**64 - 1 here where Python gives -1
+            # typed uint8 it would stay unsigned in arithmetic, and
+            # `reg[0] - reg[1]` be 2**64 - 1 here where Python gives -1
             result = types.Array(types.uint8, 1, "C") if register.batch else types.int64
             return signature(result, *args)
+
         if register.batch and _is_cell(index):
             return signature(types.int64, *args)
         return None
@@ -871,6 +1024,7 @@ class _SetItem(AbstractTemplate):
     def generic(self, args, kws):
         if len(args) != 3 or not isinstance(args[0], RegisterLikeType):
             return None
+
         register, index, value = args
         if not register.batch and isinstance(index, types.Integer) and _is_bit(value):
             return signature(types.none, *args)
@@ -888,6 +1042,7 @@ class _Int(AbstractTemplate):
             return None
         if args[0].batch:
             raise TypingError("a register holding a batch has one state per row, and no single integer value")
+
         # the state as Python's int(reg) reads it, cell i the bit of 2**i, in a
         # numba integer: a register of more than 63 bits raises OverflowError
         return signature(types.int64, *args)
@@ -948,10 +1103,12 @@ def _compile_into_caller(context, builder, implementation, sig, args):
 def _lower_getitem(context, builder, sig, args):
     if sig.args[0].batch:
         return _compile_into_caller(context, builder, _state_of_batch, sig, args)
+
     view = _view_of(context, builder, sig.args[0], args[0])
     if sig.args[0].layout == PACKED:
         word, shift = _emit_packed_bit(context, builder, view, sig.args[1], args[1])
         return builder.and_(builder.lshr(builder.load(word), shift), ir.Constant(_WORD, 1))
+
     return builder.zext(builder.load(_emit_bit_pointer(context, builder, view, sig.args[1], args[1])), _WORD)
 
 
@@ -967,11 +1124,13 @@ def _lower_setitem(context, builder, sig, args):
     if sig.args[0].batch:
         _compile_into_caller(context, builder, _set_state_of_batch, sig, args)
         return context.get_dummy_value()
+
     view = _view_of(context, builder, sig.args[0], args[0])
     if sig.args[0].layout == PACKED:
         word, shift = _emit_packed_bit(context, builder, view, sig.args[1], args[1])
         _emit_write_bit(context, builder, view, word, shift, args[2], sig.args[2])
         return context.get_dummy_value()
+
     pointer = _emit_bit_pointer(context, builder, view, sig.args[1], args[1])
     builder.store(context.cast(builder, args[2], sig.args[2], types.uint8), pointer)
     return context.get_dummy_value()
@@ -985,11 +1144,20 @@ def _lower_setitem_cell(context, builder, sig, args):
     return context.get_dummy_value()
 
 
-def _emit_write_bit(context, builder, view, word: ir.Value, shift: ir.Value, value: ir.Value, value_type) -> None:
+def _emit_write_bit(
+    context,
+    builder,
+    view,
+    word: ir.Value,
+    shift: ir.Value,
+    value: ir.Value,
+    value_type
+) -> None:
     """Set bit `shift` of the word at `word` to bit 0 of `value`, as Python's write keeps it, and mark the state written."""
     bit = builder.and_(context.cast(builder, value, value_type, types.uint64), ir.Constant(_WORD, 1))
     cleared = builder.and_(builder.load(word), builder.not_(builder.shl(ir.Constant(_WORD, 1), shift)))
     builder.store(builder.or_(cleared, builder.shl(bit, shift)), word)
+
     flag = builder.load(view.swapped)
     builder.store(builder.or_(flag, ir.Constant(_BYTE, _WRITTEN)), view.swapped)
 
@@ -1000,6 +1168,7 @@ def _lower_run(context, builder, sig, args):
     run_type = sig.return_type
     iterator = cgutils.create_struct_proxy(run_type)(context, builder)
     iterator.register = args[0]
+
     forever = len(sig.args) == 1 or not isinstance(sig.args[1], types.Integer)
     if forever:
         limit = ir.Constant(ir.IntType(64), 0)
@@ -1008,6 +1177,7 @@ def _lower_run(context, builder, sig, args):
     iterator.remaining = cgutils.alloca_once_value(builder, limit)
     iterator.started = cgutils.alloca_once_value(builder, ir.Constant(_BYTE, 0))
     iterator.forever = cgutils.true_bit if forever else cgutils.false_bit
+
     # the iterator holds the register, and with it the memory the views point into
     return impl_ret_borrowed(context, builder, run_type, iterator._getvalue())
 
@@ -1023,10 +1193,12 @@ def _lower_run_next(context, builder, sig, args, result):
     iterator = cgutils.create_struct_proxy(run_type)(context, builder, value=args[0])
     view = _view_of(context, builder, run_type.register, iterator.register)
 
+    # a clock before every state but the first
     with builder.if_then(builder.icmp_unsigned("!=", builder.load(iterator.started), ir.Constant(_BYTE, 0))):
         _emit_clock(builder, run_type.register, view)
     builder.store(ir.Constant(_BYTE, 1), iterator.started)
 
+    # a state while any remain, or forever
     remaining = builder.load(iterator.remaining)
     valid = builder.or_(iterator.forever, builder.icmp_signed(">", remaining, ir.Constant(remaining.type, 0)))
     result.set_valid(valid)
@@ -1049,17 +1221,26 @@ def _lower_iter(context, builder, sig, args):
     return impl_ret_borrowed(context, builder, sig.return_type, iterator._getvalue())
 
 
-def _emit_next_cell(context, builder, sig, args, result) -> None:
+def _emit_next_cell(
+    context,
+    builder,
+    sig,
+    args,
+    result
+) -> None:
     iterator_type = sig.args[0]
     register_type = iterator_type.register
     iterator = cgutils.create_struct_proxy(iterator_type)(context, builder, value=args[0])
+
     index = builder.load(iterator.index)
     length = context.get_function(len, signature(types.intp, register_type))(builder, (iterator.register,))
     valid = builder.icmp_signed("<", index, length)
     result.set_valid(valid)
+
     with builder.if_then(valid):
-        read = context.get_function(operator.getitem,
-                                    signature(iterator_type.yield_type, register_type, types.intp))
+        read = context.get_function(
+            operator.getitem, signature(iterator_type.yield_type, register_type, types.intp)
+        )
         result.yield_(read(builder, (iterator.register, index)))
         builder.store(builder.add(index, context.get_constant(types.intp, 1)), iterator.index)
 
@@ -1085,14 +1266,18 @@ def _lower_next_state(context, builder, sig, args, result):
 def _reset(register):
     seed = _seed_of(register)
     if len(seed) != len(register):
-        raise ValueError("the register's seed holds another number of states than the register: "
-                         "resetting it changes what it holds, which is done in Python")
+        raise ValueError(
+            "the register's seed holds another number of states than the register: "
+            "resetting it changes what it holds, which is done in Python"
+        )
+
     register.set_state(seed)
 
 
 def _set_bits(register, bits):
     if len(bits) != register.size:
         raise ValueError("a state is set from as many bits as the register's size")
+
     state = _current_state(register)
     for i in range(register.size):
         state[i] = bits[i]
@@ -1101,11 +1286,13 @@ def _set_bits(register, bits):
 def _set_packed_bits(register, bits):
     if len(bits) != register.size:
         raise ValueError("a state is set from as many bits as the register's size")
+
     # cell i is bit i mod 64 of word i // 64 (`Packed`)
     words = _current_state(register)
     words[:] = 0
     for i in range(register.size):
         words[i >> 6] |= np.uint64(bits[i] & 1) << np.uint64(i & 63)
+
     _mark_written(register)
 
 
@@ -1114,6 +1301,7 @@ def _integer_state(value, size):
     """A state given as an integer, as Python's set_state reads it, as a word: cell i is bit i of its binary form."""
     if value < 0:
         raise ValueError("the state is outside the register's capacity")
+
     # (as a uint64: a uint64 meeting a plain integer would be a float in numba)
     bits = np.uint64(value)
     if size < 64 and bits >> np.uint64(size) != 0:
@@ -1138,20 +1326,26 @@ def _set_packed_integer(register, value):
 def _set_batch(register, states):
     blocks = _current_blocks(register)
     if states.shape[0] != len(register) or states.shape[1] != register.size:
-        raise ValueError("a batch is set from as many states as it holds, one per row, "
-                         "each of the register's size")
+        raise ValueError(
+            "a batch is set from as many states as it holds, one per row, "
+            "each of the register's size"
+        )
+
     # into the bit-sliced layout, as Python holds a batch (`Sliced`)
     lanes = 64 * blocks.shape[2]
     for g in range(blocks.shape[0]):
         pack_group(states, g * lanes, min(lanes, len(register) - g * lanes), blocks[g])
+
     _mark_written(register)
 
 
 def _int_of(register):
     if register.size > 63:
         raise OverflowError("the state of a register of more than 63 bits does not fit in a numba integer")
+
     state = _current_state(register)
     value = np.uint64(0)
+
     # eight cells at a time: with byte j of a word holding cell j, 0 or 1,
     # multiplying by 2**56 + 2**49 + ... + 2**7 (the term 2**(56 - 7j) for
     # byte j) moves cell j to bit 56 + j, and no two other partial products
@@ -1162,14 +1356,18 @@ def _int_of(register):
         for j in range(8):
             word |= np.uint64(state[8 * c + j] & 1) << np.uint64(8 * j)
         value |= ((word * np.uint64(0x0102040810204080)) >> np.uint64(56)) << np.uint64(8 * c)
+
+    # the cells left over, one at a time
     for i in range(8 * chunks, register.size):
         value |= np.uint64(state[i] & 1) << np.uint64(i)
+
     return np.int64(value)
 
 
 def _int_of_packed(register):
     if register.size > 63:
         raise OverflowError("the state of a register of more than 63 bits does not fit in a numba integer")
+
     # the state is word 0, cell i at bit i, past its size masked off
     words = _current_state(register)
     return np.int64(words[0] & ((np.uint64(1) << np.uint64(register.size)) - np.uint64(1)))
@@ -1182,6 +1380,7 @@ def _default_limit(compiled, safe, batch, limit):
         if limit < 0:
             raise ValueError("period's limit must not be negative")
         return np.uint64(limit)
+
     if batch:
         return np.uint64(2**25 if compiled else 2**14)
     if compiled:
@@ -1196,17 +1395,21 @@ def _period_of(register, compiled=True, safe=True, limit=None):
     state = np.empty(register.size, np.uint8)
     for i in range(register.size):
         state[i] = register[i]
+
     address, words = _update_of(register)
     period_safe, period_unsafe = _packed_periods(register)
     if period_safe != 0:
-        result = Drivers.period_packed(state, period_safe if safe else period_unsafe, register.size, words,
-                                       searches, safe)
+        result = Drivers.period_packed(
+            state, period_safe if safe else period_unsafe, register.size, words, searches, safe
+        )
     elif safe:
         result = Drivers.period_safe(state, address, register.size, searches)
     else:
         result = Drivers.period_unsafe(state, address, register.size, searches)
+
     if result is None:
         return None
+
     # unpacked, not indexed: numba types an index of an optional tuple but cannot lower it
     period, preperiod = result
     return (np.int64(period), np.int64(preperiod))
@@ -1217,12 +1420,15 @@ def _period_of_batch(register, compiled=True, safe=True, limit=None):
     searches = _default_limit(compiled, safe, True, limit)
     address, words = _update_of(register)
     blocks = _current_blocks(register)
+
     if safe:
         result = Drivers.period_blocks_safe(blocks, len(register), address, words, register.size, searches)
     else:
         result = Drivers.period_blocks_unsafe(blocks, len(register), address, words, register.size, searches)
+
     if result is None:
         return None
+
     # unpacked, not indexed: numba types an index of an optional tuple but cannot lower it
     period, preperiod = result
     return (np.int64(period), np.int64(preperiod))
@@ -1243,6 +1449,7 @@ def _lower_set_state(context, builder, sig, args):
         implementation = _set_packed_integer if packed else _set_integer
     else:
         implementation = _set_packed_bits if packed else _set_bits
+
     _compile_into_caller(context, builder, implementation, sig, args)
     return context.get_dummy_value()
 
@@ -1264,8 +1471,11 @@ def _lower_optional_index(context, builder, sig, args):
     optional = sig.args[0]
     if not isinstance(optional.type, types.BaseTuple):
         raise NotImplementedError(optional)
+
     value = context.cast(builder, args[0], optional, optional.type)
-    implementation = context.get_function("static_getitem", signature(sig.return_type, optional.type, sig.args[1]))
+    implementation = context.get_function(
+        "static_getitem", signature(sig.return_type, optional.type, sig.args[1])
+    )
     return implementation(builder, (value, args[1]))
 
 

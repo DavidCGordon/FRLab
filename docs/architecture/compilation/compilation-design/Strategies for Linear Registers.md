@@ -97,9 +97,14 @@ behavior as summarized for this design; they were not re-checked against the
 vendors' references for this page, and the prototype executed none of these
 instructions. Each is reached from LLVM IR through an intrinsic (`llvm.ctpop`
 and `llvm.bitreverse` are generic, the others specific to the processor), and
-the backend chooses among them from the features the processor reports.
-Step 3 of the overview's order of work confirms each one's exact semantics, bit order
-included, through the strategy's spec test.
+in the design the backend chooses among them from the features the processor
+reports. As implemented, the backend emits only the generic `llvm.ctpop`,
+`llvm.bitreverse` and `llvm.ctlz`, for a fact's parity, reversal and highest
+bit, and leaves the instruction to LLVM; CLMUL, `PEXT`, `PDEP` and the GFNI
+instructions are not used. Step 3 of the overview's order of work confirms
+each one's exact semantics, bit order included, through the strategy's spec
+test; for the word operations used so far,
+`test_every_word_operation_means_the_same_in_llvm_and_python` does.
 
 ## Galois LFSR, packed
 
@@ -152,8 +157,8 @@ $`x + x^3 \equiv x + x + 1 = 1`$), so $`x^{-1} s = x^{-1} + 1 \equiv x^2`$, the 
 $`100_2`$.
 
 A Galois register after `invert()` has a different `fn_list`
-(`_inverted_from_poly`), and the check against `fn_list` sends it to whichever
-strategy its current update matches.
+(`_inverted_from_poly`). As implemented, `Galois.compilation_facts` reports
+no fact for it, so it has no packed form and is compiled gate by gate.
 
 **Batches.** In the bit-sliced layout the gate program already serves: the shift
 is a renaming of words, and each tap is one XOR.
@@ -169,9 +174,14 @@ v_i' = v_{i+1} \quad (0 \le i < n-1), \qquad v_{n-1}' = \bigoplus_{j \in J} v_j 
 
 The constructor sends each $`k`$ with $`P_k = 1`$ to index $`n - k`$ and drops the
 first of them; when $`P_0 = 1`$, as for a primitive polynomial, the one dropped is
-$`k = 0`$, and $`J = \{\, n - k : 1 \le k \le n,\ P_k = 1 \,\}`$. The strategy reads
-$`J`$ from the ANF of `fn_list[n-1]` rather than from the polynomial, so the check
-against `fn_list` and the fact are the same computation.
+$`k = 0`$, and $`J = \{\, n - k : 1 \le k \le n,\ P_k = 1 \,\}`$. The design
+read $`J`$ from the ANF of `fn_list[n-1]` rather than from the polynomial, so
+that the check against `fn_list` and the fact were the same computation. As
+implemented, `Fibonacci.compilation_facts` reads it from the polynomial
+(`feedback_word`), as the constructor does, and the residue makes up any
+difference between that fact and `fn_list[n-1]`
+([Facts, and the residue](#facts-and-the-residue)); an inverted register
+reports no fact.
 
 With $`T_J = \sum_{j \in J} 2^j`$, one clock is
 
@@ -327,6 +337,8 @@ sharing, which is Paar's greedy algorithm
 
 ## Jump-ahead
 
+Not implemented; this section and the next are design.
+
 For a linear update with matrix $`A`$ over $`\mathbb{F}_2`$ (next state $`= A`$ times
 current state), $`k`$ clocks are $`A^k`$, which can be computed once by repeated
 squaring: about $`\log_2 k`$ squarings and at most as many further products of
@@ -457,7 +469,7 @@ When each $`c_i`$ is its MPR's function, $`L`$ acts on each block separately: on
 the block occupying bits $`[\ell, \ell + n_b)`$, read as the polynomial
 $`s_b = \sum_{i < n_b} v_{\ell + i} x^i`$, it is $`s_b \mapsto U_b s_b \bmod P_b`$,
 the MPR identity above, with $`U_b`$ and $`P_b`$ the block's entries of
-`update_polynomials` and `primitive_polynomials`. The strategy computes $`L`$ by
+`update_polynomials` and `primitive_polynomials`. The designed strategy computes $`L`$ by
 CLMUL block by block, computes $`N`$ by the generic gate program over the few
 bits it reads (gathered by shifts, or all at once by `PEXT`), places its result
 bits (by shifts or `PDEP`), and XORs the two.

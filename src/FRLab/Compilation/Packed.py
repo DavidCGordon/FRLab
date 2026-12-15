@@ -66,18 +66,25 @@ class PackedProgram:
         return -(-self.size // 64)
 
 
-def _check_blocks(facts: Sequence[Fact], size: int) -> None:
+def _check_blocks(
+    facts: Sequence[Fact],
+    size: int
+) -> None:
     covered = [False] * size
     for fact in facts:
         if fact.width < 1 or fact.low < 0 or fact.low + fact.width > size:
             raise ValueError(f"{fact!r} covers bits outside a state of {size} bits")
+
         for bit in range(fact.low, fact.low + fact.width):
             if covered[bit]:
                 raise ValueError(f"{fact!r} overlaps another fact's block at bit {bit}")
             covered[bit] = True
 
 
-def _check_anf(fact: Fact, samples: int = 64) -> None:
+def _check_anf(
+    fact: Fact,
+    samples: int = 64
+) -> None:
     """Raise if a fact's step and its stated ANF disagree on sampled values of its block.
 
     The residue makes a fact's ANF harmless, but not a step that computes
@@ -87,6 +94,7 @@ def _check_anf(fact: Fact, samples: int = 64) -> None:
     """
     if isinstance(fact, LinearFact):
         return
+
     words = PythonWords(max(fact.scratch, 1))
     anfs = fact.anf()
     sampler = random.Random(fact.width)
@@ -94,15 +102,22 @@ def _check_anf(fact: Fact, samples: int = 64) -> None:
         block = sampler.getrandbits(fact.width)
         state = {fact.low + k: block >> k & 1 for k in range(fact.width)}
         stepped = fact.step(words.constant(block)).value
+
         for k, anf in enumerate(anfs):
             # the ANF's value: the parity of the terms whose variables are all 1
             value = sum(all(state.get(v, 0) for v in term) for term in anf) & 1
             if value != stepped >> k & 1:
-                raise ValueError(f"{fact!r}: its step and its ANF disagree at bit {fact.low + k} "
-                                 f"of the block {block:#x}")
+                raise ValueError(
+                    f"{fact!r}: its step and its ANF disagree at bit {fact.low + k} "
+                    f"of the block {block:#x}"
+                )
 
 
-def plan(functions: Sequence[BooleanFunction], facts: Sequence[Fact], gate_budget: int) -> PackedProgram | None:
+def plan(
+    functions: Sequence[BooleanFunction],
+    facts: Sequence[Fact],
+    gate_budget: int
+) -> PackedProgram | None:
     """The packed form of an update, or None when it is not worth building.
 
     :param functions: Bit `i`'s next value is `functions[i]` of the current state.
@@ -122,6 +137,7 @@ def plan(functions: Sequence[BooleanFunction], facts: Sequence[Fact], gate_budge
     size = len(functions)
     if not facts:
         return None
+
     _check_blocks(facts, size)
     for fact in facts:
         _check_anf(fact)
@@ -131,12 +147,14 @@ def plan(functions: Sequence[BooleanFunction], facts: Sequence[Fact], gate_budge
         for k, anf in enumerate(fact.anf()):
             claimed[fact.low + k] = anf
 
+    # the residue: what each bit's function adds to its fact's ANF
     residue: list[BooleanFunction] = []
     residue_bits: list[int] = []
     for bit, function in enumerate(functions):
         actual = BooleanANF.from_BooleanFunction(function)
         if len(actual) > MAX_ANF_TERMS:
             return None
+
         difference = actual ^ claimed.get(bit, BooleanANF())
         if len(difference):
             residue.append(difference.to_BooleanFunction())
@@ -146,6 +164,7 @@ def plan(functions: Sequence[BooleanFunction], facts: Sequence[Fact], gate_budge
         program = Lowering.lower(Lowering.choose_functions(residue, True), 0)
     except Lowering.Unsupported:
         return None
+
     if program.width > size or program.gate_count > gate_budget:
         return None
     return PackedProgram(size, tuple(facts), program, tuple(residue_bits))

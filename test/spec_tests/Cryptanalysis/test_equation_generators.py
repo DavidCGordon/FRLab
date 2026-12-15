@@ -407,8 +407,11 @@ def test_symbolic_generators_yield_the_anf_of_each_equation_when_asked():
     # symbolic initialization
     output = XOR(AND(VAR(0), VAR(2)), VAR(1), CONST(1))
     initialization = [XOR(VAR(0), VAR(3)), AND(VAR(1), VAR(3)), VAR(2)]
-    for generator, kwargs in ((SymbolicEqGenerator, {}), (SubstitutionEqGenerator, {}),
-                              (SymbolicEqGenerator, {"initialization": initialization})):
+
+    for generator, kwargs in (
+        (SymbolicEqGenerator, {}), (SubstitutionEqGenerator, {}),
+        (SymbolicEqGenerator, {"initialization": initialization})
+    ):
         functions = list(generator(M3, output, 10, **kwargs))
         anfs = list(generator(M3, output, 10, anf=True, **kwargs))
         assert all(isinstance(anf, BooleanANF) for anf in anfs)

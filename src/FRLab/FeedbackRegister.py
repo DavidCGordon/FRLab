@@ -43,7 +43,12 @@ class FeedbackRegister(Serializable):
     # and from then on every access is slower: clock() took 30% longer on a
     # register that had been copied. A slot is read the same way always.
     # Other attributes a user sets still go into the dictionary.
-    __slots__ = ("_prev_state", "_seed", "_state", "fn", "size")
+    #
+    # `_buffered` is None outside a buffered run. During one, `_state` is a
+    # row of the run's buffer, and `_buffered` holds the register's own two
+    # arrays, for the state to go back into (`_leave_buffer`).
+    __slots__ =("_buffered", "_prev_state", "_seed", "_state", "fn", "size")
+    _buffered: tuple[np.ndarray, np.ndarray] | None
     _seed: np.ndarray
     _state: np.ndarray | SlicedStates
     _prev_state: np.ndarray | SlicedStates
@@ -59,6 +64,7 @@ class FeedbackRegister(Serializable):
         # attributes
         self.fn = fn
         self.size = len(fn)
+        self._buffered = None
 
         # set seed
         self.seed(seed)
@@ -94,6 +100,8 @@ class FeedbackRegister(Serializable):
             held = SlicedStates.from_matrix(state)
         else:
             held = np.array(state, dtype=np.uint8)
+
+        # keep the spare buffer only if it has the new state's form
         previous = getattr(self, "_prev_state", None)
         if isinstance(held, SlicedStates):
             if not (isinstance(previous, SlicedStates) and previous.blocks.shape == held.blocks.shape
@@ -101,26 +109,37 @@ class FeedbackRegister(Serializable):
                 self._prev_state = SlicedStates(np.zeros_like(held.blocks), held.rows)
         elif not (type(previous) is np.ndarray and previous.shape == held.shape):
             self._prev_state = np.zeros_like(held)
+
         self._state = held
 
-    def _as_states(self, state: Any, name: str) -> np.ndarray | SlicedStates:
+    def _as_states(self,
+        state: Any,
+        name: str
+    ) -> np.ndarray | SlicedStates:
         """`state` as an array of one state or of one state per row, checked against `size`."""
         if isinstance(state, SlicedStates):
             if state.shape[1] != self.size:
                 raise ValueError(f"{name} holds states of {state.shape[1]} bits, not {self.size}")
             return state
+
         if type(state) == int:
-            if state < 0 or state >= 2**self.size: raise ValueError(f"{name} {state} outside register capacity")
+            if state < 0 or state >= 2**self.size:
+                raise ValueError(f"{name} {state} outside register capacity")
             return np.asarray([int(x) for x in format(state, f'0{self.size}b')[::-1]], dtype='uint8')
+
         if type(state) == list or type(state) == np.ndarray:
             array = np.array(state, dtype='uint8')
             if array.ndim == 2:
                 if array.shape[1] != self.size:
-                    raise ValueError(f"{name} must hold one state of {self.size} bits per row, "
-                                     f"not an array of shape {array.shape}")
+                    raise ValueError(
+                        f"{name} must hold one state of {self.size} bits per row, "
+                        f"not an array of shape {array.shape}"
+                    )
                 return array
+
             if len(state) != self.size: raise ValueError(f"{name} {state} must have exactly {self.size} bits")
             return array
+
         raise ValueError(f'Unexpected {name.lower()} type {type(state)}')
 
     #REGISTER SEED:
@@ -150,6 +169,8 @@ class FeedbackRegister(Serializable):
     def reset(self):
         """Resets the register state (`register._state`) to whatever value is held in `register._seed`
         """
+        if self._buffered is not None: self._leave_buffer()
+
         if self._seed.ndim == 1 and not self._is_batch:
             self._state = self._seed.copy()
         else:
@@ -183,11 +204,13 @@ class FeedbackRegister(Serializable):
         An $`m \\times n`$ array (or list of lists, or `SlicedStates`) makes the register
         hold a batch, one state per row.
         
-        :param state: The new value to store as the seed
+        :param state: The new value to store as the state
         :type state: int | list[int] | list[list[int]] | np.ndarray | SlicedStates
         :raises ValueError: If an incompatible state is passed
         """
         state = self._as_states(state, "State")
+        if self._buffered is not None: self._leave_buffer()
+
         if type(state) is np.ndarray and state.ndim == 1 and not self._is_batch:
             self._state = state
         else:
@@ -207,7 +230,29 @@ class FeedbackRegister(Serializable):
         if isinstance(value, np.ndarray):
             return value.copy()
         return int(value)
-    def __setitem__(self, key: int, val: int): self._state[key] = val
+
+    def __setitem__(self,
+        key: int,
+        val: int
+    ):
+        if self._buffered is not None: self._leave_buffer()
+        self._state[key] = val
+
+    def _leave_buffer(self) -> None:
+        """Take the state out of a buffered run's buffer, back into the register's own array.
+
+        During `run(limit, buffer=K)` the state is a row of the run's buffer, and
+        the rows after it hold the states computed ahead from it. Whatever writes
+        the state calls this first, so that the write goes to the register's own
+        array and leaves the buffer as it was; the run then finds that `_state`
+        is not the row it gave, and computes the states that follow from the
+        state the write left.
+        """
+        own, spare = self._buffered
+        self._buffered = None
+
+        own[:] = self._state
+        self._state, self._prev_state = own, spare
 
     #ITERATION THROUGH REGISTER BITS:
     # the bits as Python ints, as `reg[i]` gives them; a batch's states one
@@ -216,6 +261,7 @@ class FeedbackRegister(Serializable):
         if self._is_batch:
             return iter(self._state)
         return iter(self._state.tolist())
+
     def __reversed__(self):
         if self._is_batch:
             return reversed(self._state)
@@ -228,11 +274,21 @@ class FeedbackRegister(Serializable):
         memo[id(self)] = new_register
         for name, value in self._attributes().items():
             setattr(new_register, name, deepcopy(value, memo))
+
+        # a copy made during a buffered run holds the state, and is in no run
+        new_register._buffered = None
         return new_register
 
     def _attributes(self) -> dict[str, Any]:
-        """Every attribute the register has: its slots, then any others set on it."""
-        attributes = {name: getattr(self, name) for name in FeedbackRegister.__slots__ if hasattr(self, name)}
+        """Every attribute the register has: its slots, then any others set on it.
+
+        `_buffered` is left out. It belongs to a run in progress, which a copy
+        of the register, or a file of it, is not part of.
+        """
+        attributes = {
+            name: getattr(self, name) for name in FeedbackRegister.__slots__
+            if name != "_buffered" and hasattr(self, name)
+        }
         attributes.update(self.__dict__)
         return attributes
 
@@ -261,15 +317,19 @@ class FeedbackRegister(Serializable):
             self._clock_uncompiled()
             return
 
-        # The compiled branch is written out here, not in a method of its own:
+        # the compiled branch is written out here, not in a method of its own:
         # clock() is called from Python once per clock, and a second method
-        # call and a second lookup of the update cost a fifth of it.
+        # call and a second lookup of the update cost a fifth of it
         compiled_update = getattr(self.fn, "_compiled", None)
         if compiled_update is None:
             raise ValueError(
                 "Register Feedback Function is not compiled! " +
                 "Either set compiled = False, or compile the function"
             )
+
+        # a buffered run has the state in its buffer: clock the register's own
+        if self._buffered is not None: self._leave_buffer()
+
         # write the successor into the spare buffer, then swap: if the call
         # raises, the register still holds its state
         state = self._state
@@ -286,14 +346,18 @@ class FeedbackRegister(Serializable):
         be appropriate if you are creating many functions which are only clocked a few
         times.
         """
+        if self._buffered is not None: self._leave_buffer()
+
         # swap pointers to move _state to _prev_state
         self._state, self._prev_state = self._prev_state, self._state
 
         if self._is_batch:
             # each state's successor, bit by bit, then into the blocks at once
             functions = self.fn.fn_list
-            successors = np.array([[f.eval(row) for f in functions] for row in self._prev_state],
-                                  dtype=np.uint8).reshape(self._prev_state.shape)
+            successors = np.array(
+                [[f.eval(row) for f in functions] for row in self._prev_state],
+                dtype=np.uint8
+            ).reshape(self._prev_state.shape)
             Sliced._pack(successors, self._state.blocks)
             self._state.changed()
             return
@@ -302,7 +366,7 @@ class FeedbackRegister(Serializable):
         for i in range(len(self.fn.fn_list)):
             self._state[i] = self.fn.fn_list[i].eval(self._prev_state)
 
-    def run(self, limit=None, compiled = True):
+    def run(self, limit=None, compiled = True, buffer=None):
         """Returns an iterator which clocks the register for multiple cycles \
             and yields the entire `FeedbackRegister` object.
 
@@ -329,20 +393,43 @@ class FeedbackRegister(Serializable):
         A compiled run steps with the update that was compiled when it started: changing or
         recompiling the feedback function during the run takes effect at the next call to `run`.
 
+        A write to the state in the loop body through the register (`reg[i] = v`, `set_state`,
+        `reset`, `clock`, or a `numba.njit` function the register is passed to) is followed:
+        the states after it are computed from the state the write leaves.
+
+        With `buffer = K`, a compiled run of one state computes `K` states at a time and
+        hands them out one per iteration, which costs less per state than a run without
+        one. The states yielded and the state the register is left in are the same. During
+        the run `_state` is a different array at every iteration, a row of the buffer that
+        is overwritten later, so keep `reg._state.copy()` and not `reg._state`; `_prev_state`
+        does not hold the previous state. A write through the register discards the states
+        computed ahead. A write made into the array itself (`reg._state[i] = v`) is not seen
+        by a buffered run, which goes on with the states it had computed. A batch and an
+        uncompiled run are not buffered, and ignore `buffer`.
+
         :param limit: the limit on the number of states to iterate through
         :type limit: int | None
+        :param compiled: if `compiled = True` (as is default), clock with the compiled update
+        :type compiled: bool
+        :param buffer: the number of states a compiled run computes at a time, or None
+            (the default) to compute each state as it is yielded
+        :type buffer: int | None
         :yield: Yields self on each clock cycle
         :rtype: FeedbackRegister
         :raises ValueError: If you try to call the compiled implementation while the 
-            function has not been compiled
+            function has not been compiled, or if `buffer` is not a positive integer
         """
         if compiled and getattr(self.fn, "_compiled", None) is None:
             raise ValueError(
                 "Register Feedback Function is not compiled! " +
                 "Either set compiled = False, or compile the function"
             )
+        if buffer is not None and (type(buffer) != int or buffer < 1):
+            raise ValueError(f"buffer must be a positive number of states, not {buffer!r}")
 
-        if compiled:
+        if compiled and buffer is not None and not self._is_batch:
+            generator = self._run_buffered(limit, buffer)
+        elif compiled:
             generator = self._run_compiled(limit)
         else:
             generator = self._run_uncompiled(limit)
@@ -379,20 +466,143 @@ class FeedbackRegister(Serializable):
         :yield: Yields self on each clock cycle
         :rtype: FeedbackRegister
         """
-        # The clocks happen inside a compiled generator, which updates the
-        # register's two arrays in place (`Compilation.Drivers.run`). It calls
+        # the clocks happen inside a compiled generator, which updates the
+        # register's two arrays in place (`Compilation.Drivers.run`); it calls
         # the kernel by address, so the handle holding the kernel's machine
         # code is kept here for as long as the run lasts: a run continues with
         # the update compiled when it started, even if the feedback function
-        # is changed or recompiled during it.
+        # is changed or recompiled during it
         compiled_update = self.fn._compiled
+        if self._buffered is not None: self._leave_buffer()
+
         if self._is_batch:
             yield from self._run_batch(compiled_update, limit)
             return
-        for _ in Drivers.run(self._state, self._prev_state, compiled_update._address, compiled_update.size, limit):
+
+        # the compiled generator clocks these two arrays for the whole run
+        state, spare = self._state, self._prev_state
+        clocks = Drivers.run(state, spare, compiled_update._address, compiled_update.size, limit)
+
+        for _ in clocks:
             yield self
 
-    def _run_batch(self, compiled_update: Any, limit: int | None) -> Iterator["FeedbackRegister"]:
+            # a write in the loop body that left the state in another array:
+            # `set_state` and `reset` hold a new one, and a clock swaps the two
+            if self._state is not state:
+                if self._buffered is not None: self._leave_buffer()
+
+                if self._is_batch:
+                    # the rest of the run is the batch's. The compiled generator
+                    # would yield once for each state the run has left, which
+                    # counts them
+                    remaining = None if limit is None else sum(1 for _ in clocks)
+
+                    # the batch is clocked once, as the state yielded would have been
+                    batch = self._state
+                    compiled_update(batch, out=self._prev_state)
+                    self._state, self._prev_state = self._prev_state, batch
+
+                    yield from self._run_batch(compiled_update, remaining)
+                    return
+
+                # the state goes back into the array being clocked
+                state[:] = self._state
+                self._state, self._prev_state = state, spare
+
+    def _run_buffered(self,
+        limit: int | None,
+        buffer: int
+    ) -> Iterator["FeedbackRegister"]:
+        """The compiled run of one state with a buffer: one call into compiled code per `buffer` states.
+
+        `Compilation.Drivers.run_into` writes the state and its next successors
+        into the rows of an array, and each row in turn is made the register's
+        `_state` for one iteration: the state is pointed at the row, not copied
+        from it. While it is, `_buffered` holds the register's own two arrays,
+        and everything that writes the state moves it back into them first
+        (`_leave_buffer`). The run sees that as a `_state` that is no longer the
+        row it gave, and starts again from the successor of the state it finds,
+        as a run without a buffer clocks whatever state its loop body leaves.
+
+        When called directly it validates nothing, as `_run_compiled`. A
+        register that holds a batch, or is made to hold one during the run, is
+        run by `_run_batch`.
+
+        :param limit: the limit on the number of states to iterate through
+        :type limit: int | None
+        :param buffer: the number of states computed by one call, at least 1
+        :type buffer: int
+        :yield: Yields self on each clock cycle
+        :rtype: FeedbackRegister
+        """
+        # the kernel is called by address: as in `_run_compiled`, the handle
+        # holding its machine code is kept for as long as the run lasts
+        compiled_update = self.fn._compiled
+        address, size = compiled_update._address, compiled_update.size
+
+        # the states one call computes, and a row more: the state the next call starts from
+        if limit is not None: buffer = min(buffer, max(limit, 1))
+        states = np.empty((buffer + 1, size), dtype=np.uint8)
+        rows = list(states)
+
+        # another buffered run of this register may be under way
+        if self._buffered is not None: self._leave_buffer()
+
+        remaining = limit
+        try:
+            while remaining is None or remaining > 0:
+                if self._buffered is None:
+                    # at the start, and after a write: the state is in the register's own array
+                    if self._is_batch:
+                        yield from self._run_batch(compiled_update, remaining)
+                        return
+
+                    self._buffered = (self._state, self._prev_state)
+
+                # compute the next states ahead of the loop
+                count = buffer if remaining is None else min(buffer, remaining)
+                Drivers.run_into(address, size, self._state, states, count)
+
+                # hand them out, until a write takes the state out of the buffer
+                written = False
+                for row in rows[:count]:
+                    self._state = row
+                    yield self
+
+                    if self._state is not row:
+                        written = True
+                        break
+
+                if not written:
+                    # all handed out: the row after them is the state the next call starts from
+                    self._state = rows[count]
+                    if remaining is not None: remaining -= count
+                    continue
+
+                # count the states handed out, up to the one that was written
+                handed = 1
+                while rows[handed - 1] is not row: handed += 1
+                if remaining is not None: remaining -= handed
+
+                # the state a write left is clocked once, as the state yielded
+                # would have been, and the states after it are computed from there
+                if self._buffered is not None: self._leave_buffer()
+
+                state = self._state
+                if type(state) is SlicedStates:
+                    compiled_update(state, out=self._prev_state)
+                else:
+                    Drivers.step(address, size, state, self._prev_state)
+                self._state, self._prev_state = self._prev_state, state
+
+        finally:
+            # however the run ends, the state goes back into the register's own array
+            if self._buffered is not None: self._leave_buffer()
+
+    def _run_batch(self,
+        compiled_update: Any,
+        limit: int | None
+    ) -> Iterator["FeedbackRegister"]:
         """The compiled run of a batch: one kernel call per group of states per clock.
 
         The bit-sliced kernel is found once, for the whole run, and called on
@@ -401,20 +611,31 @@ class FeedbackRegister(Serializable):
         """
         clocks = count() if limit is None else range(limit)
         address = compiled_update._sliced_kernel_for(self._state)
+
         if not address:
             # no bit-sliced kernel (the numba backend): the handle converts
             for _ in clocks:
                 yield self
+
                 state = self._state
                 compiled_update(state, out=self._prev_state)
                 self._state, self._prev_state = self._prev_state, state
             return
+
         size = self.size
+        words = self._state.words
         for _ in clocks:
             yield self
+
             state, successor = self._state, self._prev_state
-            Drivers.step_blocks(address, state.words, size, size, state.blocks, successor.blocks)
-            successor.changed()
+            if type(state) is SlicedStates and state.words == words:
+                Drivers.step_blocks(address, words, size, size, state.blocks, successor.blocks)
+                successor.changed()
+            else:
+                # a write in the loop body made the register hold one state, or
+                # states sliced another way, and the kernel found above is for
+                # the batch the run started with: the handle clocks either
+                compiled_update(state, out=successor)
             self._state, self._prev_state = successor, state
 
     def _run_uncompiled(self, limit: int | None = None) -> Iterator["FeedbackRegister"]:
@@ -478,7 +699,8 @@ class FeedbackRegister(Serializable):
         - For (uncompiled, unsafe), the default limit is 2^16 cycles.
         - For (uncompiled, safe), the default limit is 2^14 cycles.
 
-        :param compiled: A maximum iteration limit,
+        :param compiled: if `compiled = True` (as is default), the compiled update is used, which
+            is many times faster. Set `compiled = False` for a function which has not been compiled.
         :type compiled: bool
         :param safe: if `safe = False`, the period is computed using a naive loop until the state repeats;
             which might fail if the feedback function is non-bijective. if instead `safe = True` (as is default),
@@ -507,6 +729,7 @@ class FeedbackRegister(Serializable):
                     "Register Feedback Function is not compiled! " +
                     "Either set compiled = False, or compile the function"
                 )
+
             if limit and limit >= 2**64-1:
                 raise ValueError(
                     "For compiled mode, the largest allowed limit is 2^64-1"
@@ -549,8 +772,9 @@ class FeedbackRegister(Serializable):
         compiled_update = self.fn._compiled
         if compiled_update.packed is not None:
             return compiled_update.packed.period(self._state, limit, safe=False)
-        return Drivers.period_unsafe(np.ascontiguousarray(self._state), compiled_update._address,
-                                     compiled_update.size, limit)
+        return Drivers.period_unsafe(
+            np.ascontiguousarray(self._state), compiled_update._address, compiled_update.size, limit
+        )
 
     def _period_compiled_safe(self,limit: int) -> tuple[int,int] | None:
         """The compiled, safe branch of the period function
@@ -570,8 +794,9 @@ class FeedbackRegister(Serializable):
         compiled_update = self.fn._compiled
         if compiled_update.packed is not None:
             return compiled_update.packed.period(self._state, limit, safe=True)
-        return Drivers.period_safe(np.ascontiguousarray(self._state), compiled_update._address,
-                                   compiled_update.size, limit)
+        return Drivers.period_safe(
+            np.ascontiguousarray(self._state), compiled_update._address, compiled_update.size, limit
+        )
 
     def _period_uncompiled_unsafe(self,limit: int) -> tuple[int,int] | None:
         """The uncompiled, unsafe branch of the period function
@@ -614,7 +839,7 @@ class FeedbackRegister(Serializable):
         in addition to the period. This is the default branch for `period`.
 
         :param limit: The maximum number of cycles to loop through. The default
-            passed in the `period` method is 2^25
+            passed in the `period` method is 2^14
         :type limit: int
         :return: Either a tuple containing the period and preperiod, or `None` if the method fails.
         :rtype: tuple[int,int] | None
@@ -655,8 +880,11 @@ class FeedbackRegister(Serializable):
 
         return period, preperiod
 
-
-    def _period_batch(self, compiled: bool, safe: bool, limit: int) -> tuple[int, int] | None:
+    def _period_batch(self,
+        compiled: bool,
+        safe: bool,
+        limit: int
+    ) -> tuple[int, int] | None:
         """The period and preperiod of a batch, on its bit-sliced blocks.
 
         With a compiled update that has a bit-sliced kernel, the search runs
@@ -673,24 +901,38 @@ class FeedbackRegister(Serializable):
                 result = search(states.blocks, states.rows, address, states.words, self.size, limit)
                 return None if result is None else (int(result[0]), int(result[1]))
 
-            def step(source: SlicedStates, target: SlicedStates) -> None:
+            def step(
+                source: SlicedStates,
+                target: SlicedStates
+            ) -> None:
                 compiled_update(source, out=target)
         else:
             functions = self.fn.fn_list
 
-            def step(source: SlicedStates, target: SlicedStates) -> None:
-                successors = np.array([[f.eval(row) for f in functions] for row in source],
-                                      dtype=np.uint8).reshape(source.shape)
+            def step(
+                source: SlicedStates,
+                target: SlicedStates
+            ) -> None:
+                successors = np.array(
+                    [[f.eval(row) for f in functions] for row in source],
+                    dtype=np.uint8
+                ).reshape(source.shape)
                 Sliced._pack(successors, target.blocks)
                 target.changed()
 
-        def same(a: SlicedStates, b: SlicedStates) -> bool:
+        def same(
+            a: SlicedStates,
+            b: SlicedStates
+        ) -> bool:
             return Drivers.same_blocks(a.blocks, b.blocks, a.rows)
 
         def fresh() -> SlicedStates:
             return SlicedStates(np.empty_like(states.blocks), states.rows)
 
-        def advance(current: SlicedStates, spare: SlicedStates) -> tuple[SlicedStates, SlicedStates]:
+        def advance(
+            current: SlicedStates,
+            spare: SlicedStates
+        ) -> tuple[SlicedStates, SlicedStates]:
             step(current, spare)
             return spare, current
 
@@ -712,14 +954,18 @@ class FeedbackRegister(Serializable):
                 slow = SlicedStates(fast.blocks.copy(), fast.rows)
                 period = 0
                 power *= 2
+
             fast, spare = advance(fast, spare)
             period += 1
             if period > limit:
                 return None
+
+        # the preperiod: restart both, the fast one `period` clocks ahead
         slow, slow_spare = SlicedStates(start.blocks.copy(), start.rows), fresh()
         fast = SlicedStates(start.blocks.copy(), start.rows)
         for _ in range(period):
             fast, spare = advance(fast, spare)
+
         preperiod = 0
         while not same(slow, fast):
             slow, slow_spare = advance(slow, slow_spare)
@@ -789,8 +1035,8 @@ class FeedbackRegister(Serializable):
         stored as a reference to the object's id. The rest of the attributes in `__dict__` are
         copied with no change. 
 
-        :param node_ids: A dictionary which maps each object to a unique id.
-        :type node_ids: dict[Any, int]
+        :param ids: A dictionary which maps each object to a unique id.
+        :type ids: dict[Any, int]
         :return: A dictionary which represents the JSON data for one object
         :rtype: dict[str, Any]
         """
@@ -830,6 +1076,7 @@ class FeedbackRegister(Serializable):
         """
         # intantiate new object:
         new_obj = object.__new__(cls)
+        new_obj._buffered = None
         for key,value in object_data.items():
             if key == 'fn':
                 new_obj.fn = parsed_objects[value]

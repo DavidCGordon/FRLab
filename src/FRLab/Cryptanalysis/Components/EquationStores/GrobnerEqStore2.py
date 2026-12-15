@@ -52,6 +52,9 @@ from FRLab.Cryptanalysis.Components.EquationStores.FilteringEqStore import (
 
 log = get_logger(__name__)
 
+# the constant polynomial 1: an equation that reduces to it is 1 = 0
+_ONE = BooleanANF([()])
+
 # ── monomial helpers (same order as GrobnerEqStore) ──────────────────
 
 def monomial_compare(term_1, term_2):
@@ -138,7 +141,7 @@ def _substitute_var(poly, var, tail):
     cofactor_terms = []
     rest_terms = []
 
-    for term in poly.terms:
+    for term in poly.frozensets():
         if var in term:
             cofactor_terms.append(term - frozenset([var]))
         else:
@@ -249,6 +252,7 @@ class GroebnerEqStore2(FilteringEqStore):
                 equation = equation.compose({
                     var: BooleanANF([True]) if val else BooleanANF() for var, val in self.solved_vars.items()
                 })
+
             anf = equation
             variables = {var for monomial in anf.monomials() for var in monomial}
         else:
@@ -257,16 +261,17 @@ class GroebnerEqStore2(FilteringEqStore):
             })
             anf = BooleanANF.from_BooleanFunction(equation)
             variables = set(equation.idxs_used())
-        # num_vars counts the variables this store has ever seen. Solved
+
+        # num_vars counts the variables this store has ever seen: solved
         # variables were composed out above, so they cannot reappear in
         # `variables` and the growth of unknown_vars is exactly the number of
-        # new ones. This is the only place the set grows; every other site
-        # moves a variable to solved_vars, which leaves the total alone.
+        # new ones (this is the only place the set grows; every other site
+        # moves a variable to solved_vars, which leaves the total alone)
         prev_unknown = len(self.unknown_vars)
         self.unknown_vars |= variables
         self.num_vars += len(self.unknown_vars) - prev_unknown
 
-        if anf.terms:
+        if len(anf):
             self._inputs.append(anf)
 
     def insert_equation(self, equation, identifier=None,
@@ -325,7 +330,7 @@ class GroebnerEqStore2(FilteringEqStore):
                     progress.set_status(self._status())
                 continue
 
-            if reduced.terms == frozenset([frozenset()]):
+            if reduced == _ONE:
                 if progress is not None:
                     progress.close(quiet=True)
                 log.debug("Contradiction found after %d processed (%s)", consumed, self._status())
@@ -531,7 +536,7 @@ class GroebnerEqStore2(FilteringEqStore):
                 self._gen[i] += 1
                 continue
 
-            if reduced.terms == frozenset([frozenset()]):
+            if reduced == _ONE:
                 raise ValueError("Inconsistent")
 
             old_lead = self._leads[i]
@@ -581,24 +586,24 @@ class GroebnerEqStore2(FilteringEqStore):
 
                 # tail = poly - lead monomial
                 tail = self._polys[i] + BooleanANF([self._leads[i]])
-                if len(tail.terms) > self._linear_threshold:
+                if len(tail) > self._linear_threshold:
                     continue
-                if any(var in term for term in tail.terms):
+                if any(var in term for term in tail.frozensets()):
                     continue
 
                 for j in range(len(self._polys)):
                     if j == i or not self._active[j]:
                         continue
-                    if not any(var in t for t in self._polys[j].terms):
+                    if not any(var in t for t in self._polys[j].frozensets()):
                         continue
 
                     new_poly = _substitute_var(
                         self._polys[j], var, tail,
                     )
-                    if new_poly.terms == self._polys[j].terms:
+                    if new_poly == self._polys[j]:
                         continue
 
-                    if new_poly.terms == frozenset([frozenset()]):
+                    if new_poly == _ONE:
                         raise ValueError("Inconsistent")
 
                     new_lead = lead_term(new_poly)
@@ -636,7 +641,7 @@ class GroebnerEqStore2(FilteringEqStore):
 
             poly = self._polys[i]
             reduced_terms = [
-                term - ones_set for term in poly.terms
+                term - ones_set for term in poly.frozensets()
                 if not (term & zero_set)
             ]
 
@@ -649,7 +654,7 @@ class GroebnerEqStore2(FilteringEqStore):
 
             new_poly = BooleanANF(frozenset(filtered), fast_init=True)
 
-            if new_poly.terms == frozenset([frozenset()]):
+            if new_poly == _ONE:
                 raise ValueError("Inconsistent")
 
             new_lead = lead_term(new_poly)

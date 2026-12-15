@@ -89,7 +89,9 @@ and the uncompiled one with the higher limit about 2 seconds.
 
 `period` runs entirely in compiled code. A `for` loop over `reg.run(n)` does
 not: the update is compiled, but the loop body is Python and runs once per
-state, so it gains much less.
+state, so it gains much less. Passing a buffer, as in
+`reg.run(n, buffer=1024)`, makes such a loop cheaper per state without
+changing the states it yields: they are then computed 1024 at a time.
 [Compiled Evaluation](../../architecture/registers/Compiled%20Evaluation.md)
 measures where the time goes on each path.
 
@@ -148,11 +150,11 @@ print(ones_in_bit_0_as_a_sum(reg, 65535))
 # 32768
 ```
 
-It runs as fast as the loop above. List comprehensions work as in Python,
+In the library's benchmarks it ran as fast as the loop above. List comprehensions work as in Python,
 and `np.array([...])` over `run` fills an array directly.
 
 `compile()` also returns the compiled update itself, which Numba code can call
-on any array of bits: `F(a, out=b)` writes the state after `a` into `b`.
+on a `uint8` array of bits: `F(a, out=b)` writes the state after `a` into `b`.
 
 ```python
 @FRLab.njit
@@ -171,7 +173,7 @@ print(ones_in_bit_0_by_hand(F, reg._state, 65535))
 # 32768
 ```
 
-The two run equally fast.
+The two measured about equally fast.
 
 A Boolean function can be passed into Numba code too, and read there with
 `eval`, as in Python, on a register or a state `run` yields. The register's

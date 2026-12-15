@@ -153,11 +153,12 @@ No generator is hard-wired to a specific store. The caller (an attack's
 offline phase) decides: NAA feeds `CubeEqGenerator`/`SubstitutionEqGenerator`
 output into an `LUEqStore`; FAA/RAA feed into an `EqStore` (+ a linked
 `LUEqStore` for dynamic rank-tracking). Every store's `insert_equation`
-accepts a `BooleanFunction` or a `BooleanANF`, and `EqStore`'s and
-`LUEqStore`'s an `ndarray` too, so every generator's output is
-store-compatible. Converting the equations to `BooleanFunction`s is a large
-share of a generator's time (in NAA's offline phase on the 10-bit target of
-`benchmarks/targets.py`, 58 ms of the substitution generator's 144 ms), so
+accepts a `BooleanFunction` or a `BooleanANF`, and `EqStore`'s,
+`LUEqStore`'s and `SymbolicEqStore`'s an `ndarray` too (in static mode), so
+every generator's output is store-compatible. Converting the equations to
+`BooleanFunction`s can be a large share of a generator's time (measured once,
+in NAA's offline phase on the 10-bit target `larger_attack_target` of
+`benchmarks/targets.py`: 58 ms of the substitution generator's 144 ms), so
 NAA, RAA and FAA, which only insert the equations, ask for `BooleanANF`s
 (`anf=True`). The real constraint is
 that `CubeEqGenerator` *requires* a static `var_map`, which in practice forces

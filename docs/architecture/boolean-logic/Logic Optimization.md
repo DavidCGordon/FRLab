@@ -3,9 +3,9 @@
 `FRLab.BooleanLogic.Optimization.optimize` rewrites a list of
 `BooleanFunction`s as one DAG that computes the same outputs in fewer two-input
 operations. It is reached through the `optimize` flag of `generate_python`, on
-both `BooleanFunction` and `FeedbackFunction`. The flag is off by default, and
-`compile` turns it on, since compiled code evaluates exactly the statements
-`generate_python` returns. This document states what the rewrite assumes, how
+both `BooleanFunction` and `FeedbackFunction`, which is off by default, and
+through the `optimize` flag of `compile`, which is on by default and applies
+the same rule to the functions it compiles. This document states what the rewrite assumes, how
 the network is represented, the rule and source of each pass, what is and is
 not guaranteed, how the flag is wired, and the measurements behind those
 statements.
@@ -14,7 +14,7 @@ statements.
 fn.generate_python()                # each bit as written (the default)
 fn.generate_python(optimize=True)   # the optimized update, where that saves operations
 
-fn.compile()                        # compiles generate_python(optimize=True)
+fn.compile()                        # compiles the optimized update, where that saves operations
 fn.compile(optimize=False)          # compiles each bit as written
 
 smaller = fn.optimize()             # the optimized update as a FeedbackFunction, to inspect
@@ -26,7 +26,8 @@ operation_count(fn.fn_list), operation_count(optimize(fn.fn_list))   # before, a
 Source: `src/FRLab/BooleanLogic/Optimization.py`,
 `FeedbackFunction.optimize` / `generate_python` / `compile` /
 `_straight_line_program` in
-`src/FRLab/FeedbackFunctions/FeedbackFunction.py`. Tests:
+`src/FRLab/FeedbackFunctions/FeedbackFunction.py`, and `choose_functions` in
+`src/FRLab/Compilation/Lowering.py`. Tests:
 `test/spec_tests/BooleanLogic/test_optimization.py`.
 
 ## 1. What is assumed
@@ -196,7 +197,8 @@ find:
 
 ## 6. The `optimize` flag: `generate_python` and `compile`
 
-The flag belongs to `generate_python`, and defaults to False there.
+Both `generate_python` and `compile` take the flag. It defaults to False in
+`generate_python` and to True in `compile`.
 
 - **`BooleanFunction.generate_python(optimize=False)`.** With False, the
   function is written as it stands, each of its subfunctions assigned to a
@@ -210,21 +212,27 @@ The flag belongs to `generate_python`, and defaults to False there.
   all the bits are optimized together, and if that has strictly fewer
   operations the result is written by `_straight_line_program`, which names
   every gate shared between *any* of the bits.
-- **`compile`.** `BooleanFunction.compile()` compiles
-  `generate_python(optimize=True)`. `FeedbackFunction.compile(optimize=True)`
-  passes its argument through to `generate_python`, so by default it compiles
-  the optimized update, and `compile(optimize=False)` compiles each bit as
-  written. `FeedbackRegister(seed, fn, compile=True)` calls `fn.compile()`.
+- **`compile`.** `BooleanFunction.compile(optimize=True)` and
+  `FeedbackFunction.compile(optimize=True)` compile the optimized form if it
+  has strictly fewer operations and the functions as written otherwise
+  (`choose_functions` in `Compilation/Lowering.py`), and
+  `compile(optimize=False)` compiles each bit as written. The default
+  backend, `"llvm"`, lowers the chosen functions to LLVM IR. With
+  `backend="numba"`, or for a function holding a node class other than the
+  built-in gates, `VAR` and a 0/1 `CONST`, `compile` instead compiles the
+  statements of `generate_python(optimize=...)` with numba, passing its flag
+  through. `FeedbackRegister(seed, fn, compile=True)` calls `fn.compile()`.
 
 Two properties make True a safe default for `compile` while False is the
 default for `generate_python`:
 
 - With True, code that differs from the function as written is produced only
-  when the rewrite saves at least one operation. Otherwise the statements are
-  those of False, so an update the optimizer cannot improve (an LFSR, an MPR)
-  compiles to exactly the code `compile(optimize=False)` gives.
-- Compiled code only ever runs on arrays of bits, which is the reading the
-  rewrite assumes (section 1). `generate_python` has no such guarantee about
+  when the rewrite saves at least one operation. Otherwise the functions
+  compiled (or the statements, with numba) are those of False, so an update
+  the optimizer cannot improve (an LFSR, an MPR) compiles from exactly what
+  `compile(optimize=False)` compiles.
+- Compiled code only ever runs on bits, which is the reading the rewrite
+  assumes (section 1). `generate_python` has no such guarantee about
   what its caller does with the text, and with False its output corresponds
   statement for statement to the function's own nodes, which is what a caller
   passing `overrides`, or reading the code against `fn_list`, relies on.
@@ -235,8 +243,9 @@ default for `generate_python`:
 unrolling other functions (`iterator`), a T-function, or an update with many
 products drawn from a common pool. `operation_count` before and after `optimize`
 is a quick test: if the count barely moves, the clock speed will not either.
-An LFSR, an MPR, or a chained CMPR as the library generates them gains nothing,
-because its clock time is mostly the call into the compiled update (section 7).
+An LFSR, an MPR, or a chained CMPR as the library generates them gained
+nothing in the measurements of section 7, because its clock time there was
+mostly the call into the compiled update.
 
 `_straight_line_program` emits one Python statement per shared gate and one per
 output bit: a gate object with more than one user is assigned to a local, and
@@ -254,8 +263,12 @@ choices were measured (section 7) and follow the unoptimized emitter:
 
 Measured 2026-10-01 on one Windows 11 development machine, numba-compiled, as
 nanoseconds per clock in a compiled loop calling `_compiled_inplace` through a
-function pointer, the way `period` and `run` do
-([Compiled Evaluation](../registers/Compiled%20Evaluation.md) §3). Each row compares
+function pointer, the way `period` and `run` then did. At that time `compile`
+compiled the statements of `generate_python` with numba, which is
+`compile(backend="numba")` today, and kept the in-place update as
+`_compiled_inplace`, which the single handle `_compiled` has since replaced
+([Compiled Evaluation](../registers/Compiled%20Evaluation.md) describes the
+current loops). Each row compares
 `compile(optimize=False)` (left of the arrow) with `compile()` (right). Each figure is the minimum
 over interleaved rounds. Run-to-run noise on this machine is about ±7% at these
 durations: Fibonacci and Galois compile to byte-identical code in both columns

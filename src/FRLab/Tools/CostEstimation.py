@@ -92,7 +92,7 @@ def estimate_cost_comp(
 def estimate_cost_cube(
     feedback_fn: FeedbackFunction,
     output_fn: BooleanFunction,
-    monomial_profiles: list[MonomialProfile],
+    monomial_profiles: list[MonomialProfile]
 ) -> int:
     """Estimate the cube-based equation generation cost in coefficient flips.
 
@@ -104,8 +104,10 @@ def estimate_cost_cube(
     The total is summed over all monomials in the output's monomial profile,
     using the degree-rollover iteration from ``MonomialProfile.get_monomials()``.
 
-    :param feedback_fn: The register's feedback function (used only to extract
-        the block structure via ``monomial_profiles``).
+    :param feedback_fn: The register's feedback function. It is not read: the
+        estimate depends on the register only through ``monomial_profiles``.
+        It is taken so that this function and ``estimate_cost_comp`` are
+        called with the same arguments.
     :type feedback_fn: FeedbackFunction
     :param output_fn: The observed output function (e.g. ``VAR(0)``).
     :type output_fn: BooleanFunction

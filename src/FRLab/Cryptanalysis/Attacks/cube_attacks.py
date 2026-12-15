@@ -68,6 +68,7 @@ class CubeAttackData:
     idx_to_comb: dict[int, tuple[int, ...]]
     num_vars: int
 
+
 @njit
 def _keystream(register, output, skip, length):
     """The output on each of the register's states from `skip` clocks on to `skip + length - 1`."""
@@ -105,8 +106,11 @@ def access_fns(register, output_fn, tweakable_bits, init_rounds=100, keystream_l
     def keystreams(states):
         """The keystream from a full state, or from each row of a batch of them."""
         states = np.ascontiguousarray(states, dtype=np.uint8)
+
         if states.ndim == 2:
             return _keystreams(FeedbackRegister(states, register.fn), output, init_rounds, keystream_len)
+
+        # one state: run the register from it, then reset it to its seed
         register.set_state(states)
         keystream = _keystream(register, output, init_rounds, keystream_len)
         register.reset()
@@ -639,8 +643,8 @@ def evaluate_super_poly(sim_fn, index_set, state):
     functions of `access_fns` take them, and the keystreams it returns, one
     per row, are summed.
 
-    :param sim_fn: A batch of states, one per row, to their keystreams, one
-        per row.
+    :param sim_fn: A function from a batch of states, one per row, to their
+        keystreams, one per row.
     :type sim_fn: Callable[[np.ndarray], np.ndarray]
     :param index_set: The cube's bits.
     :type index_set: Sequence[int]
@@ -652,12 +656,15 @@ def evaluate_super_poly(sim_fn, index_set, state):
     base = np.asarray(state)
     count = 1 << len(index_set)
     total = None
+
     for low in range(0, count, CUBE_BATCH):
         # assignment a gives the cube's j-th bit the j-th binary digit of a
         assignments = np.arange(low, min(low + CUBE_BATCH, count))
         states = np.repeat(base[np.newaxis], len(assignments), axis=0)
         for j, bit in enumerate(index_set):
             states[:, bit] = (assignments >> j) & 1
+
         part = np.bitwise_xor.reduce(sim_fn(states), axis=0)
         total = part if total is None else total ^ part
+
     return total

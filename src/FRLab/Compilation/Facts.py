@@ -50,7 +50,10 @@ class Word:
     """
     __slots__ = ("builder", "value")
 
-    def __init__(self, builder: Any, value: Any) -> None:
+    def __init__(self,
+        builder: Any,
+        value: Any
+    ) -> None:
         self.builder = builder
         self.value = value
 
@@ -122,19 +125,30 @@ class PythonWords:
     def constant(self, value: int) -> Word:
         return Word(self, value & self._mask)
 
-    def binary(self, op: str, a: Word, b: Word) -> Word:
+    def binary(self,
+        op: str,
+        a: Word,
+        b: Word
+    ) -> Word:
         x, y = a.value, b.value
         result = {"xor": x ^ y, "and": x & y, "or": x | y, "add": x + y, "sub": x - y}[op]
         return Word(self, result & self._mask)
 
-    def shift(self, op: str, a: Word, places: int) -> Word:
+    def shift(self,
+        op: str,
+        a: Word,
+        places: int
+    ) -> Word:
         result = a.value << places if op == "shl" else a.value >> places
         return Word(self, result & self._mask)
 
     def parity(self, a: Word) -> Word:
         return Word(self, a.value.bit_count() & 1)
 
-    def reverse(self, a: Word, width: int) -> Word:
+    def reverse(self,
+        a: Word,
+        width: int
+    ) -> Word:
         bits = a.value & ((1 << width) - 1)
         return Word(self, int(format(bits, f"0{width}b")[::-1], 2) if width else 0)
 
@@ -205,6 +219,8 @@ class LinearFact(Fact):
         mask = _block_mask(self.width)
         constant = self.step(words.constant(0)).value & mask
         columns = [(self.step(words.constant(1 << j)).value & mask) ^ constant for j in range(self.width)]
+
+        # bit k: the columns with bit k set, and the constant's bit k
         anfs = []
         for k in range(self.width):
             terms = [[self.low + j] for j in range(self.width) if columns[j] >> k & 1]
@@ -275,7 +291,9 @@ class Product(LinearFact):
 
     def __post_init__(self) -> None:
         if _degree(self.modulus) != self.width:
-            raise ValueError(f"the modulus has degree {_degree(self.modulus)}, and the block {self.width} bits")
+            raise ValueError(
+                f"the modulus has degree {_degree(self.modulus)}, and the block {self.width} bits"
+            )
         if _degree(self.multiplier) >= self.width:
             raise ValueError("the multiplier's degree must be below the block's width")
 
@@ -310,6 +328,8 @@ class Product(LinearFact):
 
     def step(self, block: Word) -> Word:
         block = block & _block_mask(self.width)
+
+        # folding costs more than the map's columns: apply the columns
         if self._fold_cost() > 4 * self.width:
             result = block.builder.constant(0)
             for j, column in enumerate(self._columns()):
@@ -317,10 +337,13 @@ class Product(LinearFact):
                     result = result ^ (-((block >> j) & 1) & column)
             return result
 
+        # the product U s, unreduced
         product = block.builder.constant(0)
         for j in range(self.multiplier.bit_length()):
             if self.multiplier >> j & 1:
                 product = product ^ (block << j)
+
+        # reduce by folding the high part with P' = P - x^w
         tail = self.modulus ^ (1 << self.width)
         for high_degree in self._folds():
             high = product >> self.width
@@ -332,6 +355,7 @@ class Product(LinearFact):
                 for j in range(tail.bit_length()):
                     if tail >> j & 1:
                         product = product ^ (high << j)
+
         return product
 
 
@@ -360,12 +384,14 @@ class Increment(Fact):
     def step(self, block: Word) -> Word:
         if not self.reversed:
             return block + 1
-        # Adding 1 with the top bit least significant turns the run of ones at
+
+        # adding 1 with the top bit least significant turns the run of ones at
         # the top to zeros and the zero below it to one: every bit from the
-        # highest zero up flips. Or-ing in bit 0 makes the all-ones block flip
-        # every bit, to 0, and changes nothing else, since a highest zero at
-        # bit 0 flips every bit too.
+        # highest zero up flips
         mask = (1 << self.width) - 1
+
+        # or-ing in bit 0 makes the all-ones block flip every bit, to 0, and
+        # changes nothing else, since a highest zero at bit 0 flips every bit too
         zeros = ((block ^ mask) & mask) | 1
         return block ^ (-zeros.highest_bit() & mask)
 

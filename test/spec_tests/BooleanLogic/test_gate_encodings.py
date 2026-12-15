@@ -77,16 +77,19 @@ def test_compiled_gate_agrees_with_eval(gate, arity, backend):
     generated Python, so with it this covers `_generate_python` as well."""
     fn = gate(*[VAR(i) for i in range(arity)])
     compiled = fn.compile(backend=backend)
+
     for bits in itertools.product([0, 1], repeat=arity):
         # uint8 arrays, as registers pass their state
         assert int(compiled(np.array(bits, dtype=np.uint8))) == int(fn.eval(list(bits))), (
             f"{gate.__name__} of {arity}: compiled ({backend}) differs from eval at {bits}"
         )
 
+
 @pytest.mark.parametrize("backend", ["llvm", "numba"])
 def test_compiled_not_agrees_with_eval(backend):
     compiled = NOT(VAR(0)).compile(backend=backend)
     assert [int(compiled(np.array([b], dtype=np.uint8))) for b in (0, 1)] == [1, 0]
+
 
 @pytest.mark.parametrize(("gate", "expected"), [
     (XOR,  "output = (array[0] ^ array[1]);"),

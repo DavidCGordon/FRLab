@@ -23,9 +23,12 @@ def _operations(a, b):
 
 
 @pytest.mark.parametrize("variables", [
-    list(range(100)),                       # ints: the small tier holds them as bitsets
-    ["a", "b", ("s", 1), None],             # named variables
-    [0, 5, "k", ("s", 2), 5000, 2**40],     # both, and ints too large to be bits
+    # ints: the small tier holds them as bitsets
+    list(range(100)),
+    # named variables
+    ["a", "b", ("s", 1), None],
+    # both, and ints too large to be bits
+    [0, 5, "k", ("s", 2), 5000, 2**40],
 ])
 def test_operations_in_a_compiled_function_match_python(variables):
     rng = random.Random(len(variables))
@@ -33,6 +36,7 @@ def test_operations_in_a_compiled_function_match_python(variables):
     for size in (1, 3, SMALL_TERMS, 3 * SMALL_TERMS):
         a, b = (BooleanANF([rng.sample(variables, rng.randint(0, 3)) for _ in range(size)]) for _ in range(2))
         total, xor, product, conjunction, complement, equal, reflexive, length, degree = _operations(a, b)
+
         assert isinstance(total, BooleanANF)
         assert total == a + b
         assert xor == a ^ b
@@ -54,11 +58,14 @@ def test_a_typed_list_of_anfs_passes_in():
         return total
 
     random.seed(4)
-    polynomials = [BooleanANF([random.sample(range(40), random.randint(1, 3)) for _ in range(10)])
-                   for _ in range(8)]
+    polynomials = [
+        BooleanANF([random.sample(range(40), random.randint(1, 3)) for _ in range(10)]) for _ in range(8)
+    ]
+
     expected = polynomials[0] * polynomials[0]
     for p in polynomials[1:]:
         expected = expected + p * p
+
     assert square_sum(List(polynomials)) == expected
 
 
@@ -72,9 +79,10 @@ def test_a_sum_not_yet_merged_passes_in():
     random.seed(5)
     large = BooleanANF([random.sample(range(90), random.randint(1, 3)) for _ in range(2000)])
     total = large + BooleanANF([[0, 1]]) + BooleanANF([[2]])
+
     zero, length = plus_one(total)
     assert zero == BooleanANF()
-    assert length == len(large.terms ^ {frozenset({0, 1}), frozenset({2})})
+    assert length == len(large.frozensets() ^ {frozenset({0, 1}), frozenset({2})})
 
 
 def test_anfs_over_different_variables_combine_in_a_compiled_function():

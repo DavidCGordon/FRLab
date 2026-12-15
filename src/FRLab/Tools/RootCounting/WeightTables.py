@@ -73,6 +73,8 @@ def _join_keys(a, a_width, b, b_width, keys, a_at, b_at):
     i = 0
     j = 0
     k = 0
+
+    # a merge of two sorted rows; a key in both takes one column
     while i < a_width or j < b_width:
         if j == b_width or (i < a_width and a[0, i] < b[0, j]):
             keys[k] = a[0, i]
@@ -89,6 +91,7 @@ def _join_keys(a, a_width, b, b_width, keys, a_at, b_at):
             i += 1
             j += 1
         k += 1
+
     return k
 
 
@@ -102,16 +105,21 @@ def _order(weights, i, j):
     therefore comes after it.
     """
     width = weights.shape[1]
+
+    # support first:
     for c in range(width):
         here = weights[i, c] >= 0
         there = weights[j, c] >= 0
         if here != there:
             return -1 if here else 1
+
+    # then weight, from the largest down:
     for c in range(width):
         x = weights[i, c]
         y = weights[j, c]
         if x != y:
             return -1 if x > y else 1
+
     return 0
 
 
@@ -128,6 +136,8 @@ def sorted_order(weights, count):
     :rtype: numpy.ndarray
     """
     order = np.arange(count)
+
+    # few rows: insertion sort
     if count <= 16:
         for at in range(1, count):
             row = order[at]
@@ -137,6 +147,8 @@ def sorted_order(weights, count):
                 slot -= 1
             order[slot] = row
         return order
+
+    # more: a bottom-up merge sort, runs of 1, 2, 4, ... merged into the spare array
     spare = np.empty(count, np.int64)
     run = 1
     while run < count:
@@ -146,6 +158,7 @@ def sorted_order(weights, count):
             i = low
             j = middle
             k = low
+
             while i < middle and j < high:
                 if _order(weights, order[j], order[i]) < 0:
                     spare[k] = order[j]
@@ -154,6 +167,8 @@ def sorted_order(weights, count):
                     spare[k] = order[i]
                     i += 1
                 k += 1
+
+            # what is left of either run
             while i < middle:
                 spare[k] = order[i]
                 i += 1
@@ -162,8 +177,10 @@ def sorted_order(weights, count):
                 spare[k] = order[j]
                 j += 1
                 k += 1
+
         order, spare = spare, order
         run *= 2
+
     return order
 
 
@@ -197,12 +214,16 @@ def maximal_rows(weights):
     order = sorted_order(weights, n)
     kept = 0
     first = 0
+
     for at in range(n):
         row = order[at]
+        # a new run of equal supports starts at the next kept row
         if at == 0 or not _same_support(weights, row, order[at - 1]):
             first = kept
+
+        # the rows kept so far are order[:kept], and kept <= at,
+        # so the list is filled in place
         dominated = False
-        # the rows kept so far are order[:kept], and kept <= at, so the list is filled in place
         for other in range(first, kept):
             below = True
             top = order[other]
@@ -213,9 +234,11 @@ def maximal_rows(weights):
             if below:
                 dominated = True
                 break
+
         if not dominated:
             order[kept] = row
             kept += 1
+
     return order[:kept]
 
 
@@ -228,6 +251,8 @@ def _profile_table(keys, width, a, a_at, b, b_at, weights, rows):
     for c in range(width):
         out[0, c] = keys[c]
         out[1, c] = -1
+
+    # the caps: those of a, then those of b, which must agree where both have one
     for c in range(a_at.shape[0]):
         out[1, a_at[c]] = a[1, c]
     for c in range(b_at.shape[0]):
@@ -235,9 +260,11 @@ def _profile_table(keys, width, a, a_at, b, b_at, weights, rows):
         if out[1, at] >= 0 and out[1, at] != b[1, c]:
             raise ValueError("the two profiles give one block two different sizes")
         out[1, at] = b[1, c]
+
     for i in range(rows.shape[0]):
         for c in range(width):
             out[2 + i, c] = weights[rows[i], c]
+
     return out
 
 
@@ -253,6 +280,7 @@ def profile_of(table):
     """
     weights = table[2:]
     rows = maximal_rows(weights)
+
     out = np.empty((2 + rows.shape[0], table.shape[1]), np.int64)
     for c in range(table.shape[1]):
         out[0, c] = table[0, c]
@@ -280,6 +308,8 @@ def profile_add(a, b):
     a_at = np.empty(a.shape[1], np.int64)
     b_at = np.empty(b.shape[1], np.int64)
     width = _join_keys(a, a.shape[1], b, b.shape[1], keys, a_at, b_at)
+
+    # the terms of both, over the union of the blocks
     both = np.full((na + nb, width), ABSENT, np.int64)
     for i in range(na):
         for c in range(a_at.shape[0]):
@@ -287,6 +317,7 @@ def profile_add(a, b):
     for j in range(nb):
         for c in range(b_at.shape[0]):
             both[na + j, b_at[c]] = b[2 + j, c]
+
     return _profile_table(keys, width, a, a_at, b, b_at, both, maximal_rows(both))
 
 
@@ -311,12 +342,15 @@ def profile_multiply(a, b):
     if na * nb == 0:
         # no term, so no block: the zero profile
         return np.empty((2, 0), np.int64)
+
     keys = np.empty(a.shape[1] + b.shape[1], np.int64)
     a_at = np.empty(a.shape[1], np.int64)
     b_at = np.empty(b.shape[1], np.int64)
     width = _join_keys(a, a.shape[1], b, b.shape[1], keys, a_at, b_at)
+
     # the caps of the union, before any weight is capped by them
     header = _profile_table(keys, width, a, a_at, b, b_at, a, np.empty(0, np.int64))
+
     products = np.empty((na * nb, width), np.int64)
     for i in range(na):
         for j in range(nb):
@@ -325,6 +359,8 @@ def profile_multiply(a, b):
                 products[row, c] = ABSENT
             for c in range(a_at.shape[0]):
                 products[row, a_at[c]] = a[2 + i, c]
+
+            # add b's weights, up to the block's size
             for c in range(b_at.shape[0]):
                 y = b[2 + j, c]
                 if y >= 0:
@@ -333,6 +369,7 @@ def profile_multiply(a, b):
                     if x >= 0:
                         y += x
                     products[row, at] = min(y, header[1, at])
+
     rows = maximal_rows(products)
     out = np.empty((2 + rows.shape[0], width), np.int64)
     for c in range(width):
@@ -371,6 +408,7 @@ def _relation(weights, row, term):
             above = False
         elif x > y:
             below = False
+
     if below and above:
         return 1
     if above:
@@ -396,6 +434,8 @@ def _file(weights, lengths, count, term, term_lengths, relations):
     """
     words = lengths.shape[1]
     equal = -1
+
+    # the term gives up every length a row above it records
     for row in range(count):
         relation = _relation(weights, row, term)
         relations[row] = relation
@@ -404,20 +444,26 @@ def _file(weights, lengths, count, term, term_lengths, relations):
                 term_lengths[w] &= ~lengths[row, w]
         elif relation == 1:
             equal = row
+
     left = False
     for w in range(words):
         if term_lengths[w] != 0:
             left = True
     if not left:
         return count
+
+    # the rows below it give up every length it still records
     for row in range(count):
         if relations[row] == 3:
             for w in range(words):
                 lengths[row, w] &= ~term_lengths[w]
+
+    # what is left joins the row with its weights, or becomes a new row
     if equal >= 0:
         for w in range(words):
             lengths[equal, w] |= term_lengths[w]
         return count
+
     for c in range(weights.shape[1]):
         weights[count, c] = term[c]
     for w in range(words):
@@ -432,11 +478,14 @@ def _finished(keys, weights, lengths, count):
     words = lengths.shape[1]
     n = 0
     top = 1
+
     for row in range(count):
+        # the columns of lengths the row uses
         used = 0
         for w in range(words):
             if lengths[row, w] != 0:
                 used = w + 1
+
         if used:
             # move the row up over the empty ones before it
             if n != row:
@@ -446,17 +495,20 @@ def _finished(keys, weights, lengths, count):
                     lengths[n, w] = lengths[row, w]
             n += 1
             top = max(top, used)
+
     if n == 0:
         # no term, so no field
         out = np.empty((1, 1), np.int64)
         out[0, 0] = LENGTHS
         return out
+
     order = sorted_order(weights, n)
     out = np.empty((1 + n, width + top), np.int64)
     for c in range(width):
         out[0, c] = keys[c]
     for w in range(top):
         out[0, width + w] = LENGTHS
+
     for i in range(n):
         row = order[i]
         for c in range(width):
@@ -479,11 +531,13 @@ def expression_of(table):
     n = table.shape[0] - 1
     width = fields_of(table)
     words = table.shape[1] - width
+
     weights = np.empty((n, width), np.int64)
     lengths = np.empty((n, words), np.uint64)
     relations = np.empty(n, np.uint8)
     term = np.empty(width, np.int64)
     term_lengths = np.empty(words, np.uint64)
+
     count = 0
     for row in range(n):
         for c in range(width):
@@ -491,6 +545,7 @@ def expression_of(table):
         for w in range(words):
             term_lengths[w] = np.uint64(table[1 + row, width + w])
         count = _file(weights, lengths, count, term, term_lengths, relations)
+
     return _finished(table[0], weights, lengths, count)
 
 
@@ -515,18 +570,23 @@ def expression_add(a, b):
     a_at = np.empty(a_width, np.int64)
     b_at = np.empty(b_width, np.int64)
     width = _join_keys(a, a_width, b, b_width, keys, a_at, b_at)
+
     words = max(a_words, b_words)
     weights = np.full((na + nb, width), ABSENT, np.int64)
     lengths = np.zeros((na + nb, words), np.uint64)
+
     # the first expression is already a table, so its rows go in as they are
     for i in range(na):
         for c in range(a_width):
             weights[i, a_at[c]] = a[1 + i, c]
         for w in range(a_words):
             lengths[i, w] = np.uint64(a[1 + i, a_width + w])
+
     relations = np.empty(na + nb, np.uint8)
     term = np.empty(width, np.int64)
     term_lengths = np.empty(words, np.uint64)
+
+    # the second's are filed one at a time
     count = na
     for j in range(nb):
         for c in range(width):
@@ -539,6 +599,7 @@ def expression_add(a, b):
             else:
                 term_lengths[w] = 0
         count = _file(weights, lengths, count, term, term_lengths, relations)
+
     return _finished(keys, weights, lengths, count)
 
 
@@ -561,6 +622,7 @@ def _top_length(table, width):
             if word != 0:
                 top = max(top, 64 * w + _top_bit(word))
                 break
+
     return top
 
 
@@ -614,6 +676,7 @@ def expression_multiply(a, b):
     a_at = np.empty(a_width, np.int64)
     b_at = np.empty(b_width, np.int64)
     width = _join_keys(a, a_width, b, b_width, keys, a_at, b_at)
+
     # a product of lengths s and t has lengths up to s + t - 1
     words = (_top_length(a, a_width) + _top_length(b, b_width)) // 64 + 1
     weights = np.empty((na * nb, width), np.int64)
@@ -622,9 +685,11 @@ def expression_multiply(a, b):
     term = np.empty(width, np.int64)
     term_lengths = np.empty(words, np.uint64)
     one = np.uint64(1)
+
     count = 0
     for i in range(na):
         for j in range(nb):
+            # the weights of the product term:
             for c in range(width):
                 term[c] = ABSENT
             for c in range(a_width):
@@ -638,6 +703,8 @@ def expression_multiply(a, b):
                         y += x
                     # the cap of a field is its degree
                     term[at] = min(y, keys[at])
+
+            # its lengths: those of every pair of a length of each term
             for w in range(words):
                 term_lengths[w] = 0
             for u in range(a_words):
@@ -649,7 +716,9 @@ def expression_multiply(a, b):
                             for y in range(64):
                                 if (other >> np.uint64(y)) & one:
                                     jordan_lengths(64 * u + x, 64 * v + y, term_lengths)
+
             count = _file(weights, lengths, count, term, term_lengths, relations)
+
     return _finished(keys, weights, lengths, count)
 
 
@@ -672,7 +741,9 @@ def covering_length(table, term):
     """
     width = fields_of(table)
     best = 0
+
     for row in range(1, table.shape[0]):
+        # at least the term's weight on its fields, full on every other
         covers = True
         for c in range(width):
             x = table[row, c]
@@ -684,12 +755,15 @@ def covering_length(table, term):
             elif x >= 0 and x != table[0, c]:
                 covers = False
                 break
+
+        # the row's largest length
         if covers:
             for w in range(table.shape[1] - width - 1, -1, -1):
                 word = np.uint64(table[row, width + w])
                 if word != 0:
                     best = max(best, 64 * w + _top_bit(word))
                     break
+
     return best
 
 
@@ -711,6 +785,7 @@ def expression_extend(a, own):
     a_width = fields_of(a)
     own_width = fields_of(own)
     term = np.full(a_width, ABSENT, np.int64)
+
     # a term can contain the roots only if it involves every one of their fields
     inside = True
     i = 0
@@ -721,9 +796,12 @@ def expression_extend(a, own):
             term[i] = own[1, c]
         else:
             inside = False
+
     length = 1
     if inside:
         length += covering_length(a, term)
+
+    # the one-term expression to add, recording that length
     words = length // 64 + 1
     b = np.zeros((2, own_width + words), np.int64)
     for c in range(own_width):
@@ -732,4 +810,5 @@ def expression_extend(a, own):
     for w in range(words):
         b[0, own_width + w] = LENGTHS
     b[1, own_width + (length >> 6)] = np.int64(np.uint64(1) << np.uint64(length & 63))
+
     return expression_add(a, b)

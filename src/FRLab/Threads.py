@@ -40,6 +40,7 @@ def set_num_threads(count: int) -> None:
     global _count, _pool
     if type(count) is not int or count < 1:
         raise ValueError(f"the number of threads is an int of at least 1, not {count!r}")
+
     with _lock:
         if count != _count:
             # an operation running on the old pool keeps it until it

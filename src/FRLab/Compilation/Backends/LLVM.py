@@ -36,6 +36,7 @@ def _initialize() -> None:
         llvm.initialize_native_asmprinter()
         _state["triple"] = llvm.get_process_triple()
         _state["cpu"] = llvm.get_host_cpu_name()
+
         try:
             features = llvm.get_host_cpu_features()
             _state["features"] = dict(features)
@@ -83,7 +84,12 @@ def slice_words() -> int:
     return 1
 
 
-def _body(program: IR.Program, lane: str, ones: str, zero: str) -> tuple[list[str], list[str]]:
+def _body(
+    program: IR.Program,
+    lane: str,
+    ones: str,
+    zero: str
+) -> tuple[list[str], list[str]]:
     """The instructions computing a program's values, and the name of each output.
 
     Inputs are loaded from `%in`, block `k` for bit `k`. A constant is written
@@ -96,8 +102,10 @@ def _body(program: IR.Program, lane: str, ones: str, zero: str) -> tuple[list[st
         name = f"%v{i}"
         if kind == IR.INPUT:
             lines.append(f"  %p{i} = getelementptr {lane}, ptr %in, i64 {op[1]}")
-            lines.append(f"  {name} = load {lane}, ptr %p{i}, align 1" if lane == "i8"
-                         else f"  {name} = load {lane}, ptr %p{i}, align 8")
+            lines.append(
+                f"  {name} = load {lane}, ptr %p{i}, align 1" if lane == "i8"
+                else f"  {name} = load {lane}, ptr %p{i}, align 8"
+            )
         elif kind == IR.CONST:
             name = ones if op[1] else zero
         elif kind == IR.NOT:
@@ -105,6 +113,7 @@ def _body(program: IR.Program, lane: str, ones: str, zero: str) -> tuple[list[st
         else:
             lines.append(f"  {name} = {kind} {lane} {names[op[1]]}, {names[op[2]]}")
         names.append(name)
+
     return lines, [names[v] for v in program.outputs]
 
 
@@ -114,7 +123,10 @@ def _header() -> str:
     return f'target triple = "{_state["triple"]}"\ntarget datalayout = "{data_layout}"\n'
 
 
-def update_ir(program: IR.Program, name: str) -> str:
+def update_ir(
+    program: IR.Program,
+    name: str
+) -> str:
     """LLVM IR for `void name(const u8 *in, u8 *out)`: one clock on the byte layout.
 
     Output `j` is written to `out[j]`. The two arrays must not overlap: outputs
@@ -131,11 +143,17 @@ def update_ir(program: IR.Program, name: str) -> str:
     for j, value in enumerate(outputs):
         lines.append(f"  %o{j} = getelementptr i8, ptr %out, i64 {j}")
         lines.append(f"  store i8 {value}, ptr %o{j}, align 1")
-    return (f"define void @{name}(ptr noalias nocapture readonly %in, ptr noalias nocapture %out) {{\n"
-            + "\n".join(lines) + "\n  ret void\n}\n")
+
+    return (
+        f"define void @{name}(ptr noalias nocapture readonly %in, ptr noalias nocapture %out) {{\n"
+        + "\n".join(lines) + "\n  ret void\n}\n"
+    )
 
 
-def function_ir(program: IR.Program, name: str) -> str:
+def function_ir(
+    program: IR.Program,
+    name: str
+) -> str:
     """LLVM IR for `u8 name(const u8 *in)`: one function's value on the byte layout.
 
     :param program: A program with one output.
@@ -146,11 +164,17 @@ def function_ir(program: IR.Program, name: str) -> str:
     :rtype: str
     """
     lines, outputs = _body(program, "i8", "1", "0")
-    return (f"define i8 @{name}(ptr noalias nocapture readonly %in) {{\n"
-            + "\n".join(lines) + f"\n  ret i8 {outputs[0]}\n}}\n")
+    return (
+        f"define i8 @{name}(ptr noalias nocapture readonly %in) {{\n"
+        + "\n".join(lines) + f"\n  ret i8 {outputs[0]}\n}}\n"
+    )
 
 
-def sliced_ir(program: IR.Program, name: str, words: int) -> str:
+def sliced_ir(
+    program: IR.Program,
+    name: str,
+    words: int
+) -> str:
     """LLVM IR for `void name(const u64 *in, u64 *out)` on the bit-sliced layout.
 
     `in` holds one block of `words` 64-bit words per input bit, block `k` for
@@ -172,15 +196,22 @@ def sliced_ir(program: IR.Program, name: str, words: int) -> str:
         lane = f"<{words} x i64>"
         ones = "<" + ", ".join(["i64 -1"] * words) + ">"
         zero = "zeroinitializer"
+
     lines, outputs = _body(program, lane, ones, zero)
     for j, value in enumerate(outputs):
         lines.append(f"  %o{j} = getelementptr {lane}, ptr %out, i64 {j}")
         lines.append(f"  store {lane} {value}, ptr %o{j}, align 8")
-    return (f"define void @{name}(ptr noalias nocapture readonly %in, ptr noalias nocapture %out) {{\n"
-            + "\n".join(lines) + "\n  ret void\n}\n")
+
+    return (
+        f"define void @{name}(ptr noalias nocapture readonly %in, ptr noalias nocapture %out) {{\n"
+        + "\n".join(lines) + "\n  ret void\n}\n"
+    )
 
 
-def packed_function_ir(program: IR.Program, name: str) -> str:
+def packed_function_ir(
+    program: IR.Program,
+    name: str
+) -> str:
     """LLVM IR for `u8 name(const u64 *in)`: one function's value on the packed layout.
 
     The state is read as words, cell `k` at bit `k mod 64` of word `k // 64`
@@ -211,15 +242,23 @@ def packed_function_ir(program: IR.Program, name: str) -> str:
         else:
             lines.append(f"  {value} = {op[0]} i1 {bits[op[1]]}, {bits[op[2]]}")
         bits.append(value)
+
     lines.append(f"  %result = zext i1 {bits[program.outputs[0]]} to i8")
-    return (f"define i8 @{name}(ptr noalias nocapture readonly %in) {{\n"
-            + "\n".join(lines) + "\n  ret i8 %result\n}\n")
+    return (
+        f"define i8 @{name}(ptr noalias nocapture readonly %in) {{\n"
+        + "\n".join(lines) + "\n  ret i8 %result\n}\n"
+    )
 
 
 class _LLVMWords:
     """A builder that writes a fact's word program as LLVM instructions on `i{bits}`."""
 
-    def __init__(self, bits: int, lines: list[str], intrinsics: set[str], prefix: str) -> None:
+    def __init__(self,
+        bits: int,
+        lines: list[str],
+        intrinsics: set[str],
+        prefix: str
+    ) -> None:
         self.bits = bits
         self.type = f"i{bits}"
         self.lines = lines
@@ -239,21 +278,33 @@ class _LLVMWords:
     def constant(self, value: int) -> Word:
         return Word(self, self.literal(value))
 
-    def binary(self, op: str, a: Word, b: Word) -> Word:
+    def binary(self,
+        op: str,
+        a: Word,
+        b: Word
+    ) -> Word:
         name = self._name()
         self.lines.append(f"  {name} = {op} {self.type} {a.value}, {b.value}")
         return Word(self, name)
 
-    def shift(self, op: str, a: Word, places: int) -> Word:
+    def shift(self,
+        op: str,
+        a: Word,
+        places: int
+    ) -> Word:
         if places >= self.bits:
             return self.constant(0)
         if places == 0:
             return a
+
         name = self._name()
         self.lines.append(f"  {name} = {op} {self.type} {a.value}, {places}")
         return Word(self, name)
 
-    def _intrinsic(self, kind: str, a: Word) -> Word:
+    def _intrinsic(self,
+        kind: str,
+        a: Word
+    ) -> Word:
         function = f"llvm.{kind}.{self.type}"
         self.intrinsics.add(f"declare {self.type} @{function}({self.type})")
         name = self._name()
@@ -263,13 +314,17 @@ class _LLVMWords:
     def parity(self, a: Word) -> Word:
         return self._intrinsic("ctpop", a) & 1
 
-    def reverse(self, a: Word, width: int) -> Word:
+    def reverse(self,
+        a: Word,
+        width: int
+    ) -> Word:
         return self._intrinsic("bitreverse", a) >> (self.bits - width)
 
     def highest_bit(self, a: Word) -> Word:
         function = f"llvm.ctlz.{self.type}"
         self.intrinsics.add(f"declare {self.type} @{function}({self.type}, i1)")
         zeros, place, name = self._name(), self._name(), self._name()
+
         # the word is nonzero, so its count of leading zeros is below `bits`
         self.lines.append(f"  {zeros} = call {self.type} @{function}({self.type} {a.value}, i1 true)")
         self.lines.append(f"  {place} = sub {self.type} {self.bits - 1}, {zeros}")
@@ -277,13 +332,17 @@ class _LLVMWords:
         return Word(self, name)
 
 
-# A packed update with more residue gates than this is not forced inline into
+# a packed update with more residue gates than this is not forced inline into
 # the drivers: the period search calls it from five places, and compiling five
-# copies of a large residue took 100 ms for cmpr_61 against 16 ms for one.
+# copies of a large residue took 100 ms for cmpr_61 against 16 ms for one
 INLINE_RESIDUE_GATES = 16
 
 
-def _packed_update(packed: PackedProgram, name: str, intrinsics: set[str]) -> str:
+def _packed_update(
+    packed: PackedProgram,
+    name: str,
+    intrinsics: set[str]
+) -> str:
     """`i{bits} name(i{bits} state)`: one clock on the packed layout, for inlining into the drivers.
 
     Each fact reads its block from the state and its result is placed back at
@@ -293,6 +352,8 @@ def _packed_update(packed: PackedProgram, name: str, intrinsics: set[str]) -> st
     lines: list[str] = []
     words = _LLVMWords(packed.bits, lines, intrinsics, "w")
     state = Word(words, "%state")
+
+    # each fact's block, stepped and put back in its place
     result = words.constant(0)
     for fact in packed.facts:
         mask = (1 << fact.width) - 1
@@ -314,14 +375,18 @@ def _packed_update(packed: PackedProgram, name: str, intrinsics: set[str]) -> st
         else:
             lines.append(f"  {value} = {op[0]} i1 {bits[op[1]]}, {bits[op[2]]}")
         bits.append(value)
+
+    # each residue output XORed into its bit
     for j, bit in enumerate(packed.residue_bits):
         extended = f"%e{j}"
         lines.append(f"  {extended} = zext i1 {bits[packed.residue.outputs[j]]} to {kind}")
         result = result ^ (Word(words, extended) << bit)
 
     inline = "alwaysinline" if packed.residue.gate_count <= INLINE_RESIDUE_GATES else ""
-    return (f"define internal {kind} @{name}({kind} %state) {inline} {{\n"
-            + "\n".join(lines) + f"\n  ret {kind} {result.value}\n}}\n")
+    return (
+        f"define internal {kind} @{name}({kind} %state) {inline} {{\n"
+        + "\n".join(lines) + f"\n  ret {kind} {result.value}\n}}\n"
+    )
 
 
 def packed_ir(packed: PackedProgram) -> str:
@@ -350,12 +415,18 @@ def packed_ir(packed: PackedProgram) -> str:
     t = f"i{packed.bits}"
     storage = f"i{64 * packed.words}"
 
-    def load(pointer: str, name: str) -> str:
+    def load(
+        pointer: str,
+        name: str
+    ) -> str:
         if storage == t:
             return f"  {name} = load {t}, ptr {pointer}, align 8"
         return f"  {name}.s = load {storage}, ptr {pointer}, align 8\n  {name} = zext {storage} {name}.s to {t}"
 
-    def store(value: str, pointer: str) -> str:
+    def store(
+        value: str,
+        pointer: str
+    ) -> str:
         if storage == t:
             return f"  store {t} {value}, ptr {pointer}, align 8"
         return f"  {value}.t = trunc {t} {value} to {storage}\n  store {storage} {value}.t, ptr {pointer}, align 8"
@@ -448,7 +519,11 @@ fail:
     return "\n".join(sorted(intrinsics)) + "\n" + update + step + unsafe + safe
 
 
-def compile_ir(functions_ir: list[str], names: list[str], opt_level: int) -> tuple[Any, dict[str, int]]:
+def compile_ir(
+    functions_ir: list[str],
+    names: list[str],
+    opt_level: int
+) -> tuple[Any, dict[str, int]]:
     """Compile IR functions to machine code, and return their addresses.
 
     :param functions_ir: The text of each function, as the `*_ir` functions give it.
@@ -465,9 +540,13 @@ def compile_ir(functions_ir: list[str], names: list[str], opt_level: int) -> tup
     machine = _machine(opt_level)
     module = llvm.parse_assembly(_header() + "\n".join(functions_ir))
     module.verify()
+
     if opt_level > 0:
-        builder = llvm.create_pass_builder(machine, llvm.create_pipeline_tuning_options(speed_level=opt_level))
+        builder = llvm.create_pass_builder(
+            machine, llvm.create_pipeline_tuning_options(speed_level=opt_level)
+        )
         builder.getModulePassManager().run(module, builder)
+
     engine = llvm.create_mcjit_compiler(module, machine)
     engine.finalize_object()
     return engine, {name: engine.get_function_address(name) for name in names}

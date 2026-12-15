@@ -121,10 +121,9 @@ class IndexedEqStore(BaseEqStore):
             if store is not self:
                 store._update_known_monomials(comb)
 
-    def _known_monomials_of(
-        self,
+    def _known_monomials_of(self,
         equation: BooleanFunction | BooleanANF,
-        translate_ANF: bool = True,
+        translate_ANF: bool = True
     ) -> list[tuple[int, ...]]:
         """The equation's monomials (`extract_monomials`), each made known to the store.
 
@@ -143,6 +142,7 @@ class IndexedEqStore(BaseEqStore):
         for comb in monomials:
             if comb not in self.comb_to_idx:
                 self._update_known_monomials(comb)
+
         return monomials
 
     def _expand_storage(self) -> None:

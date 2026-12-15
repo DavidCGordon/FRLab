@@ -4,7 +4,7 @@ This part of [Compilation Design](../Compilation%20Design.md) describes what
 the compiled functions held on `FeedbackFunction` and `BooleanFunction` become,
 how batches of states are passed to them, how `FeedbackRegister` returns to
 Python less often, how Python calls into a kernel, and every place in the
-library that reads the compiled functions today. The author has
+library that read the compiled functions before `Compilation`. The author has
 **approved** the handles that replace the compiled functions, the removal of
 `_compiled_inplace`, and the two-dimensional state of a register holding a
 batch, on one condition: the public API does not change. `FeedbackRegister`'s
@@ -12,7 +12,8 @@ own methods (`clock`, `run`, `period` and the rest) stay the way a user runs a
 register, and use the compiled update whenever `compile()` has been called; the
 drivers behind them are internal to `Compilation`. Batches passed as arrays of a
 second dimension and an opt-in buffer for `run()` are **decided**. What is
-still **proposed** is marked where it occurs. It uses the layouts and the observation
+still **proposed** is marked where it occurs. All of it is implemented. It
+uses the layouts and the observation
 rule of [Layouts and Observation](Layouts%20and%20Observation.md), the
 call-path figures of [Measurements](Measurements.md), and the drivers and
 runtime of [Architecture](Architecture.md).
@@ -24,8 +25,9 @@ runtime of [Architecture](Architecture.md).
   converts once at the start and once at the end of a driver call, never per
   clock unless the driver exposes the state at every clock
   ([the observation rule](Layouts%20and%20Observation.md#the-observation-rule)).
-  Code outside the compiler reads `_state` in this form: the cube attacks pass
-  `state._state` to compiled output functions at every clock. A register that
+  Code outside the compiler reads `_state` in this form:
+  `generate_resolvent_example` passes `state._state` to compiled functions at
+  every clock. A register that
   holds a batch is new ([below](#a-register-holding-a-batch)).
 - **A bit read through the register is a Python `int`**, where it was a
   `uint8` scalar of the array: `reg[i]`, each bit of `for bit in reg`, and
@@ -38,7 +40,8 @@ runtime of [Architecture](Architecture.md).
   before.
 - **`compile()` still returns a callable**, now the handle described below, so
   code that calls what `compile()` returned keeps working, such as
-  `multiple_compiled(r._state)` in `fast_algebraic_attack`.
+  `multiple_compiled(r._state)` in `fast_algebraic_attack` before
+  `Compilation`, and the chaining functions of `generate_resolvent_example`.
 - **"Not compiled" is still `_compiled is None`**, so the existing checks
   `getattr(fn, "_compiled", None) is None` keep their meaning.
 
@@ -58,9 +61,15 @@ for that of a compiled `BooleanFunction`:
 | `f(states)` | $`m`$ bits, a new array of length $`m`$, entry $`j`$ the value on row $`j`$ |
 
 Each call also accepts an optional `out=` array of the result's shape, which it
-writes instead of allocating. For two dimensions the batch is bit-sliced inside
+writes instead of allocating (`f(state)` on one state excepted). For two
+dimensions the batch is bit-sliced inside
 the call ([Layouts and Observation](Layouts%20and%20Observation.md#three-layouts))
 and converted back before it returns, so the caller sees only the byte layout.
+As implemented (`src/FRLab/Compilation/Runtime.py`), that happens when the
+batch has at least 64 rows and the kernel's gates outnumber the bits it reads
+and writes, the conversion costing about one operation per bit; otherwise the
+kernel is called once per row. A batch already held bit-sliced, a
+`SlicedStates`, is computed on its blocks ([below](#a-register-holding-a-batch)).
 
 ## `FeedbackFunction._compiled`
 
@@ -68,26 +77,26 @@ and converted back before it returns, so the caller sees only the byte layout.
 `_compiled`, which holds a `CompiledUpdate` handle, or `None` when the function
 is not compiled.
 
-| Call | What it does | Today's equivalent |
+| Call | What it does | Before `Compilation` |
 |---|---|---|
 | `F(state)`, `F(states)` | the next state or states, as above | `_compiled(state)`; `CubeEqGenerator.update_states` for a batch |
 | `F(state, out=buf)` | writes the next state into `buf` | `_compiled_inplace(state, buf)` |
 
 The handle has no `period` or `run` of its own. Those stay methods of
 `FeedbackRegister`, which checks whether its function has been compiled, as
-it does today, and if so passes the handle to the internal drivers in
-`Compilation` (today's `_period_compiled_unsafe_`, `_period_compiled_safe_` and
-`_run_compiled_`).
+it did before, and if so passes the handle's kernel to the internal drivers
+in `Compilation/Drivers.py`, which replaced `_period_compiled_unsafe_`,
+`_period_compiled_safe_` and `_run_compiled_`.
 
 `out=` serves for the second row, so the handle has no separate method such as
-`step_into(state, out)` for it, one name fewer: today's
-`_compiled_inplace(prev, state)` becomes `F(prev, out=state)`.
+`step_into(state, out)` for it, one name fewer:
+`_compiled_inplace(prev, state)` became `F(prev, out=state)`.
 
 ## `BooleanFunction._compiled`
 
 **Approved.** `_compiled` holds a `CompiledFunction` handle. `f(state)` returns
-one bit, as calling the compiled function does now, and `f(states)` returns one
-bit per row, both with the optional `out=` above.
+one bit, as calling the compiled function did before, and `f(states)` returns
+one bit per row, with the optional `out=` above.
 
 ## A register holding a batch
 
@@ -159,9 +168,10 @@ bit-sliced throughout
 
 ## Returning to Python less often
 
-A Python loop over `run()` costs about 2 µs per clock, almost all of it Python
-resuming the generator
-([Compiled Evaluation](../../registers/Compiled%20Evaluation.md) §2), against
+A Python loop over `run()` measured 50 to 66 ns per state with an empty body
+([Compiled Evaluation](../../registers/Compiled%20Evaluation.md) §2; about
+2 µs per clock in the measurements of 2026-10-01 this design began from),
+before any work of its own in the body, against
 13.5 ns per clock for a loop of the same kind inside numba
 ([Measurements](Measurements.md#calling-an-llvmlite-kernel-from-numba)). A
 buffer cuts the cost of coming back to Python; the other way, not coming back
@@ -172,39 +182,67 @@ is recorded in
 
 ### Buffered `run()`
 
-**Decided.** `run(n, buffer=K)`, with `n` the `limit` that `run` takes today, is
-opt-in. Compiled code fills a buffer with the next $`K`$ states, using the
-[run-into-buffer driver](Layouts%20and%20Observation.md#a-run-into-buffer-driver);
-the generator hands them out one per iteration, refilling the buffer when it is
-used up, and `_state` holds each state in turn while the caller's loop body
-runs. Whether that is done by copying each row into `_state` or by pointing
-`_state` at the row is settled at implementation, by measurement. Without
-`buffer`, `run` behaves as it does today.
+`run(n, buffer=K)`, with `n` the `limit` that `run` takes without it, is
+opt-in, and yields the states `run(n)` yields. One call into compiled code,
+the [run-into-buffer driver](Layouts%20and%20Observation.md#a-run-into-buffer-driver)
+`Drivers.run_into`, writes the state and its next $`K`$ successors into the
+rows of an array of $`K + 1`$ rows. The generator
+(`FeedbackRegister._run_buffered`) hands out rows 0 to $`K - 1`$, one per
+iteration, by pointing `_state` at the row: no state is copied. Row $`K`$ is
+the state the next call starts from. So each state costs a Python generator's
+yield and one attribute assignment, and the call into compiled code is shared
+among $`K`$ states. A buffer of a few states does not repay that call; one of
+64 or more does. $`K`$ is capped at `n`, and the last call computes only the
+states that remain, so the register ends at the state after the last one
+yielded, as after `run(n)`. Without `buffer`, `run` computes each state as it
+is yielded.
 
-The expected cost per clock is that of a plain Python generator's yield, around
-100 ns, against about 2 µs now. That figure is an estimate; it was not measured.
+**What differs during the run.** `_state` is a different array at every
+iteration, a row that a later call overwrites, so a loop keeps
+`reg._state.copy()`, not `reg._state`. `_prev_state` does not hold the
+previous state. The register's own two arrays are kept in its `_buffered`
+slot, which is `None` outside a buffered run, and the state is copied back
+into them when the run ends: after its last state, when its loop is left
+early (the register then holds the state last yielded), or on an error. A
+copy of the register made during the run, or a JSON entry of it, holds the
+state and is in no run.
 
-**Writes during a buffered run.** The buffer holds states computed ahead from
-the state the run started with, so a write to the state makes it stale. The
-methods of `FeedbackRegister` that change the state, `__setitem__`,
-`set_state` and `reset`, discard the buffer, so that the states that follow
-are computed from the state they leave. `seed()` changes only the stored seed `_seed`, not `_state`,
-so it does not. `clock()` also moves the state; treating it like the three
-writes is proposed. A write made directly into the array `_state` (for example
-`reg._state[3] = 1`) cannot be detected, and is documented as unsupported during
-a buffered run.
+**Writes during a buffered run.** The rows hold states computed ahead, so a
+write to the state makes the rows after it stale. Everything that writes the
+state through the register first takes the state out of the buffer
+(`_leave_buffer`: the row is copied into the register's own array, and
+`_state` points there again): `__setitem__`, `set_state`, `reset`, `clock`,
+compiled or not, another `run` of the same register, and passing the register
+into a `numba.njit` function. After each iteration the generator compares
+`_state` with the row it gave, by identity. If they differ, it clocks the
+state it finds once and computes ahead again from there, so the states that
+follow a write are computed from the state the write left, as in a run
+without a buffer. The writes take the state out themselves because identity
+alone would miss some of them: a clock swaps `_state` and `_prev_state`, so
+after two clocks `_state` is the same array holding another state. `seed()`
+changes only the stored seed `_seed`, and leaves the buffer alone. A write
+made directly into the array (`reg._state[3] = 1`) is not seen, and the run
+goes on with the states it had computed; it is unsupported during a buffered
+run.
+
+**What is not buffered.** A register holding a batch, whose clock is already
+one kernel call per group of states, and an uncompiled run: both ignore
+`buffer`. A write that makes the register hold a batch during a buffered run
+ends the buffering, and the run goes on as the batch's. Inside a user's
+`numba.njit` function `run` takes no `buffer`: nothing returns to Python
+there ([User Code in Numba](User%20Code%20in%20Numba.md)).
 
 ## The numba function types go
 
-`FeedbackRegister` declares its loops with the numba type
+`FeedbackRegister` declared its loops with the numba type
 `FunctionType(void(uint8[:], uint8[:]))` for the update (`update_type`), and
-`CubeEqGenerator` declares `feedback_function_type` and `output_function_type`
-for the compiled functions it is passed. Those types exist so that numba loops
-can take a compiled function as an argument. The loops move into
+`CubeEqGenerator` declared `feedback_function_type` and `output_function_type`
+for the compiled functions it was passed. Those types existed so that numba
+loops could take a compiled function as an argument. The loops moved into
 `Compilation`'s drivers ([Architecture](Architecture.md#drivers)), and a handle
 passed into numba code has a numba type of its own
 ([User Code in Numba](User%20Code%20in%20Numba.md#handles-inside-numba)), so the
-three types are no longer needed.
+three types were removed.
 
 ## The call path from Python
 
@@ -212,7 +250,8 @@ Calls from Python into a kernel, `clock()` once per clock above all, go through
 numba, not through ctypes, so that `clock()` does not get slower. Table 3 of
 [Measurements](Measurements.md#calling-an-llvmlite-kernel-from-numba) measured
 it: an llvmlite-compiled kernel called through a one-line `@njit` wrapper cost
-165.6 ns per call from Python, level with today's compiled update at 161.1 ns,
+165.6 ns per call from Python, level with the numba-compiled update of the
+time at 161.1 ns,
 and through ctypes 1,414.5 ns.
 
 In that probe the wrapper held the kernel as a global constant, so each kernel
@@ -240,39 +279,43 @@ and unpickling compiles it again.
 
 ## Every current reader
 
-Found by searching `src/` and `test/` for `_compiled` and for calls of
-`.compile()`. Line numbers are as of this writing.
+Found, before `Compilation` was written, by searching `src/` and `test/` for
+`_compiled` and for calls of `.compile()`. The middle column is the code as it
+was then; the last is the design, and where the code differs from it, what
+was built.
 
-| Where | What it does now | Under the proposal |
+| Where | Before `Compilation` | Under the proposal |
 |---|---|---|
-| `FeedbackFunction.__init__` (`FeedbackFunction.py` 35–36) | sets `_compiled` and `_compiled_inplace` to `None` | sets `_compiled` only |
-| `FeedbackFunction.__deepcopy__` (56) | shares both functions with the copy | shares the handle |
-| `FeedbackFunction._generate_JSON_entry` (200–203) | drops both | drops the handle |
-| `FeedbackFunction.compile` (513–551) | builds both with `numba.njit`, returns `_compiled` | builds the handle and returns it |
-| `FeedbackRegister.__init__` with `compile=True` (`FeedbackRegister.py` 40–46) | calls `fn.compile()`, then `period(limit=1)`, `clock()` and `run(1)` to pay numba's compile costs at construction | unchanged |
-| `FeedbackRegister.clock`, `run`, `period` (151, 220, 355) | raise if `_compiled` is `None` | unchanged |
-| `FeedbackRegister._clock_compiled` (173) | `fn._compiled_inplace(prev, state)` | `F(prev, out=state)`; as implemented, `clock()` calls the step driver itself and `_clock_compiled` is gone, which saved a method call per clock |
-| `FeedbackRegister._run_compiled` (265–269) | passes `_compiled_inplace` to `_run_compiled_` | passes the handle to the run driver in `Compilation` |
-| `FeedbackRegister._period_compiled_unsafe`, `_period_compiled_safe` (396–400, 417–421) | pass `_compiled_inplace` to the numba loops | pass the handle to the period drivers in `Compilation` |
-| `BooleanFunction.compile` (`BooleanFunction.py` 1170–1198) | builds `_compiled` with `njit(parallel=True)` and returns it | builds a `CompiledFunction` handle and returns it |
-| `BooleanFunction._generate_JSON_entry` (1632–1633) | drops `_compiled` | drops the handle |
-| `cube_attacks.access_fns` (`cube_attacks.py` 76–79, 85, 99, 123, 137) | compiles the register's function and the output function if `_compiled` is `None`, then calls `output_fn._compiled(state._state)` at every state of `register.run` | as implemented, numba loops calling `f(r)` over `run`, on one register or on a batch of a cube's assignments |
-| `CubeEqGenerator` (`CubeEqGenerator.py` 153–154, 193–256) | passes what `compile()` returns into the numba loops `update_states` and `update_evals`, typed by the function types above | `F(states)` and `f(states)` on $`m \times n`$ arrays |
-| `keystream_verifier` (`GuessSolver.py` 73) | chooses `run(compiled=…)` by whether `_compiled` is `None`; evaluates the output with the uncompiled `eval` at every state | as implemented, when the update is compiled, a numba loop calling `f(r)` over `run` that stops at the first bit that differs; unchanged otherwise |
-| `FAA_offline` (`fast_algebraic_attack.py` 228–244, 300) | calls `feedback_fn.compile()`, and calls what `multiple.compile()` returned on `r._state` at every state | as implemented, numba loops calling the multiple's handle on what `run` yields, of one register or a batch |
-| `generate_resolvent_example` (`ResolventSolving.py` 112–118) | compiles the XOR of each bit's chaining terms and calls it on `state._state` at every state, after `cmpr.fn.compile()` | unchanged |
+| `FeedbackFunction.__init__` | sets `_compiled` and `_compiled_inplace` to `None` | sets `_compiled` only |
+| `FeedbackFunction.__deepcopy__` | shares both functions with the copy | shares the handle |
+| `FeedbackFunction._generate_JSON_entry` | drops both | drops the handle |
+| `FeedbackFunction.compile` | builds both with `numba.njit`, returns `_compiled` | builds the handle and returns it |
+| `FeedbackRegister.__init__` with `compile=True` | calls `fn.compile()`, then `period(limit=1)`, `clock()` and `run(1)` to pay numba's compile costs at construction | unchanged |
+| `FeedbackRegister.clock`, `run`, `period` | raise if `_compiled` is `None` | unchanged |
+| `FeedbackRegister._clock_compiled` | `fn._compiled_inplace(prev, state)` | `F(prev, out=state)`; as implemented, `clock()` calls the step driver itself and `_clock_compiled` is gone, which saved a method call per clock |
+| `FeedbackRegister._run_compiled` | passes `_compiled_inplace` to `_run_compiled_` | passes the handle to the run driver in `Compilation`; as implemented, its kernel's address to `Drivers.run` |
+| `FeedbackRegister._period_compiled_unsafe`, `_period_compiled_safe` | pass `_compiled_inplace` to the numba loops | pass the handle to the period drivers in `Compilation`; as implemented, its kernel's address, or the packed kernel's searches when the update has a packed form |
+| `BooleanFunction.compile` | builds `_compiled` with `njit(parallel=True)` and returns it | builds a `CompiledFunction` handle and returns it |
+| `BooleanFunction._generate_JSON_entry` | drops `_compiled` | drops the handle |
+| `cube_attacks.access_fns` | compiles the register's function and the output function if `_compiled` is `None`, then calls `output_fn._compiled(state._state)` at every state of `register.run` | as implemented, numba loops calling `f(r)` over `run`, on one register or on a batch of a cube's assignments |
+| `CubeEqGenerator` | passes what `compile()` returns into the numba loops `update_states` and `update_evals`, typed by the function types above | `F(states)` and `f(states)` on $`m \times n`$ arrays; as implemented, a batch register clocked by `run`, and `f(register._state)` on its bit-sliced blocks |
+| `keystream_verifier` (`GuessSolver.py`) | chooses `run(compiled=…)` by whether `_compiled` is `None`; evaluates the output with the uncompiled `eval` at every state | as implemented, when the update is compiled, a numba loop calling `f(r)` over `run` that stops at the first bit that differs; unchanged otherwise |
+| `FAA_offline` (`fast_algebraic_attack.py`) | calls `feedback_fn.compile()`, and calls what `multiple.compile()` returned on `r._state` at every state | as implemented, numba loops calling the multiple's handle on what `run` yields, of one register or a batch |
+| `generate_resolvent_example` (`ResolventSolving.py`) | compiles the XOR of each bit's chaining terms and calls it on `state._state` at every state, after `cmpr.fn.compile()` | unchanged |
 | `DLP_brute_force` (`AlgClosure/DLP.py` 21), `NumberTheory.py` 197 | call `M.compile()` on an MPR, then `run` | unchanged |
-| `test_optimization.py` 254 | `fn._compiled(state)` | unchanged: the handle is callable |
-| `test_feedback_function.py` 39 | `C._compiled is not None` | unchanged |
-| `test_gate_encodings.py` 77, 86; `test_tseytin_fusion.py` 258 | call what `BooleanFunction.compile()` returned | unchanged |
-| [Compiling the Update](../../../getting-started/basics/Compiling%20the%20Update.md) | says `fn.compile()` compiles with numba | text revised when the backend changes |
+| `test_optimization.py` | `fn._compiled(state)` | unchanged: the handle is callable |
+| `test_feedback_function.py` | `C._compiled is not None` | unchanged |
+| `test_gate_encodings.py`; `test_tseytin_fusion.py` | call what `BooleanFunction.compile()` returned | unchanged |
+| [Compiling the Update](../../../getting-started/basics/Compiling%20the%20Update.md) | says `fn.compile()` compiles with numba | revised: it says `fn.compile()` compiles through LLVM |
 
 ## What is decided
 
 Approved: the handle classes and their calls, as in the tables above; merging
 `_compiled_inplace` into `_compiled`, with `out=` in place of a separate
-`step_into`; the batch register's two-dimensional `_state` and `_prev_state`;
+`step_into`; the batch register's two-dimensional `_state` and `_prev_state`
+(built as a `SlicedStates` that reads as that matrix);
 removing the numba function types from the callers, all on the condition that
 the public API does not change. Decided: calls by array shape, the register
 holding a batch, and the opt-in buffered `run()`. How `BooleanFunction.compile` reaches `Compilation` is settled
-too ([Architecture](Architecture.md#dependency-order)).
+too ([Architecture](Architecture.md#dependency-order)). All of these are
+implemented.

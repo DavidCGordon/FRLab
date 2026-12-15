@@ -64,15 +64,18 @@ class RAAOfflineData:
 
 @log.stage("Offline phase (Reduced Algebraic Attack)")
 def RAA_offline(
-    feedback_fn, annihilator, multiple,
-    init_rounds, margin,
+    feedback_fn,
+    annihilator,
+    multiple,
+    init_rounds,
+    margin,
     time_limit,
 
     # both are needed to specify a monomial layout:
     # this enables optimizations
     monomial_profiles = None,
     variable_blocks = None
-    ) -> RAAOfflineData:
+) -> RAAOfflineData:
 
     start_time = time.time()
 
@@ -106,7 +109,8 @@ def RAA_offline(
 
         eq_gen = CubeEqGenerator(
             feedback_fn, [annihilator, multiple], (len(variable_indices) + margin),
-            variable_indices, #output_map = variable_indices
+            # output_map = variable_indices
+            variable_indices,
         )
         total = len(variable_indices) + margin
 
@@ -159,8 +163,10 @@ def RAA_offline(
 
         if time_limit and (time.time() - start_time >= time_limit):
             found.close()
-            log.warning("Time limit reached after %s, with %d equations",
-                        format_duration(time.time() - start_time), multiple_eqs.num_eqs)
+            log.warning(
+                "Time limit reached after %s, with %d equations",
+                format_duration(time.time() - start_time), multiple_eqs.num_eqs
+            )
             break
 
         # break step only necessary for dynamic stores
@@ -198,9 +204,14 @@ def RAA_offline(
 # doesnt shrink the system that much, but does introduce a lot of overhead.
 @log.stage("Online phase (Reduced Algebraic Attack)")
 def RAA_online(
-    feedback_fn, output_fn, keystream, attack_data: RAAOfflineData,
-    test_length=1000, time_limit=None,
-    solver=None, online_store=None,
+    feedback_fn,
+    output_fn,
+    keystream,
+    attack_data: RAAOfflineData,
+    test_length=1000,
+    time_limit=None,
+    solver=None,
+    online_store=None
 ):
     if solver is None:
         solver = LUSolver()
@@ -211,9 +222,10 @@ def RAA_online(
     num_vars = attack_data.num_vars
     annihilator_eqs = attack_data.annihilator_equations
     multiple_eqs = attack_data.multiple_equations
-    # Row i is the equation at clock init_rounds + i, and the keystream runs
-    # from clock 0: pair each row with its own clock's bit. The solver checks
-    # candidates against the whole keystream, from clock 0.
+
+    # row i is the equation at clock init_rounds + i, and the keystream runs
+    # from clock 0: pair each row with its own clock's bit; the solver checks
+    # candidates against the whole keystream, from clock 0
     num_eqs = len(multiple_eqs)
     aligned = np.asarray(keystream)[attack_data.init_rounds:]
 

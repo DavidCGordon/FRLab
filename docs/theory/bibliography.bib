@@ -598,6 +598,23 @@
 }
 
 % ---------------------------------------------------------------------------
+% Used in: docs/theory/boolean-functions/Cryptographic Properties.md
+%          (Algebraic Immunity section)
+% ---------------------------------------------------------------------------
+@inproceedings{MeierPasalicCarlet2004,
+  author    = {Meier, W. and Pasalic, E. and Carlet, C.},
+  title     = {Algebraic Attacks and Decomposition of {Boolean} Functions},
+  booktitle = {Advances in Cryptology --- EUROCRYPT 2004},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {3027},
+  pages     = {474--491},
+  year      = {2004},
+  note      = {The source the page cites for the definition of algebraic
+               immunity: the least degree of a nonzero annihilator of f or
+               of f + 1.},
+}
+
+% ---------------------------------------------------------------------------
 % Used in: docs/theory/sequence-operations/Interleaving and Clock-Controlled Registers.md
 % ---------------------------------------------------------------------------
 @inproceedings{MeierStaffelbach1994,
@@ -685,6 +702,23 @@
 }
 
 % ---------------------------------------------------------------------------
+% Used in: docs/theory/boolean-functions/Cryptographic Properties.md
+%          (Nonlinearity and Bent Functions section)
+% ---------------------------------------------------------------------------
+@article{Rothaus1976,
+  author    = {Rothaus, O. S.},
+  title     = {On "Bent" Functions},
+  journal   = {Journal of Combinatorial Theory, Series A},
+  volume    = {20},
+  number    = {3},
+  pages     = {300--305},
+  year      = {1976},
+  note      = {The source the page cites for the name and the definition of
+               bent functions, those whose Walsh transform has absolute value
+               2^{n/2} at every argument.},
+}
+
+% ---------------------------------------------------------------------------
 % Used in: docs/theory/linear-complexity/root-expressions-and-lc-estimation/
 %          Estimating Linear Complexity.md (the degeneracy model behind the
 %          pessimistic estimate)
@@ -714,6 +748,25 @@
   note      = {The algorithm implemented in JordanPartition.py for
                computing Jordan block multiplicities in
                characteristic~$p$.},
+}
+
+% ---------------------------------------------------------------------------
+% Used in: docs/theory/boolean-functions/Cryptographic Properties.md
+%          (Correlation Immunity and Resiliency section)
+%          src/FRLab/BooleanLogic/Properties.py (correlation_immunity)
+% ---------------------------------------------------------------------------
+@article{Siegenthaler1984,
+  author    = {Siegenthaler, T.},
+  title     = {Correlation-Immunity of Nonlinear Combining Functions for
+               Cryptographic Applications},
+  journal   = {IEEE Transactions on Information Theory},
+  volume    = {30},
+  number    = {5},
+  pages     = {776--780},
+  year      = {1984},
+  note      = {The source the page cites for the definition of correlation
+               immunity of order m and for the bound deg f <= n - m - 1 on
+               an m-resilient function of n variables with m <= n - 2.},
 }
 
 % ---------------------------------------------------------------------------
@@ -805,4 +858,23 @@
   publisher = {American Mathematical Society},
   year      = {1971},
   doi       = {10.1090/pspum/020},
+}
+
+% ---------------------------------------------------------------------------
+% Used in: docs/theory/boolean-functions/Cryptographic Properties.md
+%          (Correlation Immunity and Resiliency section)
+%          src/FRLab/BooleanLogic/Properties.py (correlation_immunity)
+% ---------------------------------------------------------------------------
+@article{XiaoMassey1988,
+  author    = {Xiao, Guo-Zhen and Massey, James L.},
+  title     = {A Spectral Characterization of Correlation-Immune Combining
+               Functions},
+  journal   = {IEEE Transactions on Information Theory},
+  volume    = {34},
+  number    = {3},
+  pages     = {569--571},
+  year      = {1988},
+  note      = {The source the page cites for the characterization of
+               correlation immunity of order m by the vanishing of the Walsh
+               transform at every argument of weight 1 to m.},
 }

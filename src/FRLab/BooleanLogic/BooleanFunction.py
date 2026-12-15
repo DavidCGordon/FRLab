@@ -241,7 +241,8 @@ class BooleanFunction(Serializable):
     ) -> None:
         """Adds one or more arguments to a BooleanFunction.
 
-        :param tuple[BooleanFunction] new_args: A variable length list of arguments to add   
+        :param new_args: A variable length list of arguments to add   
+        :type new_args: BooleanFunction
         
         :raises ValueError: if the number of arguments would make len(self.args)
             greater than the allowed number of arguments (self.arg_limit).
@@ -258,11 +259,12 @@ class BooleanFunction(Serializable):
         ) -> None:
         """Removes one or more arguments from a BooleanFunction.
 
-        Removes the specified arguments from the function. If one or more of the arguments are 
+        Removes the specified arguments from the function. If one or more of the arguments 
         are not present, they are skipped (no error is raised). Additionally, if no arguments are
         passed, all arguments are removed.
 
-        :param tuple[BooleanFunction] remove_args: A variable length list of arguments to remove  
+        :param remove_args: A variable length list of arguments to remove  
+        :type remove_args: BooleanFunction
         """
         invalidate_compiled((self,))
         if not remove_args:
@@ -843,7 +845,7 @@ class BooleanFunction(Serializable):
         :param index_map: Any container which supports indexing via integers 
             (e.g. `index_map[old_index] = new_index`). This is very frequently 
             a dict or list, but other types are accepted as well.
-        :type index_map: Any
+        :type index_map: IndexableContainer[int,int]
         :param in_place: If `True`, modify the function in place and return self,
             instead of returning a new function. Defaults to `False`
         :type in_place: bool, optional
@@ -872,7 +874,7 @@ class BooleanFunction(Serializable):
             old_const will be replaced with the first instance of old_const found (so to prevent 
             errors ensure a stable iteration order on the container and sane equality checks on
             the constants). This pair structure allows for keys/constants which are not hashable. 
-        :type const_map: Any
+        :type const_map: list[tuple[Any,Any]]
         :raises NotImplementedError: If not overriden
         """
         raise NotImplementedError
@@ -883,11 +885,11 @@ class BooleanFunction(Serializable):
     ) -> Self:
         """Remap the input constants.
 
-        :param const_map: A container which contains (old_const, new_const) pairs. Every instance of
+        :param constant_map: A container which contains (old_const, new_const) pairs. Every instance of
             old_const will be replaced with the first instance of old_const found (so to prevent 
             errors ensure a stable iteration order on the container and sane equality checks on
             the constants). This pair structure allows for keys/constants which are not hashable. 
-        :type const_map: Any
+        :type constant_map: list[tuple[Any,Any]]
         :param in_place: If `True`, modify the function in place and return self,
             instead of returning a new function. Defaults to `False`
         :type in_place: bool, optional
@@ -914,7 +916,7 @@ class BooleanFunction(Serializable):
         where every index is mapped from `i` to `i+shift_amount` rather than according to a lookup
 
         :param shift_amount: The amount to shift each index (e.g. `i` becomes `i + shift amount`)
-        :type index_map: int
+        :type shift_amount: int
         :raises NotImplementedError: If not overriden
         """
         raise NotImplementedError
@@ -926,7 +928,7 @@ class BooleanFunction(Serializable):
         """Shift the input variable indices by a fixed amount.
 
         :param shift_amount: The amount to shift each index (e.g. `i` becomes `i + shift amount`)
-        :type index_map: int
+        :type shift_amount: int
         :param in_place: If `True`, modify the function in place and return self,
             instead of returning a new function. Defaults to `False`
         :type in_place: bool, optional
@@ -975,9 +977,9 @@ class BooleanFunction(Serializable):
         No simplifications are made to the newly composed function.
 
         :param input_map: Any container which supports indexing via integers 
-            (e.g. `index_map[old_index] = function`). This is very frequently 
+            (e.g. `input_map[old_index] = function`). This is very frequently 
             a dict or list, but other types are accepted as well.
-        :type input_map: Any
+        :type input_map: IndexableContainer[int,BooleanFunction]
         :param in_place: If `True`, modify the function in place and return self,
             instead of returning a new function. Defaults to `False`
         :type in_place: bool, optional
@@ -991,17 +993,17 @@ class BooleanFunction(Serializable):
     ) -> Self:
         """Compose a BooleanFunction with a container mapping input variables to other BooleanFunctions
 
-        Use the given functions to replace leaf nodes which have their inndices in the container.
-        Not all indices have to be mapped (and indices which aren't will remain unaffection)
+        Use the given functions to replace leaf nodes which have their indices in the container.
+        Not all indices have to be mapped (and indices which aren't will remain unaffected)
 
         :param input_map: Any container which supports indexing via integers 
-            (e.g. `index_map[old_index] = function`). This is very frequently 
+            (e.g. `input_map[old_index] = function`). This is very frequently 
             a dict or list, but other types are accepted as well.
-        :type input_map: Any
+        :type input_map: IndexableContainer[int,BooleanFunction]
         :param in_place: If `True`, modify the function in place and return self,
             instead of returning a new function. Defaults to `False`
         :type in_place: bool, optional
-        :return: A BooleanFunction with the indices remapped.
+        :return: A BooleanFunction with the mapped inputs replaced.
         :rtype: BooleanFunction
         """
         if in_place:
@@ -1147,6 +1149,7 @@ class BooleanFunction(Serializable):
         values = {}
         for node in self.postorder():
             values[node] = node._eval(values, array)
+
         value = values[self]
         if isinstance(value, np.generic):
             return value.item()
@@ -1189,6 +1192,7 @@ class BooleanFunction(Serializable):
         values = {}
         for node in self.postorder():
             values[node] = node._eval_ANF(values, array)
+
         value = values[self]
         if isinstance(value, np.generic):
             return value.item()
@@ -1361,7 +1365,7 @@ class BooleanFunction(Serializable):
         :rtype: int
         """
         num_labels = max(1, len(self.args) - 1)
-        node_labels[self] = [next_idx + i for i in range(num_labels)]
+        node_labels[self] = list(range(next_idx, next_idx + num_labels))
         return next_idx + num_labels
 
     def _tseytin_clauses(self,
@@ -1491,16 +1495,16 @@ class BooleanFunction(Serializable):
         Or equivalently called in a for loop will create a set of labels which covers all functions
         and which reuses variables where appropriate. This is an important part of the `tseytin` function.
         
-        :param prev_node_labels: The Tseytin transform introduces new variables for each gate in the function.
+        :param node_labels: The Tseytin transform introduces new variables for each gate in the function.
             This dict maps every node to the list of variables which are used to encode it, and can be used to
             convert the sat solution back to values in the wires of the circuit, or to impose additional
             conditions based on extra information.
-        :type prev_node_labels: dict[BooleanFunction,list[int]]
-        :param prev_variable_labels: Because the input variables are always supposed to be the same (even
+        :type node_labels: dict[BooleanFunction,list[int]]
+        :param variable_labels: Because the input variables are always supposed to be the same (even
             in different VAR `nodes`), we use this dict to map input variables to the corresponding
             variables in the sat solver. This can be used to convert the sat solution back to a satisfying
             assignment of input variables, or to impose additional conditions based on extra information.
-        :type prev_variable_labels: dict[int,int]
+        :type variable_labels: dict[int,int]
         :return: (Node Labels, Variable Labels)
         :rtype: tuple[
             dict[BooleanFunction,list[int]],
@@ -1520,18 +1524,18 @@ class BooleanFunction(Serializable):
         of integers, which represents an OR clause which must be satisfied (CNF). Negative integers
         represent the negation of a variable.
 
-        :param node_labels: The Tseytin transform introduces new variables for each gate in the function.
+        :param label_map: The Tseytin transform introduces new variables for each gate in the function.
             This dict maps every node to the list of variables which are used to encode it, and can be used to
             convert the sat solution back to values in the wires of the circuit, or to impose additional
             conditions based on extra information.
-        :type node_labels: dict[BooleanFunction,list[int]]
+        :type label_map: dict[BooleanFunction,list[int]]
         :return: clauses which encode the given function for a sat solver.
-        :rtype: list[tuple[int, ...]],
+        :rtype: list[tuple[int, ...]]
         """
         raise NotImplementedError  # defined in SAT.py
 
     def sat(self,
-        solver_name: str = "cadical195",
+        solver_name: str | None = None,
     ) -> dict[int,bool] | None:
         """Solve the SAT problem for a given BooleanFunction
 
@@ -1544,9 +1548,10 @@ class BooleanFunction(Serializable):
         details of the encoding. 
 
         :param solver_name: A string giving the name of a sat solver provided by PySAT
-            which will be used as the solver, defaults to "cadical195", which we observed
-            to work well experimentally.
-        :type solver_name: str, optional
+            which will be used as the solver. Defaults to None: the solver chosen with
+            `set_sat_solver` or `using_sat_solver` (`SAT.py`), and "cadical195", which
+            we observed to work well experimentally, if none was.
+        :type solver_name: str | None, optional
 
         :return: if the function is unsatisfiable, return None. otherwise, returns a dictionary
             which maps variables to their boolean values in a satisfying assignment. Any variables 
@@ -1556,7 +1561,7 @@ class BooleanFunction(Serializable):
         raise NotImplementedError  # defined in SAT.py
 
     def enum_models(self,
-        solver_name: str = 'cadical195',
+        solver_name: str | None = None,
     ) -> Iterator[dict[int,bool]]:
         """Enumerate solutions to the SAT problem for a given BooleanFunction
 
@@ -1572,14 +1577,15 @@ class BooleanFunction(Serializable):
         a much simpler interface, abstracting away details of the encoding. 
 
         :param solver_name: A string giving the name of a sat solver provided by PySAT
-            which will be used as the solver, defaults to "cadical195", which we observed
-            to work well experimentally.
-        :type solver_name: str, optional
+            which will be used as the solver. Defaults to None: the solver chosen with
+            `set_sat_solver` or `using_sat_solver` (`SAT.py`), and "cadical195", which
+            we observed to work well experimentally, if none was.
+        :type solver_name: str | None, optional
 
-        :return: if the function is unsatisfiable, return None. otherwise, on each iteration,
-            return a dictionary which maps variables to their boolean values in a satisfying 
+        :return: if the function is unsatisfiable, yield nothing. otherwise, on each iteration,
+            yield a dictionary which maps variables to their boolean values in a satisfying 
             assignment. Any variables which don't appear in the dict are "don't care".
-        :rtype: dict[int,bool] | None
+        :rtype: Iterator[dict[int,bool]]
         """
         raise NotImplementedError # defined in SAT.py
 
@@ -1591,13 +1597,15 @@ class BooleanFunction(Serializable):
         This function determines if two functions are equivalent
         semantically (as opposed to structurally). This is accomplished
         through the tseytin transform and a SAT solver, as the
-        problem is NP-complete. For large functions this may be an expensive
-        or infeasible task.
+        problem is coNP-complete. For large functions this may be an expensive
+        or infeasible task. The solver is the one chosen with
+        `set_sat_solver` or `using_sat_solver` (`SAT.py`).
 
-        :param BooleanFunction other: the function to compare to.         
-        
-        :return equivalent: A boolean representing whether or not the two functions 
+        :param other: the function to compare to.
+        :type other: BooleanFunction
+        :return: A boolean representing whether or not the two functions
             have the same truth table.
+        :rtype: bool
         """
         raise NotImplementedError # defined in SAT.py
 
@@ -1664,7 +1672,7 @@ class BooleanFunction(Serializable):
         """Create a JSON entry for a given object
 
         This should return a JSON encoding with all the data necessary to recreate the object
-        to an acceptable degree, with a convention matching the corresponding `parse_JSON_entry`.
+        to an acceptable degree, with a convention matching the corresponding `_parse_JSON_entry`.
         This convention is dependent on the class, and this is the pair of methods to overwrite
         to implement JSON serialization for a custom object.
 

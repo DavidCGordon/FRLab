@@ -74,7 +74,65 @@ Neither knows how any class encodes itself.
   wires wherever it shares nodes with the first. The next free wire is one past
   the highest label so far, and never below 2.
 - `tseytin_clauses` visits each node once and collects its clauses, keeping one
-  copy of each clause in the order first emitted.
+  copy of each clause in the order first emitted. The clauses are collected
+  into one list and the repeats removed in a single pass at the end; `tseytin`
+  does the same over the previous clauses followed by the new ones. A clause
+  repeats inside one node (`AND(x, x)` emits `(x, -out)` once per argument)
+  and across threaded calls, which emit a shared node's clauses again.
+
+## Cost, and handing the clauses to a solver
+
+The clauses are Python tuples and the labels a dict keyed by node, so the cost
+of the encoding is building those objects: about 2 µs per gate, 0.4 µs per
+clause, on a 20,000-gate random circuit (`boolean.tseytin_encoding` in the
+benchmarks). A compiled kernel was measured and rejected. Flattening the DAG
+into arrays, emitting the literals in `numba` and rebuilding the tuples took
+56 ms on that circuit against 46 ms for the walk above; the kernel itself took
+2 ms, and the rest went to the two conversions, which a list of tuples as the
+result requires.
+
+`sat` and `enum_models` pass the clause list to the pysat solver as it is, and
+do not wrap it in a pysat `CNF`. A `CNF` copies the clauses and records its
+variables as an interval in `Formula._vpool`, a list pysat keeps for the whole
+process and sorts again on every addition. The list shrinks only when a new
+interval covers the one before it, so with formulas of varying size it grows
+with every `CNF` made, and each solver call costs more than the last
+(measured: 288 µs per `functionally_equivalent` call at first, 417 µs after
+16,000 calls). `test_sat_calls_leave_nothing_in_pysat_variable_pool` in
+`test/spec_tests/BooleanLogic/test_sat.py` checks that the pool is left alone.
+
+On a function of a few gates the solver dominates (measured on one machine:
+creating and deleting a `cadical195` instance took about 200 µs, against about
+7 µs for the encoding and about 15 µs for a `minisat22` instance). So the solver is a setting of the
+process, not an argument of each call, and a call that names none reads it
+with `get_sat_solver()`, which returns the first of these that is set:
+
+1. the solver of the innermost enclosing `with FRLab.using_sat_solver(name):`
+   block (a `ContextVar`, so it belongs to the thread or task that entered
+   the block);
+2. the solver given to `FRLab.set_sat_solver(name)`, which holds for the
+   process until `set_sat_solver(None)`;
+3. the solver the calling part of the library prefers for its own instances
+   (`_preferring_sat_solver`, a second `ContextVar`);
+4. `DEFAULT_SAT_SOLVER`, `cadical195`, which was chosen by experiment on large
+   instances.
+
+`sat` and `enum_models` also take a `solver_name` for one call, which wins
+over all four. `functionally_equivalent` takes none: its answer does not
+depend on the solver, so the solver is not part of the question it asks.
+
+Level 3 exists for the filters of the chaining templates (`NONCONSTANT`,
+`DISTINCT` and `UNIQUE` in `ChainingGeneration/TemplateBuilding.py`), which
+compare many functions of a few gates and prefer `minisat22`. A solver the
+user chose still decides, because levels 1 and 2 come first. An equivalence
+check's answer is the same with every solver, and the filters read only that
+answer, so the choice changes no sampled chaining. Measured on one machine:
+`CMPR([MPR(7, "65"), MPR(5, "12"), MPR(3, "5")])` chained with 20 seeds each
+of `arman_template()`, `old_ANF_template()`, `prob_ANF_template(p=0.5)` and
+`three_majority_template(correlation_immunity=0, algebraic_degree=2)` (both
+`random` and `numpy.random` seeded) gave the same 80 chainings, compared by
+`to_JSON()`, under both solvers, generated in 0.33 s with `minisat22` against
+1.44 s with `cadical195`.
 
 ## What the invariant allows
 

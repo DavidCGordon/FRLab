@@ -49,7 +49,7 @@ RELATION_STATES = 512
 
 # Without a profile nothing bounds the linear complexity, so the sequences are
 # lengthened, from FIRST_RELATION_LENGTH bits and doubling, until the joint
-# relation of one length is that of the next.
+# relation of one length is that of the next, or the fit is on 2 * 2**size bits.
 FIRST_RELATION_LENGTH = 1024
 
 
@@ -69,38 +69,51 @@ def _linear_relation(size, sequences, bound=None):
     fraction p of the states are not full, it fails to hold for every state
     with probability at most p ** RELATION_STATES. Without a profile, the
     joint relation is fitted to longer and longer sequences until it stops
-    changing.
+    changing, or until it has been fitted on ``2 * 2**size`` bits, twice the
+    most the linear complexity of a sequence of a register of that size can
+    be.
 
     :return: The relation's length and its connection polynomial, in
         Berlekamp-Massey's convention.
     """
     log.step("Linear relation")
     first = random.getrandbits(size)
+
+    # with a profile, one state's relation is kept if it reaches the bound
     if bound is not None:
         count = 2 * bound + 256
         linear_complexity, relation = berlekamp_massey(sequences([first], count)[0])
         if linear_complexity == bound:
             log.info("One state suffices: linear complexity at the profile's bound")
             return linear_complexity, relation
-        log.info("Linear complexity %d of one state is below the profile's bound %d: "
-                 "fitting %d states together", linear_complexity, bound, RELATION_STATES)
+
+        log.info(
+            "Linear complexity %d of one state is below the profile's bound %d: "
+            "fitting %d states together", linear_complexity, bound, RELATION_STATES
+        )
 
     states = [first] + [random.getrandbits(size) for _ in range(RELATION_STATES - 1)]
     if bound is not None:
         return berlekamp_massey(sequences(states, count))
 
-    # each length's bits are drawn once, and its prefix gives the shorter fit
+    # each length's bits are drawn once, and its prefix gives the shorter fit;
+    # a sequence of a register of `size` bits has linear complexity at most
+    # 2**size, so a fit on twice that many bits is its minimal relation, and
+    # the lengths stop once one has been made
     count = FIRST_RELATION_LENGTH
     bits = sequences(states, 2 * count)
     linear_complexity, relation = berlekamp_massey(bits[:, :count])
-    while count < 2**size:
+    while count < 2**(size + 1):
         longer = berlekamp_massey(bits)
         log.info("Joint linear complexity on %d bits: %d", 2 * count, longer[0])
         if longer[0] == linear_complexity and np.array_equal(longer[1], relation):
             break
+
         linear_complexity, relation = longer
         count *= 2
-        bits = sequences(states, 2 * count)
+        if count < 2**(size + 1):
+            bits = sequences(states, 2 * count)
+
     return linear_complexity, relation
 
 
@@ -135,8 +148,10 @@ def _sequences_of(feedback_fn, multiple_compiled):
     sequence from each state, the states clocked together as a batch."""
     def sequences(states, count):
         if len(states) == 1:
-            # one state: a single register, which costs less per clock than a batch of one
+            # one state: a single register, which costs less per clock than a
+            # batch of one
             return _sequence(FeedbackRegister(states[0], feedback_fn), multiple_compiled, count)[np.newaxis]
+
         size = feedback_fn.size
         matrix = np.array([[(state >> i) & 1 for i in range(size)] for state in states], dtype=np.uint8)
         return _sequences(FeedbackRegister(matrix, feedback_fn), multiple_compiled, count)
@@ -265,7 +280,7 @@ def FAA_offline(
         count_into_margin = 0
         total = None
 
-        # The multiple's linear relation: max_LC isn't known, so the
+        # the multiple's linear relation: max_LC isn't known, so the
         # sequences are lengthened until it stops changing
         linear_complexity, linear_relation = _linear_relation(
             feedback_fn.size, _sequences_of(feedback_fn, _compiled(feedback_fn, multiple)))
@@ -280,7 +295,7 @@ def FAA_offline(
     found = log.progress("Equations found", total=total, unit="eq")
 
     # main equation loop
-    for t, ann_eq in enumerate(eq_gen): #type: ignore  (to narrow types correctly)
+    for t, ann_eq in enumerate(eq_gen): # type: ignore  (to narrow types correctly)
         ann_eq: BooleanANF | np.ndarray[tuple[int],np.dtype[np.uint8]]
 
         # don't generate equations for initialization rounds
@@ -293,8 +308,10 @@ def FAA_offline(
 
         if time_limit and (time.time() - start_time >= time_limit):
             found.close()
-            log.warning("Time limit reached after %s, with %d equations",
-                        format_duration(time.time() - start_time), annihilator_eqs.num_eqs)
+            log.warning(
+                "Time limit reached after %s, with %d equations",
+                format_duration(time.time() - start_time), annihilator_eqs.num_eqs
+            )
             break
 
         # break step only necessary for dynamic stores:
@@ -372,9 +389,10 @@ def FAA_online(
 
     # unpack attack_data
     num_vars = attack_data.num_vars
-    # Row i is the equation at clock init_rounds + i, and the keystream runs
-    # from clock 0: pair each row with its own clock's bit. The solver checks
-    # candidates against the whole keystream, from clock 0.
+
+    # row i is the equation at clock init_rounds + i, and the keystream runs
+    # from clock 0: pair each row with its own clock's bit; the solver checks
+    # candidates against the whole keystream, from clock 0
     num_eqs = len(attack_data.annihilator_equations)
     aligned = np.ascontiguousarray(keystream[attack_data.init_rounds:])
 
@@ -411,8 +429,9 @@ def FAA_online(
             raise ValueError(
                 "FAA's online equations contradict each other: the keystream does not satisfy the system "
                 "the offline phase built. The likeliest cause is a linear relation that does not hold for "
-                "the target's state; see RELATION_CHECKS in fast_algebraic_attack.py."
+                "the target's state; see RELATION_STATES in fast_algebraic_attack.py."
             ) from error
+
         if enough:
             break
         if time_limit and (time.time() - start_time >= time_limit):

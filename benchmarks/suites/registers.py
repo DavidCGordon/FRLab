@@ -14,11 +14,11 @@ from FRLab.FeedbackRegister import FeedbackRegister
 from benchmarks import targets
 from benchmarks.harness import benchmark, same_every_time
 
-# Registers whose period from the all-ones state is known in closed form:
+# registers whose period from the all-ones state is known in closed form:
 # 2^n - 1 for a primitive LFSR or MPR, 2^n for a counter, the product of the
 # block periods for a CMPR whose blocks are all nonzero, q - 1 for an FCSR
-# with 2 a primitive root mod q, from the state 1. A CrossJoin's is checked as
-# it was the first time.
+# with 2 a primitive root mod q, from the state 1 (a CrossJoin's is checked as
+# it was the first time)
 _PERIODIC = {
     "fibonacci_23": (lambda: targets.fibonacci(23), "all", 2**23 - 1),
     "galois_23": (lambda: targets.galois_lfsr(23), "all", 2**23 - 1),
@@ -60,8 +60,8 @@ def period_compiled_unsafe(kind):
     return run
 
 
-# Small registers for the uncompiled path, which runs a Python-level clock per
-# state: about 4,000 to 16,000 states each.
+# small registers for the uncompiled path, which runs a Python-level clock per
+# state: about 4,000 to 16,000 states each
 _SMALL = {
     "fibonacci_14": (lambda: targets.fibonacci(14), (2**14 - 1, 0)),
     "mpr_14": (lambda: targets.mpr(14), (2**14 - 1, 0)),
@@ -93,12 +93,12 @@ def cycle_structure_cmpr_8():
 
     def run():
         periods = Counter(FeedbackRegister(state, cmpr).period() for state in range(256))
-        # Every state is on exactly one cycle: the states sum to 256.
+        # every state is on exactly one cycle: the states sum to 256
         assert sum(count for count in periods.values()) == 256
     return run
 
 
-# Registers for the clocking benchmarks, each from its all-ones state.
+# registers for the clocking benchmarks, each from its all-ones state
 _CLOCKED = {
     "fibonacci_32": lambda: targets.fibonacci(32),
     "cmpr_23": lambda: targets.cmpr("cmpr23"),
@@ -129,6 +129,7 @@ def _ones_in_cell_0(F, start, clocks):
     # buffer, swap, and look at every state without returning to Python
     a = start.copy()
     b = np.empty_like(a)
+
     total = 0
     for _ in range(clocks):
         F(a, out=b)
@@ -196,7 +197,9 @@ def njit_keystream_comprehension(kind):
     after_start = F(start)
 
     def run():
-        assert int(_keystream_comprehension(FeedbackRegister(after_start, fn), f, 10_000_000).sum()) == expected
+        assert int(_keystream_comprehension(
+            FeedbackRegister(after_start, fn), f, 10_000_000
+        ).sum()) == expected
     return run
 
 
@@ -328,7 +331,7 @@ def clock_calls(kind):
     return run
 
 
-# Cube sums: 2^16 states of a register, clocked 500 times, with the sum over
+# cube sums: 2^16 states of a register, clocked 500 times, with the sum over
 # GF(2) of an output x0 + x1 x2 on all of them at every clock, as a cube attack
 # sums its output over a cube of 16 variables
 _CUBE_REGISTERS = {
@@ -426,7 +429,7 @@ def njit_batch_keystream(kind):
     return run
 
 
-# A batch of one group's worth of states, 512 on a processor with AVX-512:
+# a batch of one group's worth of states, 512 on a processor with AVX-512:
 # few enough that a clock costs about what a Python call does
 def _group_states(fn):
     return np.random.default_rng(1).integers(0, 2, (512, fn.size), dtype=np.uint8)
@@ -481,7 +484,7 @@ def run_uncompiled(kind):
 
     def run():
         # run() yields the register itself, which it clocks again after the
-        # last yield, so the state is read inside the loop.
+        # last yield, so the state is read inside the loop
         last = None
         for state in FeedbackRegister(start, fn).run(2000, compiled=False):
             last = int(state)

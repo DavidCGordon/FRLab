@@ -15,7 +15,7 @@ from FRLab.BooleanLogic import CONST, VAR, BooleanANF, BooleanFunction
 
 def extract_monomials(
     equation: BooleanFunction | BooleanANF,
-    translate_ANF: bool = True,
+    translate_ANF: bool = True
 ) -> list[tuple[int, ...]]:
     """Extract monomial tuples from a BooleanFunction or a BooleanANF.
 
@@ -46,14 +46,17 @@ def extract_monomials(
             comb = ()
         else:
             continue
+
         monomials.append(comb)
+
     return monomials
+
 
 def boolean_function_to_coef_vector(
     equation: BooleanFunction | BooleanANF,
     comb_to_idx: dict[tuple[int, ...], int],
     num_vars: int,
-    translate_ANF: bool = True,
+    translate_ANF: bool = True
 ) -> NDArray[np.uint8]:
     """Parse a BooleanFunction into a coefficient vector over an index map.
 
@@ -78,9 +81,10 @@ def boolean_function_to_coef_vector(
         coef_vector[comb_to_idx[comb]] = 1
     return coef_vector
 
+
 def coef_vector_to_anf(
     coef_vector: NDArray[np.uint8],
-    idx_to_comb: dict[int, tuple[int, ...]],
+    idx_to_comb: dict[int, tuple[int, ...]]
 ) -> BooleanANF:
     """Convert a coefficient vector to a BooleanANF.
 
@@ -94,6 +98,7 @@ def coef_vector_to_anf(
     # distinct columns are distinct monomials, so none cancel
     terms = frozenset(frozenset(idx_to_comb[idx]) for idx in np.flatnonzero(coef_vector).tolist())
     return BooleanANF(terms, fast_init=True)
+
 
 def coef_vector_to_boolean_function(
     coef_vector: NDArray[np.uint8],

@@ -58,7 +58,8 @@ platform serves all of them.
 | Zig, pinned to a release | the best C interoperability and cross-compilation; SIMD vectors and compile-time generics built in; the toolchain installs with pip (`ziglang`) | before 1.0, so the pin means absorbing every upgrade's breaking changes; a small ecosystem; Python bindings written by hand |
 
 The conclusion: the C-source export of
-[Architecture](Architecture.md#backends) targets C. For a native core, Rust if
+[Architecture](Architecture.md#backends), planned and not yet written, targets
+C. For a native core, Rust if
 it grows past a few loops, C if it stays thin. No native core is needed for
 0.2.0.
 
@@ -90,7 +91,8 @@ decision 1.
 
 The design takes a middle route: the knowledge of the DAG goes into what LLVM is
 given (instruction ordering, chunking, the choice of passes;
-[Architecture](Architecture.md#passes)). A generator of our own is to be
+[Architecture](Architecture.md#passes)); of these, only the optimization
+level is chosen so far, and instruction ordering and chunking are planned. A generator of our own is to be
 revisited only if measurements show LLVM's code generation to be the
 bottleneck at sizes in actual use, and then as a fast tier beside LLVM, not a
 replacement for it.
@@ -252,10 +254,10 @@ written, where collecting `r._state.copy()` in a Python loop over `run` took
 The design has two ways to cut the cost of Python looking at each clock, and
 they are layers rather than rivals:
 
-- **Buffering** (`run(n, buffer=K)`; decided) keeps the per-clock interface of
-  `run`, a Python loop body seeing one state at a time, and makes each step
-  cheaper: about the cost of a generator's yield instead of a resumption of
-  numba's generator, an estimated 100 ns against about 2 µs, not measured. The
+- **Buffering** (`run(n, buffer=K)`) keeps the per-clock interface of `run`,
+  a Python loop body seeing one state at a time, and makes each step cheaper:
+  the cost of a Python generator's yield, in place of a resumption of numba's
+  generator ([Interface Changes](Interface%20Changes.md#buffered-run)). The
   loop body still runs in Python at every clock.
 - **Moving the analysis into numba** ([User Code in Numba](User%20Code%20in%20Numba.md))
   removes the return altogether, at 13.5 ns per clock in the probe of Table 3,

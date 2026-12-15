@@ -32,7 +32,10 @@ from FRLab.Compilation.Backends.LLVM import slice_words
 u8, u64, intp = types.uint8, types.uint64, types.intp
 
 
-def group_count(rows: int, words: int) -> int:
+def group_count(
+    rows: int,
+    words: int
+) -> int:
     """The number of groups of `64 * words` states that hold `rows` states.
 
     :param rows: The number of states.
@@ -49,9 +52,12 @@ def group_count(rows: int, words: int) -> int:
 def pack_group(states, first, count, blocks):
     """Write states `first` to `first + count - 1` into one group's blocks, `(width, words)`."""
     blocks[:, :] = 0
+
     for r in range(count):
+        # the word and the bit of it that belong to state r
         word = r >> 6
         shift = np.uint64(r & 63)
+
         row = states[first + r]
         for k in range(blocks.shape[0]):
             blocks[k, word] |= np.uint64(row[k] & 1) << shift
@@ -60,31 +66,37 @@ def pack_group(states, first, count, blocks):
 @njit(inline="always")
 def unpack_group(blocks, first, count, out):
     """Write one group's blocks, `(width, words)`, into rows `first` to `first + count - 1` of `out`."""
+    # few bits per state, such as the one bit of a function's value:
+    # a state at a time would pay its loop for a byte or two, so go a block's
+    # word at a time, its 64 bits into 64 consecutive states
     if blocks.shape[0] < 8:
-        # few bits per state, such as the one bit of a function's value: a
-        # state at a time would pay its loop for a byte or two, so this goes
-        # a block's word at a time, its 64 bits into 64 consecutive states
-        # (written as a product, not a shift: with `word << 6`, LLVM leaves the
-        # inner loop scalar, six times slower when the value is one bit)
         for word in range(blocks.shape[1]):
+            # a product, not `word << 6`: with the shift, LLVM leaves the inner
+            # loop scalar, six times slower when the value is one bit
             base = 64 * word
             if base >= count:
                 break
+
             n = min(64, count - base)
             for k in range(blocks.shape[0]):
                 bits = blocks[k, word]
                 for b in range(n):
                     out[first + base + b, k] = np.uint8((bits >> np.uint64(b)) & np.uint64(1))
+
         return
+
+    # otherwise a state at a time:
     for r in range(count):
         word = r >> 6
         shift = np.uint64(r & 63)
+
         row = out[first + r]
         for k in range(blocks.shape[0]):
             row[k] = np.uint8((blocks[k, word] >> shift) & np.uint64(1))
 
 
-# read-only, so that writable states and the read-only matrix of a batch register are both accepted
+# read-only, so that writable states and the read-only matrix of a batch
+# register are both accepted
 @njit(types.void(types.Array(u8, 2, "A", readonly=True), u64[:, :, ::1]), cache=True)
 def _pack(states, blocks):
     lanes = 64 * blocks.shape[2]
@@ -101,7 +113,11 @@ def _unpack(blocks, out):
         unpack_group(blocks[g], first, min(lanes, out.shape[0] - first), out)
 
 
-def to_blocks(states: np.ndarray, words: int, width: int | None = None) -> np.ndarray:
+def to_blocks(
+    states: np.ndarray,
+    words: int,
+    width: int | None = None
+) -> np.ndarray:
     """The bit-sliced layout of a batch of states.
 
     :param states: An $`m \\times n`$ `uint8` array of bits, one state per row.
@@ -115,12 +131,17 @@ def to_blocks(states: np.ndarray, words: int, width: int | None = None) -> np.nd
     :rtype: np.ndarray
     """
     width = states.shape[1] if width is None else width
+
     blocks = np.empty((group_count(states.shape[0], words), width, words), np.uint64)
     _pack(states[:, :width], blocks)
     return blocks
 
 
-def from_blocks(blocks: np.ndarray, rows: int, out: np.ndarray | None = None) -> np.ndarray:
+def from_blocks(
+    blocks: np.ndarray,
+    rows: int,
+    out: np.ndarray | None = None
+) -> np.ndarray:
     """The byte layout of a batch of bit-sliced states.
 
     :param blocks: A C-contiguous `uint64` array of shape `(groups, width, words)`.
@@ -135,6 +156,7 @@ def from_blocks(blocks: np.ndarray, rows: int, out: np.ndarray | None = None) ->
     """
     if out is None:
         out = np.empty((rows, blocks.shape[1]), np.uint8)
+
     _unpack(blocks, out)
     return out
 
@@ -160,13 +182,19 @@ class SlicedStates(NDArrayOperatorsMixin):
     ndim = 2
     dtype = np.dtype(np.uint8)
 
-    def __init__(self, blocks: np.ndarray, rows: int):
+    def __init__(self,
+        blocks: np.ndarray,
+        rows: int
+    ):
         self.blocks = blocks
         self.rows = rows
         self._matrix: np.ndarray | None = None
 
     @classmethod
-    def from_matrix(cls, states: Any, words: int | None = None) -> Self:
+    def from_matrix(cls,
+        states: Any,
+        words: int | None = None
+    ) -> Self:
         """Hold a batch of states bit-sliced.
 
         :param states: An $`m \\times n`$ array of bits, one state per row.
@@ -205,15 +233,24 @@ class SlicedStates(NDArrayOperatorsMixin):
 
     # ── Reading and writing as the matrix ───────────────────────────────────
 
-    def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray:
+    def __array__(self,
+        dtype: Any = None,
+        copy: bool | None = None
+    ) -> np.ndarray:
         matrix = self.matrix()
         if dtype is not None and np.dtype(dtype) != self.dtype:
             return matrix.astype(dtype)
         return matrix.copy() if copy else matrix
 
-    def __array_ufunc__(self, ufunc: np.ufunc, method: str, *inputs: Any, **kwargs: Any) -> Any:
+    def __array_ufunc__(self,
+        ufunc: np.ufunc,
+        method: str,
+        *inputs: Any,
+        **kwargs: Any
+    ) -> Any:
         if any(isinstance(x, SlicedStates) for x in kwargs.get("out", ())):
             return NotImplemented
+
         inputs = tuple(x.matrix() if isinstance(x, SlicedStates) else x for x in inputs)
         return getattr(ufunc, method)(*inputs, **kwargs)
 
@@ -229,11 +266,15 @@ class SlicedStates(NDArrayOperatorsMixin):
     def __getitem__(self, key: Any) -> Any:
         return self.matrix()[key]
 
-    def __setitem__(self, key: Any, value: Any) -> None:
+    def __setitem__(self,
+        key: Any,
+        value: Any
+    ) -> None:
         # through the matrix and back: a write is rare next to a clock
         matrix = self.matrix().copy()
         matrix[key] = value
         _pack(matrix, self.blocks)
+
         matrix.flags.writeable = False
         self._matrix = matrix
 
@@ -243,6 +284,7 @@ class SlicedStates(NDArrayOperatorsMixin):
         # it is set fails as it should
         if name.startswith("_"):
             raise AttributeError(name)
+
         return getattr(self.matrix(), name)
 
     def tolist(self) -> list[list[int]]:

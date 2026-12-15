@@ -79,7 +79,7 @@ def CubeEqGenerator(
     feedback_fn: FeedbackFunction,
     output_fn: BooleanFunction | list[BooleanFunction],
     limit: int,
-    var_map: dict[tuple[int,...],int],
+    var_map: dict[tuple[int,...],int]
 ) -> Iterator[
     np.ndarray[tuple[int],np.dtype[np.uint8]] |
     list[np.ndarray[tuple[int],np.dtype[np.uint8]]]
@@ -87,16 +87,15 @@ def CubeEqGenerator(
     """Generates the Equations for a given feedback function and output function. Where possible,
     this is by far the fastest of the equation generators.
 
-    Like all equation generators, the return is an iterator which iterates through tuples of the
-    form `(time, equation, extra_constant)`. Time is an integer which denotes which clock cycle the
-    equation represents. The equation can be different types depending on the equation generator,
+    The `t`-th equation yielded is the output at time `t` as a polynomial in
+    the bits at time 0. The equation can be different types depending on the equation generator,
     but for the CubeEqGenerator, equations are directly generated as np.ndarrays (with `dtype=uint8`,
-    and a layout determined by the `var_map` passed in). The extra constant is either 0 or 1. 
-    
+    and a layout determined by the `var_map` passed in): entry `var_map[m]` is the coefficient
+    of the monomial `m`.
+
     This function also allows you to pass in a list of output functions. If you do this,
-    the, output which is yielded on each cycle will be a list of tuples, with each corresponding
-    to one of the output functions passed in. These tuples each have the same (time, equation, 
-    extra_constant) format as if only one output function is passed.\n
+    the output yielded on each cycle is a list of equations, one for each
+    output function, in the order given.
 
     **How it works**
 
@@ -130,17 +129,17 @@ def CubeEqGenerator(
     :param feedback_fn: The function used to update the state on each clock cycle
     :type feedback_fn: FeedbackFunction
     :param output_fn: The function used to derive output from the state
-    :type output_fn: BooleanFunction
+    :type output_fn: BooleanFunction | list[BooleanFunction]
     :param limit: The number of cycles to generate output for
     :type limit: int
     :param var_map: A map which describes to assign monomials (as sorted tuples) to indices
     :type var_map: dict[tuple[int, ...], int]
-    :return: An Iterator which yields (time,equation,extra_const) tuples. If a list of output 
-        functions are passed as input, the iterator will yield a list of such Tuples on each iteration.
-        Otherwise, only one tuple will be yielded each iteration. 
+    :return: An Iterator which yields one equation per cycle, as a coefficient vector. If a list
+        of output functions is passed as input, the iterator will yield a list of such vectors on
+        each iteration, one per output function.
     :rtype: Iterator[
-        tuple[int, np.ndarray[tuple[int],np.dtype[np.uint8]], int] | 
-        list[tuple[int, np.ndarray[tuple[int],np.dtype[np.uint8]], int]] 
+        np.ndarray[tuple[int],np.dtype[np.uint8]] |
+        list[np.ndarray[tuple[int],np.dtype[np.uint8]]]
         ]
     """
     output_fn_list, return_list = normalize_output_fn(output_fn)
@@ -166,8 +165,10 @@ def CubeEqGenerator(
     # opening a stage of its own
     precomp_time = time.perf_counter()
     subcomb_precomputed, subcomb_evals, subcomb_bounds = compute_splits(var_map)
-    log.debug("Cube splits precomputed for %d monomials in %s",
-              len(var_map), format_duration(time.perf_counter() - precomp_time))
+    log.debug(
+        "Cube splits precomputed for %d monomials in %s",
+        len(var_map), format_duration(time.perf_counter() - precomp_time)
+    )
 
     eq_vec =  np.zeros([len(output_fn_list),len(var_map)], dtype='uint8')
     for _ in register.run(limit):

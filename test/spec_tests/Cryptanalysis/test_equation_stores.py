@@ -141,7 +141,7 @@ def test_symbolic_insert_boolean_function_dynamic():
     assert store.num_eqs == 1
     assert len(store.equations) == 1
     assert isinstance(store.equations[0], BooleanANF)
-    assert store.equations[0].terms == frozenset({frozenset({0}), frozenset({1})})
+    assert store.equations[0].frozensets() == frozenset({frozenset({0}), frozenset({1})})
 
 
 def test_symbolic_insert_multiple():
@@ -173,7 +173,7 @@ def test_symbolic_static_ndarray():
     vec = np.array([1, 1, 0, 0, 0, 0, 0], dtype=np.uint8)
     store.insert_equation(vec)
     assert store.num_eqs == 1
-    assert store.equations[0].terms == frozenset({frozenset(), frozenset({0})})
+    assert store.equations[0].frozensets() == frozenset({frozenset(), frozenset({0})})
 
 
 def test_symbolic_static_boolean_function():
@@ -181,7 +181,7 @@ def test_symbolic_static_boolean_function():
     store = SymbolicEqStore(comb_to_idx=_COMB_TO_IDX)
     store.insert_equation(XOR(VAR(0), VAR(1)))
     assert store.num_eqs == 1
-    assert store.equations[0].terms == frozenset({frozenset({0}), frozenset({1})})
+    assert store.equations[0].frozensets() == frozenset({frozenset({0}), frozenset({1})})
 
 
 def test_symbolic_dynamic_rejects_ndarray():
@@ -214,7 +214,7 @@ def test_symbolic_nonlinear():
     """Nonlinear terms are preserved as BooleanANF."""
     store = SymbolicEqStore()
     store.insert_equation(AND(VAR(0), VAR(1)))
-    assert store.equations[0].terms == frozenset({frozenset({0, 1})})
+    assert store.equations[0].frozensets() == frozenset({frozenset({0, 1})})
 
 
 # ── Cross-store linking ──────────────────────────────────────────────────────
@@ -414,6 +414,7 @@ def test_a_store_holds_the_same_system_whether_given_functions_or_anfs(make_stor
         XOR(AND(VAR(0), VAR(4)), VAR(2)),
         XOR(AND(VAR(3), VAR(4)), AND(VAR(0), VAR(1)), VAR(4)),
     ]
+
     as_functions, as_anfs = make_store(), make_store()
     for t, equation in enumerate(equations):
         as_functions.insert_equation(equation, identifier=t)

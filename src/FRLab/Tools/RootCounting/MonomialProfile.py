@@ -63,7 +63,9 @@ class TermSet:
         # Largest block first; blocks of equal size by number, so that equal
         # terms always print alike.
         order = sorted(self.totals.keys(), key = lambda x: (-self.totals[x], x))
-        return  "<" +  ", ".join(f"{block_id}:{self.counts[block_id]}/{self.totals[block_id]}" for block_id in order) + ">"
+        return  "<" +  ", ".join(
+            f"{block_id}:{self.counts[block_id]}/{self.totals[block_id]}" for block_id in order
+        ) + ">"
 
 
 def is_monomial_subset(a,b):
@@ -111,12 +113,15 @@ class MonomialProfile:
 
     def __init__(self, term_list: Iterable[TermSet] | None = None) -> None:
         terms = [] if term_list is None else list(term_list)
+
+        # the size of every block, which the terms must agree on
         sizes: dict[int, int] = {}
         for term in terms:
             for block, total in term.totals.items():
                 if block in sizes and sizes[block] != total:
                     raise ValueError(f"block {block} has size {sizes[block]} in one term and {total} in another")
                 sizes[block] = int(total)
+
         space = sorted(sizes)
         rows = [space, [sizes[block] for block in space]]
         for term in terms:
@@ -131,6 +136,7 @@ class MonomialProfile:
                     raise ValueError(f"block {block} has the negative count {count}")
                 row.append(min(count, sizes[block]))
             rows.append(row)
+
         table = np.array(rows, np.int64).reshape(len(rows), len(space))
         # one term is a table as it stands
         self._table = profile_of(table) if len(terms) > 1 else table
@@ -145,7 +151,11 @@ class MonomialProfile:
         return profile
 
     @classmethod
-    def from_arrays(cls, blocks: Any, sizes: Any, counts: Any) -> Self:
+    def from_arrays(cls,
+        blocks: Any,
+        sizes: Any,
+        counts: Any
+    ) -> Self:
         """The profile whose terms are the rows of an array of counts.
 
         :param blocks: The blocks the terms involve, distinct.
@@ -165,12 +175,15 @@ class MonomialProfile:
         blocks = np.asarray(blocks, np.int64).reshape(-1)
         sizes = np.asarray(sizes, np.int64).reshape(-1)
         counts = np.asarray(counts, np.int64)
+
         if counts.ndim != 2 or counts.shape[1] != blocks.shape[0] or sizes.shape != blocks.shape:
             raise ValueError("counts needs one column for each block, and sizes one size for each")
         if len(set(blocks.tolist())) != blocks.shape[0]:
             raise ValueError("a block is listed twice")
         if counts.size and counts.min() < ABSENT:
             raise ValueError(f"a count is at least 0, or {ABSENT} for a block the term leaves out, not {counts.min()}")
+
+        # blocks in increasing order, counts capped at the sizes, unused blocks dropped
         order = np.argsort(blocks, kind="stable")
         counts = np.minimum(counts[:, order], sizes[order])
         used = (counts >= 0).any(axis=0)
@@ -189,6 +202,7 @@ class MonomialProfile:
                     totals[block] = total
                     counts[block] = count
             terms.append(TermSet(totals, counts))
+
         return terms
 
     def _term_list(self) -> list[TermSet]:
@@ -257,6 +271,7 @@ class MonomialProfile:
             for block,count in term.counts.items():
                 term_fn.add_arguments(*([VAR(block)] * count))
             output.add_arguments(term_fn)
+
         return output
 
     def __str__(self) -> str:
@@ -269,10 +284,12 @@ class MonomialProfile:
         space, caps, *rows = self._table.tolist()
         columns = sorted(range(len(space)), key = lambda c: (-caps[c], space[c]))
         in_order = columns == list(range(len(space)))
+
         # each block's entry of the sort key and its text, for every count it can have
         entries = [[(space[c], count, caps[c]) for count in range(caps[c] + 1)] for c in range(len(space))]
         texts = [[f"{space[c]}:{count}/{caps[c]}" for count in range(caps[c] + 1)] for c in range(len(space))]
         degrees = np.maximum(self._table[2:], 0).sum(axis=1).tolist()
+
         keyed = []
         for row, degree in zip(rows, degrees, strict=True):
             present = [(c, count) for c, count in enumerate(row) if count >= 0]
@@ -280,6 +297,7 @@ class MonomialProfile:
             if not in_order:
                 present = [(c, row[c]) for c in columns if row[c] >= 0]
             keyed.append((key, "<" + ", ".join([texts[c][count] for c, count in present]) + ">"))
+
         keyed.sort()
         return " + ".join([text for _, text in keyed])
 
@@ -338,18 +356,22 @@ class MonomialProfile:
         _, caps, *rows = self._table.tolist()
         num_monomials = 0
         start = 0
+
         while start < len(rows):
             # the rows of one set of blocks are adjacent in the table
             blocks = [c for c, count in enumerate(rows[start]) if count >= 0]
             end = start + 1
             while end < len(rows) and [c for c, count in enumerate(rows[end]) if count >= 0] == blocks:
                 end += 1
+
+            # the constant term counts one, the others the union of their boxes
             if not blocks:
                 num_monomials += 1
             else:
                 boxes = [tuple(binsum(caps[c], row[c]) for c in blocks) for row in rows[start:end]]
                 num_monomials += rectangle_solve(boxes)
             start = end
+
         return num_monomials
 
     # for cube attacks:
@@ -414,7 +436,8 @@ class MonomialProfile:
                         diffs[i] = other_count - candidate_count
 
                     if any(x < 0 for x in diffs.values()):
-                        continue # This set "sticks out" past the other term and is not a subset
+                        # This set "sticks out" past the other term and is not a subset
+                        continue
 
                     # zero excess is the candidate's own profile: a constant
                     excess = sum(diffs.values())
@@ -442,8 +465,6 @@ class MonomialProfile:
                 ))
 
         return candidates
-
-
 
     def get_monomials(self,complete_subsets=False):
         if complete_subsets:
@@ -494,7 +515,6 @@ class MonomialProfile:
             while rect_idx < len(rects):
                 # increment degree
                 curr_vec[0] += 1
-
 
                 # rollover loop:
                 rollover_idx = 0

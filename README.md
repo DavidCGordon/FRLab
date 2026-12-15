@@ -5,7 +5,8 @@ registers: LFSRs (Fibonacci and Galois), NLFSRs, FCSRs, Mersenne product
 registers (MPRs), and composite MPRs (CMPRs) built by chaining MPRs together
 with nonlinear feedback.
 
-It provides register simulation (compiled with numba or in plain Python),
+It provides register simulation (compiled to machine code through LLVM, or in
+plain Python; one state or a batch of them; usable inside `numba.njit` code),
 Boolean function algebra with code generation, period and linear-complexity
 analysis, register synthesis from sequences, and algebraic and cube attacks.
 

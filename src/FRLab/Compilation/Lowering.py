@@ -54,7 +54,10 @@ def _constant_bit(value: object) -> int | None:
     return None
 
 
-def choose_functions(functions: Sequence[BooleanFunction], optimize: bool) -> list[BooleanFunction]:
+def choose_functions(
+    functions: Sequence[BooleanFunction],
+    optimize: bool
+) -> list[BooleanFunction]:
     """The functions to lower: the optimized rewrite where it saves operations.
 
     :param functions: One function per output.
@@ -72,7 +75,10 @@ def choose_functions(functions: Sequence[BooleanFunction], optimize: bool) -> li
     return functions
 
 
-def lower(functions: Sequence[BooleanFunction], width: int) -> IR.Program:
+def lower(
+    functions: Sequence[BooleanFunction],
+    width: int
+) -> IR.Program:
     """Lower one function per output to a straight-line program.
 
     :param functions: The function computing each output.
@@ -94,6 +100,7 @@ def lower(functions: Sequence[BooleanFunction], width: int) -> IR.Program:
         operations.append(op)
         return len(operations) - 1
 
+    # each node once, its arguments before it
     for function in functions:
         for node in function.postorder(stop=values.__contains__):
             kind = type(node)
@@ -101,6 +108,7 @@ def lower(functions: Sequence[BooleanFunction], width: int) -> IR.Program:
                 index = node.index
                 if not isinstance(index, (int, np.integer)) or index < 0:
                     raise Unsupported(f"VAR with index {index!r}")
+
                 if index not in inputs:
                     inputs[index] = emit((IR.INPUT, int(index)))
                 highest = max(highest, int(index))
@@ -109,6 +117,7 @@ def lower(functions: Sequence[BooleanFunction], width: int) -> IR.Program:
                 bit = _constant_bit(node.value)
                 if bit is None:
                     raise Unsupported(f"CONST with value {node.value!r}")
+
                 if bit not in constants:
                     constants[bit] = emit((IR.CONST, bit))
                 values[node] = constants[bit]
@@ -119,6 +128,8 @@ def lower(functions: Sequence[BooleanFunction], width: int) -> IR.Program:
             elif kind in _GATES:
                 if not node.args:
                     raise Unsupported(f"{kind.__name__} with no arguments")
+
+                # fold left, then complement
                 op, complemented = _GATES[kind]
                 result = values[node.args[0]]
                 for arg in node.args[1:]:

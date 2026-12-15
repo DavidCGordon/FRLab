@@ -145,19 +145,26 @@ def test_an_update_of_another_size_is_never_run_on_the_state():
     with pytest.raises(ValueError, match="compiled for"):
         list(register.run(3))
     with pytest.raises(ValueError, match="compiled for"):
+        list(register.run(3, buffer=2))
+    with pytest.raises(ValueError, match="compiled for"):
         register.period()
+
     assert (register._state == state).all()
 
 
-def test_a_run_finishes_with_the_update_it_started_with():
+@pytest.mark.parametrize("buffer", [None, 2, 8])
+def test_a_run_finishes_with_the_update_it_started_with(buffer):
     fn = Fibonacci(5, [1, 0, 1, 0, 0, 1])
     fn.compile()
     expected = [r._state.copy() for r in FeedbackRegister(1, fn.copy()).run(10)]
 
+    # with a buffer of 2 the run calls the update again after the change; with
+    # one of 8 it computed the states that follow before the change was made
     register = FeedbackRegister(1, fn)
     states = []
-    for r in register.run(10):
+    for r in register.run(10, buffer=buffer):
         states.append(r._state.copy())
+        # change the update part of the way through the run
         if len(states) == 3:
             fn.fn_list[4].add_arguments(VAR(1))
 

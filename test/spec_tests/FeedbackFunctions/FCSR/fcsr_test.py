@@ -14,7 +14,11 @@ import pytest
 from FRLab.FeedbackFunctions import FCSR
 from FRLab.FeedbackRegister import FeedbackRegister
 
-from FRLab.Tools.RegisterSynthesis.fcsrSynthesis import BM_FCSR, FCSR_size
+from FRLab.Tools.RegisterSynthesis.fcsrSynthesis import (
+    BM_FCSR,
+    BM_FCSR_iterator,
+    FCSR_size,
+)
 
 # ── Construction ────────────────────────────────────────────────────────
 
@@ -109,6 +113,17 @@ def test_bm_fcsr_all_zeros():
     assert size == 1
     assert num == 0
     assert den == 1
+
+@pytest.mark.parametrize("seq", [[0] * 30, []])
+def test_bm_fcsr_iterator_all_zeros(seq):
+    """The iterator's one result for an all-zero or empty sequence is BM_FCSR's: 0/1."""
+    assert list(BM_FCSR_iterator(iter(seq), yield_rate=8)) == [BM_FCSR(seq)]
+
+def test_bm_fcsr_iterator_final_matches_batch():
+    """The last fraction the iterator yields is the one BM_FCSR returns, leading zeros included."""
+    random.seed(3)
+    seq = [0, 0, 0] + [random.randint(0, 1) for _ in range(60)]
+    assert list(BM_FCSR_iterator(iter(seq), yield_rate=8))[-1] == BM_FCSR(seq)
 
 
 # ── carries / values properties ─────────────────────────────────────────

@@ -8,7 +8,8 @@ so is the register's, in `Compilation/NumbaRegister.py`; both work under
 plain `numba.njit`. Generator expressions are **implemented** in
 `Compilation/NumbaComprehensions.py`, as a compiler pass that
 [`FRLab.njit`](#the-decorator), numba's decorator with that pass added, runs.
-The helpers below are **proposed**, pending the author's sign-off. It uses the handles of
+The helpers below are **proposed**, pending the author's sign-off, and not
+built. It uses the handles of
 [Interface Changes](Interface%20Changes.md) and Table 3 of
 [Measurements](Measurements.md#calling-an-llvmlite-kernel-from-numba).
 
@@ -24,9 +25,9 @@ empty body ([Compiled Evaluation](../../registers/Compiled%20Evaluation.md)
 §2), and every operation of analysis in its body adds Python's cost. A numba
 loop that clocks `cmpr_61`, swaps the two buffers and adds one cell of each
 state to a counter runs at 13.7 ns per clock (below), with the analysis
-included. Buffered `run()` and the array APIs
-([Interface Changes](Interface%20Changes.md#returning-to-python-less-often))
-make each return to Python cheaper or rarer; this part removes the return.
+included. Buffered `run()` makes each return to Python cheaper
+([Interface Changes](Interface%20Changes.md#returning-to-python-less-often));
+this part removes the return.
 
 ## What numba compiles
 
@@ -60,14 +61,17 @@ to the kernel's machine code through its address, with no Python in between.
 The calls make the checks Python's calls make: a state of the wrong length, an
 `out` of the wrong shape or overlapping the input raises `ValueError`, and an
 array of another dtype is rejected when the user's function compiles. A batch
-is evaluated row by row with the byte kernel: the bit-sliced kernel is
-compiled lazily from Python and is not reached from numba.
+given as a two-dimensional array is evaluated row by row with the byte
+kernel; a batch register is evaluated on its blocks with the bit-sliced
+kernel, which the handle carries in
+([A function of a register](#a-function-of-a-register)).
 
 For example, counting the ones in cell 0 of every state:
 
 ```python
-import numba
 import numpy as np
+
+import FRLab
 
 @FRLab.njit
 def ones_in_cell_0(F, start, clocks):
@@ -218,7 +222,7 @@ The choice is measured, once for each compiled update, the first time a
 register of it enters numba (`CompiledUpdate.clocks_packed`). Both kernels
 are called through their addresses, as a user's loop calls them, for 4,096
 clocks from the same random state, and the faster of the best of three runs
-wins. That takes 17 to 31 ms. It is measured because the planner's estimate,
+wins. That took 17 to 31 ms. It is measured because an estimate from counts,
 the gates of the residue against the bytes of a state, did not predict which
 was faster: on the CMPRs of the benchmarks the two layouts are within 15% of
 each other, the packed one slower on `cmpr_23` (6.10 against 5.36 ns per
@@ -653,7 +657,7 @@ user's function.
 
 ## Helpers callable from numba
 
-**Proposed.** Functions that a user's njit code can call, each written once in
+**Proposed, not built.** Functions that a user's njit code can call, each written once in
 `Compilation` from the identities of the strategy parts:
 
 - multiplication in $`\mathbb{F}_{2^n}`$, for $`n \le 64`$, by one carry-less
@@ -697,7 +701,8 @@ included.
   integer arithmetic: for elements of $`\mathbb{F}_{2^8}`$ represented by 200
   and 100, `a * b` inside njit gave 32, the integer product modulo $`2^8`$,
   where galois gives 79 (galois 0.4.13, numba 0.68.1). FRLab's numba-callable
-  field multiplication (above) is the safe route.
+  field multiplication, proposed above and not built, would be the safe
+  route.
 - **A handle is the update as compiled.** Changing a compiled function
   discards `fn._compiled`
   ([Compiled Evaluation](../../registers/Compiled%20Evaluation.md#changing-a-compiled-update-discards-it)),
@@ -712,6 +717,7 @@ included.
 ## Checking "competitive"
 
 Two kinds of benchmark measure it: the hand-written C reference kernels the
-overview plans ([Order of work](../Compilation%20Design.md#order-of-work)), and
-`registers.user_njit_loop`, the example above on five registers, so that the
-figure of Table 3 is one each release holds or loses.
+overview plans ([Order of work](../Compilation%20Design.md#order-of-work)),
+not yet written, and `registers.user_njit_loop`, the example above on five
+registers, which exists, so that the figure of Table 3 is one each release
+holds or loses.

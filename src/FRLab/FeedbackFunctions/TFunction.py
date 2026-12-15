@@ -81,14 +81,21 @@ class TFunction(CMPR):
             below = (np.arange(2**i)[:, None] >> np.arange(i)[None, :]) & 1
             counts[:-1, :i][below == 1] = 1
             counts[-1, i] = 1
+
             mps.append(MonomialProfile.from_arrays(range(i + 1), [1] * (i + 1), counts))
+
         return mps[::-1]
 
-    def root_expressions(self, locked_list: list[int] | None = None, force_default: bool = False) -> list[RootExpression]:
-        #return super().root_expressions(locked_list, force_default)
+    def root_expressions(self,
+        locked_list: list[int] | None = None,
+        force_default: bool = False
+    ) -> list[RootExpression]:
+        # return super().root_expressions(locked_list, force_default)
         res = []
         for i in range(self.size):
-            # every Jordan length from 1 to 2^i + 1; the expression reads a range without listing it
+            # every Jordan length from 1 to 2^i + 1; the expression reads a
+            # range without listing it
             roots = JordanSet({}, range(1, 2**i + 2))
             res.append(RootExpression({():{roots}}))
+
         return res[::-1]

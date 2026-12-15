@@ -37,7 +37,7 @@ function of the $`x_i`$. `f.compose(state)` replaces each `VAR(i)` in `f` with
 state = [VAR(i) for i in range(4)]
 state = [f.compose(state).translate_ANF() for f in lin.fn_list]
 print([s.anf_str() for s in state])
-# ['1', '2', '3', '1,0']
+# ['1', '2', '3', '0,1']
 ```
 
 This is `clock_by_hand` from [A Register by Hand](../basics/A%20Register%20by%20Hand.md)
@@ -57,14 +57,14 @@ for z in equations[:4]:
     print(z.anf_str())
 # 2,(0,1)
 # 3,(1,2)
-# 1,0,(2,3)
-# 2,1,(1,3),(0,3)
+# 0,1,(2,3)
+# 1,2,(0,3),(1,3)
 ```
 
 From here on, `VAR(i)` in an equation means $`x_i`$, the unknown bit, not the
 current state bit. The first line says $`z_0 = x_2 \oplus x_0 x_1`$, which is
 `g` on the starting state. The third says
-$`z_2 = x_1 \oplus x_0 \oplus x_2 x_3`$.
+$`z_2 = x_0 \oplus x_1 \oplus x_2 x_3`$.
 
 The secret state, `0b1011`, is `[1, 1, 0, 1]`, and it satisfies every equation:
 

@@ -63,12 +63,15 @@ class FeedbackFunction(Serializable):
     _compiled: CompiledUpdate | None
 
     def __init__(self, fn_list):
-        #convert update to a list of ANF<int> objects:
+        # convert update to a list of ANF<int> objects:
         self.fn_list = fn_list
         self.size = len(fn_list)
         self._compiled = None
 
-    def __setattr__(self, name: str, value: Any) -> None:
+    def __setattr__(self,
+        name: str,
+        value: Any
+    ) -> None:
         # a new fn_list makes everything derived from the old one stale
         super().__setattr__(name, value)
         if name == "fn_list":
@@ -247,8 +250,8 @@ class FeedbackFunction(Serializable):
         simply not stored, and is viewed as an acceptable loss. The rest of the attributes in 
         `__dict__` are copied with no change. 
 
-        :param node_ids: A dictionary which maps each object to a unique id.
-        :type node_ids: dict[Any, int]
+        :param ids: A dictionary which maps each object to a unique id.
+        :type ids: dict[Any, int]
         :return: A dictionary which represents the JSON data for one object
         :rtype: dict[str, Any]
         """
@@ -257,14 +260,15 @@ class FeedbackFunction(Serializable):
         # fn_list:
         if 'fn_list' in JSON_data:
             JSON_data['fn_list'] = [ids[fn] for fn in self.fn_list]
-                # ignore the compiled version (not serializable)
+
+        # ignore the compiled version (not serializable)
         if '_compiled' in JSON_data:
             del JSON_data['_compiled']
 
         # cached_property results are stored in __dict__ alongside real
         # attributes, and several are ndarrays or other non-JSON types
-        # (update_matrix, CMPR's matrix caches). They are all derived from
-        # fn_list, so dropping them costs nothing but a recomputation.
+        # (update_matrix, CMPR's matrix caches); they are all derived from
+        # fn_list, so dropping them costs nothing but a recomputation
         for name in list(JSON_data):
             if isinstance(getattr(type(self), name, None), cached_property):
                 del JSON_data[name]
@@ -301,7 +305,7 @@ class FeedbackFunction(Serializable):
         # intantiate new object:
         new_obj = object.__new__(cls)
         for key,value in object_data.items():
-            # Use previously parsed functions for args
+            # use previously parsed functions for args
             if key == 'fn_list':
                 new_obj.fn_list = [parsed_objects[fn_id] for fn_id in value]
 
@@ -314,8 +318,8 @@ class FeedbackFunction(Serializable):
     # text generation
     # TODO: rename to match BF naming
     def write_VHDL(self, filename):
-        #writes a VHDL file
-        #Credit: Anna Hemingway
+        # writes a VHDL file
+        # Credit: Anna Hemingway
 
         # generate the assignments first: each subfunction split out of a bit
         # becomes a signal, and every one of them has to be declared up front
@@ -334,6 +338,7 @@ class FeedbackFunction(Serializable):
                 if node not in overrides:
                     overrides[node] = f'fn_{i}_{j+1}'
 
+        # declare every signal an assignment writes, other than the next state
         subfunction_signals = [
             line.split(" <= ")[0] for line in assignments
             if not line.startswith("next_state(")
@@ -378,6 +383,7 @@ begin
 end run;
 
 """
+
         with open(filename, "w", encoding="utf-8") as f:
             f.write(vhdl_str)
 
@@ -563,10 +569,12 @@ end run;
                 subfunction_prefix = f"fn_{i}",
                 overrides = overrides
             )
+
             # a subfunction named here is reused by the bits written after it
             for j, node in enumerate(self.fn_list[i].subfunctions()):
                 if node not in overrides:
                     overrides[node] = f"fn_{i}_{j+1}"
+
         return lines
 
     def compilation_facts(self) -> list[Fact]:
@@ -690,6 +698,6 @@ end run;
             anf = BooleanANF.from_BooleanFunction(f)
             if anf.degree() > 1:
                 return False
-            if not allow_affine and frozenset() in anf.terms:
+            if not allow_affine and () in anf:
                 return False
         return True

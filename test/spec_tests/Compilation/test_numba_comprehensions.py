@@ -40,6 +40,7 @@ def test_njit_is_numbas_decorator_with_the_pipeline_named():
         assert type(compiled) is CPUDispatcher
         assert compiled._compiler.pipeline_class is FRLab.NumbaPipeline
         assert compiled(21) == 42
+
     # it sets none of numba's options itself
     assert bare.targetoptions == numba.njit(double).targetoptions
     assert with_options.targetoptions["nogil"] is True
@@ -86,6 +87,7 @@ def test_numba_itself_is_as_shipped():
         warnings.simplefilter("ignore", DeprecationWarning)
         with pytest.raises(errors.UnsupportedError, match="yield in a closure"):
             numba.njit(total)(5)
+
     assert FRLab.njit(total)(5) == 30
 
 
@@ -152,6 +154,7 @@ def test_min_max_and_next_of_nothing_raise_as_in_python():
     assert FRLab.njit(least)(3) == 0
     assert FRLab.njit(most)(3) == 2
     assert FRLab.njit(first)(3) == 0
+
     with pytest.raises(ValueError, match="iterable argument is empty"):
         FRLab.njit(least)(0)
     with pytest.raises(ValueError, match="iterable argument is empty"):
@@ -232,10 +235,13 @@ def test_any_and_all_take_other_iterables_too():
 def test_reductions_over_a_register_are_pythons(family):
     # a Fibonacci register and a T-function are held packed inside numba, a
     # small CMPR on bytes: the same code reads all three
-    update = {"fibonacci": lambda: Fibonacci(16, [1, 0, 1, 1, 0, 1] + [0] * 10 + [1]),
-              "cmpr": lambda: CMPR([MPR(5, [1, 0, 1, 0, 0, 1], [1, 1, 0, 0, 1]), MPR(3, [1, 1, 0, 1], [1, 0, 1])]),
-              "tfunction": lambda: TFunction(8)}[family]()
+    update = {
+        "fibonacci": lambda: Fibonacci(16, [1, 0, 1, 1, 0, 1] + [0] * 10 + [1]),
+        "cmpr": lambda: CMPR([MPR(5, [1, 0, 1, 0, 0, 1], [1, 1, 0, 0, 1]), MPR(3, [1, 1, 0, 1], [1, 0, 1])]),
+        "tfunction": lambda: TFunction(8)
+    }[family]()
     update.compile()
+
     f = XOR(VAR(0), AND(VAR(2), VAR(5)))
 
     def weight(reg, f, n):
@@ -302,11 +308,13 @@ def test_an_array_comprehension_over_a_run_is_pythons(decorator):
     def kept(reg, f, n):
         return np.array([int(r) for r in reg.run(n) if f.eval(r)])
 
-    for function, arguments in ((keystream, (f, 300)), (states, (300,)), (numbered, (f, 300)),
-                                (paired, (f, 300)), (kept, (f, 300))):
+    for function, arguments in (
+        (keystream, (f, 300)), (states, (300,)), (numbered, (f, 300)), (paired, (f, 300)), (kept, (f, 300))
+    ):
         in_python, in_numba = FeedbackRegister(5, update), FeedbackRegister(5, update)
         result = decorator(function)(in_numba, *arguments)
         assert np.array_equal(result, function(in_python, *arguments))
+
     assert decorator(keystream)(FeedbackRegister(5, update), f, 10).dtype == np.uint8
     assert len(decorator(states)(FeedbackRegister(5, update), 0)) == 0
 
@@ -355,6 +363,8 @@ def test_a_function_with_no_generator_expression_is_not_touched():
     before = [(label, block, list(block.body)) for label, block in func_ir.blocks.items()]
 
     assert NumbaComprehensions.compile_generator_expressions(func_ir) is False
+
+    # the same blocks, holding the same statements
     after = [(label, block, list(block.body)) for label, block in func_ir.blocks.items()]
     assert len(after) == len(before)
     for (label, block, body), (label_before, block_before, body_before) in zip(after, before):
@@ -371,6 +381,7 @@ def test_a_failure_of_the_rewrite_is_reported_as_frlabs(monkeypatch):
         raise RuntimeError("no fusion today")
 
     monkeypatch.setattr(NumbaComprehensions, "_fuse", broken)
+
     # the function is not compiled some other way: the error says the fault
     # is the rewrite's, with what went wrong, and how to write the function
     with pytest.raises(errors.UnsupportedError, match="fault in FRLab") as failure:

@@ -215,7 +215,9 @@ def every_feedback_family():
     ]
 
 
-@pytest.mark.parametrize(("name", "fn", "seed"), every_feedback_family(), ids=lambda v: v if isinstance(v, str) else "")
+@pytest.mark.parametrize(
+    ("name", "fn", "seed"), every_feedback_family(), ids=lambda v: v if isinstance(v, str) else ""
+)
 def test_compiled_and_uncompiled_runs_agree(name, fn, seed):
     """The compiled path and the ANF-evaluation path produce identical state sequences.
 
@@ -226,9 +228,63 @@ def test_compiled_and_uncompiled_runs_agree(name, fn, seed):
     pointer swap.
     """
     fn.compile()
+
     interpreted = [int(s) for s in FeedbackRegister(seed, fn).run(compiled=False, limit=60)]
     compiled = [int(s) for s in FeedbackRegister(seed, fn).run(compiled=True, limit=60)]
     assert interpreted == compiled, f"{name}: compiled and uncompiled runs diverged"
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda reg: reg.__setitem__(0, 1 - reg[0]),
+        lambda reg: reg.set_state(7),
+        lambda reg: reg.reset(),
+        lambda reg: reg.clock(),
+        # two clocks put the state back in the array it was in before them
+        lambda reg: (reg.clock(), reg.clock()),
+        lambda reg: reg.clock(compiled=False),
+        lambda reg: reg.set_state([[1, 0, 0, 0, 0], [1, 1, 0, 1, 0]]),
+    ],
+    ids=["setitem", "set_state", "reset", "clock", "two_clocks", "uncompiled_clock", "set_state_batch"]
+)
+@pytest.mark.parametrize("limit", [12, None])
+def test_compiled_and_uncompiled_runs_agree_when_the_loop_body_writes_the_state(write, limit):
+    """A run clocks whatever state its loop body leaves, on both paths.
+
+    The compiled run clocks the register's two arrays in place, inside a
+    compiled generator that holds them for the whole run. `set_state` and
+    `reset` make the register hold a new array, and a clock swaps the two, so
+    the run has to notice that the state has moved: otherwise it goes on
+    clocking arrays the register no longer reads.
+    """
+    fn = Fibonacci(5, "12")
+    fn.compile()
+
+    # written in consecutive iterations, and in the last iteration of the
+    # limited run, where the write decides the state the register is left in
+    times = (2, 3, 7, 11)
+
+    interpreted = []
+    reference = FeedbackRegister(1, fn)
+    for t, r in enumerate(reference.run(compiled=False, limit=limit)):
+        if t == 12:
+            break
+        interpreted.append(str(r))
+        if t in times:
+            write(r)
+
+    compiled = []
+    reg = FeedbackRegister(1, fn)
+    for t, r in enumerate(reg.run(compiled=True, limit=limit)):
+        if t == 12:
+            break
+        compiled.append(str(r))
+        if t in times:
+            write(r)
+
+    assert compiled == interpreted
+    assert str(reg) == str(reference)
 
 
 @pytest.mark.parametrize(("name", "fn", "_seed"), every_feedback_family(), ids=lambda v: v if isinstance(v, str) else "")
@@ -297,6 +353,7 @@ def test_indexing_reads_cells_and_copies_slices():
     assert reg[-2] == 1
     assert type(reg[np.int64(3)]) is int
     assert reg[np.int64(3)] == 1
+
     cells = reg[1:4]
     assert list(cells) == [0, 1, 1]
     reg[2] = 0
@@ -320,6 +377,7 @@ def test_the_bits_of_a_register_add_up_as_python_ints():
 
     # a function evaluated on the register reads the same ints
     assert type(VAR(7).eval(reg)) is int
+
     total = 0
     for i in range(size):
         total += VAR(i).eval(reg)
@@ -327,12 +385,14 @@ def test_the_bits_of_a_register_add_up_as_python_ints():
 
 
 def test_a_cell_of_a_batch_is_a_python_int_and_a_state_an_array():
-    reg = FeedbackRegister(np.array([[1, 0, 1, 1, 0], [0, 1, 1, 0, 1]], dtype=np.uint8),
-                           Fibonacci(5, [1, 0, 1, 0, 0, 1]))
+    reg = FeedbackRegister(
+        np.array([[1, 0, 1, 1, 0], [0, 1, 1, 0, 1]], dtype=np.uint8), Fibonacci(5, [1, 0, 1, 0, 0, 1])
+    )
 
     assert type(reg[1, 2]) is int
     assert reg[1, 2] == 1
     assert isinstance(reg[1], np.ndarray)
     assert list(reg[1]) == [0, 1, 1, 0, 1]
+
     # iterating a batch gives its states, one row at a time
     assert [list(state) for state in reg] == [[1, 0, 1, 1, 0], [0, 1, 1, 0, 1]]

@@ -101,6 +101,7 @@ def _unbox_table(typ, obj, c):
     # the unboxed array holds its own reference to the numpy array
     array = c.unbox(TABLE, held)
     c.pyapi.decref(held)
+
     table = cgutils.create_struct_proxy(typ)(c.context, c.builder)
     table.table = array.value
     return NativeValue(table._getvalue(), is_error=array.is_error)
@@ -111,8 +112,12 @@ def _unbox_table(typ, obj, c):
 def _box_table(typ, val, c):
     table = cgutils.create_struct_proxy(typ)(c.context, c.builder, value=val)
     python_class = MonomialProfile if isinstance(typ, MonomialProfileType) else RootExpression
-    # boxing the array takes over its reference, as boxing the profile takes over the profile's
+
+    # boxing the array takes over its reference, as boxing the profile takes
+    # over the profile's
     array = c.box(TABLE, table.table)
+
+    # the class made of the array, in Python
     make = c.pyapi.unserialize(c.pyapi.serialize_object(python_class._from_table))
     result = c.pyapi.call_function_objargs(make, (array,))
     c.pyapi.decref(make)
@@ -137,7 +142,11 @@ def _of_table(typingctx, table, like):
 
 # ── operations ───────────────────────────────────────────────────────────────
 
-def _both(a, b, table_type) -> bool:
+def _both(
+    a,
+    b,
+    table_type
+) -> bool:
     return isinstance(a, table_type) and isinstance(b, table_type)
 
 
@@ -161,7 +170,8 @@ def _product(a, b):
 
 @overload(operator.invert)
 def _complement(a):
-    # the complement adds the constant: one term over no key, for an expression with Jordan length 1
+    # the complement adds the constant: one term over no key, for an expression
+    # with Jordan length 1
     if isinstance(a, MonomialProfileType):
         return lambda a: _of_table(profile_add(a.table, np.empty((3, 0), np.int64)), a)
     if isinstance(a, RootExpressionType):
