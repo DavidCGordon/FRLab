@@ -18,23 +18,41 @@ public `equations` and `lead_terms` still read as `BooleanANF` polynomials
 and frozensets.
 
 Every polynomial in the store has the same width, the words that hold the
-highest variable seen, and the basis is mirrored in three arrays (its
-polynomials' rows one after another, where each begins, and the leading
-monomials), so that a whole top-reduction runs in one compiled call
-(`GradedANF.reduce_by`): a reduction takes hundreds of small steps, which cost
-microseconds each from Python. The mirror is rebuilt, lazily, when the basis
-changes.
+highest variable seen, and the basis is mirrored in arrays (`_Mirror`: its
+polynomials' rows, each polynomial again as the words of a bitmap over the
+monomials, where each begins, and the leading monomials), so that a whole
+top-reduction runs in one compiled call (`GradedANF.reduce_ranked`): a
+reduction takes hundreds of small steps, which cost microseconds each from
+Python. A polynomial that joins the basis is appended to the mirror, which is
+rebuilt, lazily, only when the basis is rewritten or a new variable is seen.
 """
+import copy
 import heapq
+from collections.abc import Collection
 from functools import cmp_to_key
 
 import numpy as np
+from numba import njit
 
 from FRLab.Reporting import get_logger
 
 from FRLab.BooleanLogic.BooleanANF import BooleanANF
 from FRLab.BooleanLogic.FunctionInputs import CONST
-from FRLab.BooleanLogic.GradedANF import GradedANF, assign_each, reduce_by
+from FRLab.BooleanLogic.GradedANF import (
+    GradedANF,
+    assign_each_ranked,
+    compare_rows,
+    distinct_each,
+    index_leads,
+    pair_candidate,
+    place_lead,
+    popcount,
+    rank_offsets,
+    rank_table,
+    ranked_words,
+    reduce_ranked,
+    row_degree,
+)
 
 from FRLab.Cryptanalysis.Components.EquationStores.FilteringEqStore import (
     FilteringEqStore,
@@ -147,11 +165,17 @@ def _bisect(
 
 
 class PQNode:
-    """A queued polynomial, ordered by its leading monomial, smallest first.
+    """A queued equation.
 
-    Equal leading monomials compare as less, as the store's queue always has.
+    The queue orders its entries by rank, then by a monomial, smallest first:
+    an equation's leading monomial, or a pair's least common multiple of two
+    leading monomials, which bounds its S-polynomial's from above. Among equal
+    monomials the entry queued first comes first. Rank 0 is what
+    `GroebnerEqStore.prioritize` moves to the front. An entry is the tuple
+    `(rank, degree, monomial, number, node, at)`, whose ints compare without
+    a call into Python; `at` is 0 for an equation.
     """
-    __slots__ = ("lead_term", "poly")
+    __slots__ = ("lead_term", "mask", "poly")
 
     def __init__(self,
         lead_monomial: int,
@@ -159,12 +183,328 @@ class PQNode:
     ):
         self.poly = poly
         self.lead_term = lead_monomial
+        # the variables of the polynomial; None until it is asked for
+        self.mask: int | None = None
 
-    def __lt__(self, other: "PQNode") -> bool:
-        mine, theirs = self.lead_term.bit_count(), other.lead_term.bit_count()
-        if mine != theirs:
-            return mine < theirs
-        return self.lead_term <= other.lead_term
+
+class _Pairs:
+    """The pairs of one basis element with others.
+
+    A pair's S-polynomial is formed only when the pair is popped, and the
+    queue holds one entry for the whole list: the pair at `at`, the least one
+    not yet popped, which queues the next (`_pair_after`) when it is popped.
+    The pairs are in the order of the basis when the list was made, not
+    sorted: few of a list's pairs are ever popped. A list never changes, so
+    the stores of a fork share it, each with its own place in it.
+    """
+    __slots__ = ("lcms", "lead", "mask", "poly", "pool", "serials")
+
+    def __init__(self,
+        poly: GradedANF,
+        lead: int,
+        mask: int,
+        pool: list[tuple[GradedANF, int, int]],
+        serials: np.ndarray,
+        lcms: np.ndarray
+    ):
+        self.poly = poly
+        self.lead = lead
+        # the variables of `poly`
+        self.mask = mask
+        # the other element of pair `k` is `pool[serials[k]]`, as the store holds its elements
+        self.pool = pool
+        self.serials = serials
+        # row `k` is the least common multiple of the pair's two leading monomials
+        self.lcms = lcms
+
+
+@njit(inline="always")
+def _before(lcms, i, degree_i, j, degree_j):
+    """Whether pair `i` comes before pair `j` in the queue's order.
+
+    The order is by the least common multiple of the two leading monomials:
+    by its degree, then as an integer, and among equal ones by place in the list.
+    """
+    if degree_i != degree_j:
+        return degree_i < degree_j
+    c = compare_rows(lcms, i, lcms, j)
+    return c < 0 or (c == 0 and i < j)
+
+
+@njit(cache=True, nogil=True)
+def _pairs_with(leads, order, index):
+    """The basis elements to pair with the element at place `index`.
+
+    They are those whose leading monomial shares a variable with its own: the
+    S-polynomial of two elements with coprime leading monomials reduces to 0.
+
+    :param leads: Row `i` is the leading monomial of element `i`, as a `_Mirror` holds the elements.
+    :param order: The elements in the order of the basis.
+    :param index: The place of the element in that order.
+    :return: `(chosen, lcms, first)`: the others, in the order of the basis,
+        the least common multiple of each one's leading monomial with that of
+        the element, and the place in `chosen` of the first pair in the
+        queue's order, -1 when there is none.
+    """
+    count, width = order.shape[0], leads.shape[1]
+    own = order[index]
+    chosen = np.empty(count, np.int64)
+    lcms = np.empty((count, width), np.uint64)
+    n = 0
+    first, first_degree = -1, 0
+    for i in range(count):
+        other = order[i]
+        meets = False
+        for w in range(width):
+            if leads[other, w] & leads[own, w]:
+                meets = True
+        if i == index or not meets:
+            continue
+
+        degree = 0
+        for w in range(width):
+            lcms[n, w] = leads[other, w] | leads[own, w]
+            degree += popcount(lcms[n, w])
+        if first < 0 or _before(lcms, n, degree, first, first_degree):
+            first, first_degree = n, degree
+        chosen[n] = other
+        n += 1
+
+    return chosen[:n].copy(), lcms[:n].copy(), first
+
+
+@njit(cache=True, nogil=True)
+def _pair_after(lcms, at):
+    """The pair that follows pair `at` of a list in the queue's order, -1 after the last.
+
+    :param lcms: The pairs' least common multiples, as a `_Pairs` holds them.
+    :param at: A pair, or -1 for the first pair of all.
+    :return: The place of the next pair.
+    """
+    at_degree = row_degree(lcms, at) if at >= 0 else 0
+    best, best_degree = -1, 0
+    for k in range(lcms.shape[0]):
+        degree = row_degree(lcms, k)
+        if at >= 0 and (k == at or _before(lcms, k, degree, at, at_degree)):
+            continue
+        if best < 0 or _before(lcms, k, degree, best, best_degree):
+            best, best_degree = k, degree
+    return best
+
+
+@njit(cache=True, nogil=True)
+def _pairs_from(lcms, at):
+    """Which pairs of a list are pair `at` or come after it in the queue's order: those not yet popped."""
+    at_degree = row_degree(lcms, at)
+    left = np.empty(lcms.shape[0], np.bool_)
+    for k in range(lcms.shape[0]):
+        left[k] = k == at or not _before(lcms, k, row_degree(lcms, k), at, at_degree)
+    return left
+
+
+# the most monomials a reduction's remainder is held as a bitmap over
+_BITMAP_LIMIT = 1 << 20
+# the monomials are numbered in a multiple of this many variables, so that a
+# store given its variables a few at a time renumbers them, and rebuilds its
+# mirror, once in that many
+_SPAN_STEP = 8
+# `rank_table` of each width asked for; the tables are only read
+_RANK_TABLES: dict[int, np.ndarray] = {}
+
+
+def _rank_table(words: int) -> np.ndarray:
+    """`rank_table` of the variables that `words` words hold, built once."""
+    if words not in _RANK_TABLES:
+        _RANK_TABLES[words] = rank_table(64 * words)
+    return _RANK_TABLES[words]
+# the leading monomials a mirror keeps a product for, and the words its products start with and may grow to
+_MEMO_LEADS = 1 << 16
+_MEMO_WORDS = 1 << 10
+_MEMO_WORDS_LIMIT = 1 << 22
+
+
+class _Mirror:
+    """The basis as `reduce_ranked` takes it.
+
+    The basis elements are held in the order they joined, not the order of
+    the basis, so that a new one is appended and nothing moves: element `i`
+    here is element `i` of the store's `_pool`, and the store's `_serials`
+    lists them in the order of the basis. Their rows lie one after another
+    in `rows`, and their bitmap words (`ranked_words`, over the monomials in
+    `span` variables) in `spots` and `masks`. Row `i` of `layout` says where
+    element `i` is in those, row `i` of `leads` is its leading monomial, and
+    `places[i]` its place in the order of the basis; `buckets` finds an
+    element by its leading monomial (`index_leads`). Every array has spare
+    room, after the `count` elements, the `used` rows and the `words` words.
+
+    `memo`, `memo_spots`, `memo_masks` and `memo_used` are the products
+    `reduce_ranked` keeps between the reductions against this basis.
+    """
+    __slots__ = (
+        "buckets", "count", "layout", "leads", "longest", "masks", "memo", "memo_masks", "memo_spots",
+        "memo_used", "offsets", "places", "rows", "span", "spots", "used", "words",
+    )
+
+    def __init__(self,
+        polys: list[GradedANF],
+        order: np.ndarray,
+        width: int,
+        table: np.ndarray,
+        span: int,
+        offsets: np.ndarray,
+        memo_leads: int
+    ):
+        count = len(polys)
+        room = max(2 * count, 64)
+        ends = np.cumsum([len(poly) for poly in polys], dtype=np.int64)
+        self.count = count
+        self.layout = np.zeros((room, 4), np.int64)
+        self.layout[1:count, 0] = ends[:-1]
+        self.layout[:count, 1] = ends - self.layout[:count, 0]
+        self.used = int(ends[-1]) if polys else 0
+        self.longest = int(self.layout[:count, 1].max()) if polys else 0
+
+        # a polynomial's last row is its leading monomial
+        self.rows = np.empty((max(2 * self.used, 1024), width), np.uint64)
+        self.leads = np.zeros((room, width), np.uint64)
+        if polys:
+            np.concatenate([poly.terms for poly in polys], out=self.rows[:self.used])
+            self.leads[:count] = self.rows[ends - 1]
+
+        self.places = np.zeros(room, np.int64)
+        self.places[order] = np.arange(count)
+        self.buckets = np.empty(1 << (4 * room - 1).bit_length(), np.int64)
+        index_leads(self.buckets, self.leads, self.places, count)
+
+        self.span = span
+        self.offsets = offsets
+        spots, masks, extents = ranked_words(self.rows, self.layout[:count], table, self.offsets, _BITMAP_LIMIT)
+        self.layout[:count, 2:] = extents
+        self.words = spots.shape[0]
+        self.spots = np.empty(max(2 * self.words, 1024), np.int64)
+        self.masks = np.empty(self.spots.shape[0], np.uint64)
+        self.spots[:self.words], self.masks[:self.words] = spots, masks
+        self.memo = np.empty((min(memo_leads, _MEMO_LEADS), 3), np.int64)
+        self.forget()
+
+    def forget(self) -> None:
+        """Start the memo of products empty, for as many leading monomials as it had."""
+        self.memo = np.full(self.memo.shape, -1, np.int64)
+        self.memo_spots = np.empty(_MEMO_WORDS, np.int64)
+        self.memo_masks = np.empty(_MEMO_WORDS, np.uint64)
+        self.memo_used = np.zeros(1, np.int64)
+
+    def remember(self, leads: int) -> None:
+        """Give the memo room for `leads` leading monomials, keeping the products it holds."""
+        memo = np.full((min(leads, _MEMO_LEADS), 3), -1, np.int64)
+        memo[:self.memo.shape[0]] = self.memo
+        self.memo = memo
+
+    def copy(self) -> "_Mirror":
+        """A mirror that can be appended to without changing this one, its memo empty."""
+        other = copy.copy(self)
+        for name in ("buckets", "layout", "leads", "masks", "places", "rows", "spots"):
+            setattr(other, name, getattr(self, name).copy())
+        other.forget()
+        return other
+
+    def reduce(self,
+        poly: GradedANF,
+        order: np.ndarray,
+        table: np.ndarray,
+        unranked: np.ndarray,
+        unranked_count: np.ndarray
+    ) -> GradedANF:
+        """Top-reduce a polynomial of the mirror's width, in its variables, against the basis in `order`."""
+        remainder = GradedANF.from_arrays(*reduce_ranked(
+            poly.terms, poly.starts, self.span, table, self.offsets, unranked, unranked_count,
+            self.rows, self.layout, self.spots, self.masks, self.leads,
+            order, self.places, self.buckets, self.longest, _BITMAP_LIMIT,
+            self.memo, self.memo_spots, self.memo_masks, self.memo_used
+        ))
+
+        # the memo's words double while they fill, and at the limit it starts again
+        used, room = int(self.memo_used[0]), self.memo_spots.shape[0]
+        if 2 * used > room:
+            if room < _MEMO_WORDS_LIMIT:
+                spots, masks = np.empty(2 * room, np.int64), np.empty(2 * room, np.uint64)
+                spots[:used], masks[:used] = self.memo_spots[:used], self.memo_masks[:used]
+                self.memo_spots, self.memo_masks = spots, masks
+            elif 4 * used > 3 * room:
+                self.forget()
+
+        return remainder
+
+    def insert(self,
+        index: int,
+        poly: GradedANF,
+        order: np.ndarray,
+        table: np.ndarray
+    ) -> None:
+        """Take a polynomial as the next element, at place `index` of the basis.
+
+        :param index: Its place in the order of the basis.
+        :type index: int
+        :param poly: The polynomial.
+        :type poly: GradedANF
+        :param order: The elements in the order of the basis, with the new one.
+        :type order: np.ndarray
+        :param table: `rank_table` of the mirror's width.
+        :type table: np.ndarray
+        """
+        count, used, words, new = len(poly), self.used, self.words, self.count
+        if used + count > self.rows.shape[0]:
+            rows = np.empty((2 * (used + count), self.rows.shape[1]), np.uint64)
+            rows[:used] = self.rows[:used]
+            self.rows = rows
+        self.rows[used:used + count] = poly.terms
+        self.used = used + count
+        self.longest = max(self.longest, count)
+
+        spots, masks, _ = ranked_words(
+            poly.terms, np.array([[0, count, 0, 0]], np.int64), table, self.offsets, _BITMAP_LIMIT
+        )
+        added = spots.shape[0]
+        if words + added > self.spots.shape[0]:
+            grown = np.empty(2 * (words + added), np.int64)
+            grown_masks = np.empty(grown.shape[0], np.uint64)
+            grown[:words], grown_masks[:words] = self.spots[:words], self.masks[:words]
+            self.spots, self.masks = grown, grown_masks
+        self.spots[words:words + added], self.masks[words:words + added] = spots, masks
+        self.words = words + added
+
+        # the arrays read by element double when they fill, and the hash table is filled again
+        doubled = new == self.layout.shape[0]
+        if doubled:
+            layout = np.zeros((2 * new, 4), np.int64)
+            leads = np.zeros((2 * new, self.leads.shape[1]), np.uint64)
+            layout[:new], leads[:new] = self.layout, self.leads
+            self.layout, self.leads = layout, leads
+            self.places = np.zeros(2 * new, np.int64)
+            self.buckets = np.empty(1 << (8 * new - 1).bit_length(), np.int64)
+
+        self.layout[new] = (used, count, words, added)
+        self.leads[new] = poly.terms[-1]
+        self.count = new + 1
+        if doubled:
+            self.places[order] = np.arange(new + 1)
+            index_leads(self.buckets, self.leads, self.places, new + 1)
+        else:
+            place_lead(self.buckets, self.leads, self.places, order, index)
+
+
+def _ints(rows: np.ndarray) -> list[int]:
+    """Each row of bitset words as the integer that holds the same bitset."""
+    if rows.shape[1] == 1:
+        return rows[:, 0].tolist()
+    return [int.from_bytes(row.tobytes(), "little") for row in rows]
+
+
+def _mask(poly: GradedANF) -> int:
+    """The variables of a polynomial, as an integer bitset."""
+    if not poly:
+        return 0
+    return int.from_bytes(np.bitwise_or.reduce(poly.terms, axis=0).tobytes(), "little")
 
 
 class GroebnerEqStore(FilteringEqStore):
@@ -183,15 +523,104 @@ class GroebnerEqStore(FilteringEqStore):
         self.num_eqs = 0
 
         self.seen: set[GradedANF] = set()
-        self.queue: list[PQNode] = []
+        self.queue: list[tuple[int, int, int, int, PQNode | _Pairs, int]] = []
+        # the number the next queued node gets
+        self._queued = 0
         self._polys: list[GradedANF] = []
         self._leads: list[int] = []
+        # every element the basis has held since it was last rewritten, as
+        # (polynomial, leading monomial, variables as `_mask` gives them), and
+        # for each basis element its place in that list
+        self._pool: list[tuple[GradedANF, int, int]] = []
+        self._serials = np.zeros(0, np.int64)
+        # the solved variables as `GradedANF.assign` takes them; None while there are none
+        self._assigned: tuple[np.ndarray, np.ndarray] | None = None
+        # how many entries of the queue are lists of pairs
+        self._queued_pairs = 0
         self._width = 1
-        self._basis = None
+        # a bound above every variable seen, a multiple of `_SPAN_STEP`, and
+        # the table that ranks monomials of this width
+        self._span = 0
+        self._table = _rank_table(1)
+        self._number()
+        self._nothing = np.zeros(1, np.uint64)
+        self._basis: _Mirror | None = None
         self._solved_polys: dict[int, GradedANF] = {}
 
         self.unknown_vars = set()
         self.solved_vars = {}
+
+    def __deepcopy__(self, memo: dict) -> "GroebnerEqStore":
+        """A store with containers of its own that shares this one's polynomials and queue nodes, which never change."""
+        fork = copy.copy(self)
+        fork.seen = set(self.seen)
+        fork.queue = list(self.queue)
+        fork._polys = list(self._polys)
+        fork._leads = list(self._leads)
+        fork._pool = list(self._pool)
+        # the kernels write these, and a fork runs on a thread of its own
+        fork._unranked = self._unranked.copy()
+        fork._unranked_count = self._unranked_count.copy()
+        if self._basis is not None:
+            fork._basis = self._basis.copy()
+        fork._solved_polys = dict(self._solved_polys)
+        fork.unknown_vars = set(self.unknown_vars)
+        fork.solved_vars = dict(self.solved_vars)
+        return fork
+
+    def prioritize(self, variables: Collection[int]) -> None:
+        """Move what involves any of some variables to the front of the queue.
+
+        A queued equation or pair that has one of the variables is where a
+        new value for it shows first; the rest of the queue reads the same as
+        before the value was known. What an earlier call moved to the front
+        and has none of these variables goes back.
+
+        :param variables: The variables, usually ones about to be given a value.
+        :type variables: Collection[int]
+        """
+        wanted = 0
+        for variable in variables:
+            wanted |= 1 << variable
+        queue = []
+        for entry in self.queue:
+            node, at = entry[4], entry[5]
+            if type(node) is PQNode:
+                mask = node.mask
+                if mask is None:
+                    mask = node.mask = _mask(node.poly)
+                rank = 0 if mask & wanted else 1
+                if rank != entry[0]:
+                    entry = (rank, entry[1], entry[2], entry[3], node, 0)
+                queue.append(entry)
+                continue
+
+            # a list of pairs: all of it if its own element has one of the variables,
+            # otherwise the pairs left whose other element has one
+            front = back = None
+            if not node.mask & wanted:
+                left = np.flatnonzero(_pairs_from(node.lcms, at))
+                pool = node.pool
+                has = np.array([pool[serial][2] & wanted != 0 for serial in node.serials[left].tolist()], np.bool_)
+                front, back = left[has], left[~has]
+
+            if front is None or front.shape[0] == 0 or back.shape[0] == 0:
+                rank = 0 if front is None or front.shape[0] else 1
+                if rank != entry[0]:
+                    entry = (rank, entry[1], entry[2], entry[3], node, at)
+                queue.append(entry)
+                continue
+
+            for rank, chosen in ((0, front), (1, back)):
+                part = _Pairs(node.poly, node.lead, node.mask, pool, node.serials[chosen], node.lcms[chosen])
+                first = int(_pair_after(part.lcms, -1))
+                lcm = _ints(part.lcms[first:first + 1])[0]
+                queue.append((rank, lcm.bit_count(), lcm, self._queued, part, first))
+                self._queued += 1
+            self._queued_pairs += 1
+
+        heapq.heapify(queue)
+        self.queue = queue
 
     @property
     def equations(self) -> list[BooleanANF]:
@@ -203,18 +632,13 @@ class GroebnerEqStore(FilteringEqStore):
         """The basis' leading monomials, as sets of variables."""
         return [_variables(lead) for lead in self._leads]
 
-    def _mirror(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """The basis as `reduce_by` takes it: rows, offsets and leading monomials, built when first needed."""
+    def _mirror(self) -> _Mirror:
+        """The basis as `reduce_ranked` takes it, built when first needed."""
         if self._basis is None:
-            empty = np.empty((0, self._width), np.uint64)
-            rows = np.concatenate([poly.terms for poly in self._polys] or [empty])
-
-            offsets = np.zeros(len(self._polys) + 1, np.int64)
-            np.cumsum([len(poly) for poly in self._polys], out=offsets[1:])
-
-            leads = np.array([poly.terms[-1] for poly in self._polys], np.uint64).reshape(-1, self._width)
-            self._basis = (rows, offsets, leads)
-
+            self._basis = _Mirror(
+                [member[0] for member in self._pool], self._serials,
+                self._width, self._table, self._span, self._offsets, self._unranked.shape[0]
+            )
         return self._basis
 
     def _widen_to(self, words: int) -> None:
@@ -222,9 +646,18 @@ class GroebnerEqStore(FilteringEqStore):
         if words <= self._width:
             return
         self._width = words
-        self._polys = [poly.widened(words) for poly in self._polys]
+        self._table = _rank_table(words)
+        self._number()
+        self._nothing = np.zeros(words, np.uint64)
+        # lists of pairs keep the pool they were made from, and its polynomials
+        self._pool = [(poly.widened(words), lead, mask) for poly, lead, mask in self._pool]
+        self._polys = [self._pool[serial][0] for serial in self._serials.tolist()]
         self._solved_polys = {v: poly.widened(words) for v, poly in self._solved_polys.items()}
         self._basis = None
+        if self._assigned is not None:
+            zero_mask = sum(1 << v for v, val in self.solved_vars.items() if val == 0)
+            ones_mask = sum(1 << v for v, val in self.solved_vars.items() if val == 1)
+            self._assigned = (_bits(zero_mask, words), _bits(ones_mask, words))
 
     def _insert(self,
         index: int,
@@ -233,26 +666,60 @@ class GroebnerEqStore(FilteringEqStore):
     ) -> None:
         self._leads.insert(index, lead)
         self._polys.insert(index, poly)
+        self._pool.append((poly, lead, _mask(poly)))
+        self._serials = np.concatenate((self._serials[:index], (len(self._pool) - 1,), self._serials[index:]))
         self.num_eqs += 1
 
         if self._basis is not None:
-            # splice the polynomial into the mirror rather than rebuilding it
-            rows, offsets, leads = self._basis
-            at = offsets[index]
+            self._basis.insert(index, poly, self._serials, self._table)
 
-            rows = np.concatenate((rows[:at], poly.terms, rows[at:]))
-            offsets = np.concatenate((offsets[:index + 1], offsets[index:] + len(poly)))
-            leads = np.concatenate((leads[:index], poly.terms[-1:], leads[index:]))
-            self._basis = (rows, offsets, leads)
+    def _number(self) -> None:
+        """Number the monomials in the variables seen, for the kernels that hold polynomials as bitmaps.
 
-    def _words(self) -> int:
-        """The words a bitset needs to hold every variable the store has seen, solved or not."""
-        highest = max(max(self.unknown_vars, default=0), max(self.solved_vars, default=0))
-        return max(1, -(-(highest + 1) // 64))
+        `_offsets` is where each degree begins (`rank_offsets`), and
+        `_unranked` the monomial at each number, of which those kernels have
+        filled in the first `_unranked_count[0]`: they add the numbers they
+        need. It has a row for each monomial of at most the degree `_covered`
+        (`_cover`), and a kernel holds a polynomial as a bitmap only when
+        every monomial up to its degree has a row.
+        """
+        self._offsets = rank_offsets(self._table, self._span)
+        self._covered = -1
+        self._unranked = np.zeros((0, self._width), np.uint64)
+        self._unranked_count = np.zeros(1, np.int64)
+
+    def _cover(self, degree: int) -> None:
+        """Give `_unranked` a row for every monomial of at most `degree`, if a bitmap may hold that many."""
+        if degree <= self._covered:
+            return
+        self._covered = degree
+        if degree > 16:
+            return
+
+        need = int(self._offsets[degree + 1])
+        if self._unranked.shape[0] < need <= _BITMAP_LIMIT:
+            filled = int(self._unranked_count[0])
+            unranked = np.zeros((need, self._width), np.uint64)
+            unranked[:filled] = self._unranked[:filled]
+            self._unranked = unranked
+
+    def _see(self, span: int) -> None:
+        """Count the variables below `span` as seen: the mirror numbers the monomials in those."""
+        if span > self._span:
+            span = -(-span // _SPAN_STEP) * _SPAN_STEP
+            self._span = span
+            self._widen_to(max(1, -(-span // 64)))
+            self._number()
+            self._basis = None
 
     def _reduce(self, poly: GradedANF) -> GradedANF:
-        poly = poly.widened(self._width)
-        return GradedANF.from_arrays(*reduce_by(poly.terms, poly.starts, *self._mirror()))
+        self._cover(poly.starts.shape[0] - 2)
+        mirror = self._mirror()
+        if mirror.memo.shape[0] < min(self._unranked.shape[0], _MEMO_LEADS):
+            mirror.remember(self._unranked.shape[0])
+        return mirror.reduce(
+            poly.widened(self._width), self._serials, self._table, self._unranked, self._unranked_count
+        )
 
     def reduce(self, poly):
         """Top-reduce a polynomial against the basis.
@@ -262,9 +729,14 @@ class GroebnerEqStore(FilteringEqStore):
         :return: The remainder, of the type given.
         :rtype: BooleanANF | GradedANF
         """
-        if isinstance(poly, GradedANF):
-            return self._reduce(poly)
-        return self._reduce(GradedANF.from_anf(poly)).to_anf()
+        graded = poly if isinstance(poly, GradedANF) else GradedANF.from_anf(poly)
+
+        # a polynomial may have variables the store has not seen
+        self._widen_to(graded.words)
+        self._see(_mask(graded).bit_length())
+
+        remainder = self._reduce(graded)
+        return remainder if isinstance(poly, GradedANF) else remainder.to_anf()
 
     def _syzygy(self,
         i: int,
@@ -329,13 +801,26 @@ class GroebnerEqStore(FilteringEqStore):
         prev_unknown = len(self.unknown_vars)
         self.unknown_vars |= variables
         self.num_vars += len(self.unknown_vars) - prev_unknown
-        self._widen_to(self._words())
+        self._see(max(variables, default=-1) + 1)
 
         equation = GradedANF.from_anf(anf).widened(self._width)
 
         if equation and equation not in self.seen:
-            heapq.heappush(self.queue, PQNode(_lead(equation), equation))
+            lead = _lead(equation)
+            heapq.heappush(self.queue, (1, lead.bit_count(), lead, self._queued, PQNode(lead, equation), 0))
+            self._queued += 1
             self.seen.add(equation)
+
+    def _queue_pairs(self,
+        pairs: _Pairs,
+        at: int,
+        rank: int
+    ) -> None:
+        """Queue a list of pairs at its pair `at`, under that pair's least common multiple."""
+        lcm = _ints(pairs.lcms[at:at + 1])[0]
+        heapq.heappush(self.queue, (rank, lcm.bit_count(), lcm, self._queued, pairs, at))
+        self._queued += 1
+        self._queued_pairs += 1
 
     def process_pending(self, *, batch_size=None):
         return self._consume_queue(num=batch_size)
@@ -357,7 +842,60 @@ class GroebnerEqStore(FilteringEqStore):
         # main loop
         consumed = 0
         while self.queue and num:
-            candidate = heapq.heappop(self.queue).poly
+            if self._queued_pairs and not self.unknown_vars:
+                # every variable has a value, and the values satisfy the basis,
+                # so they satisfy every S-polynomial: only the queued equations
+                # can still contradict them
+                self.queue = [entry for entry in self.queue if type(entry[4]) is PQNode]
+                heapq.heapify(self.queue)
+                self._queued_pairs = 0
+                continue
+
+            entry = heapq.heappop(self.queue)
+            node, at = entry[4], entry[5]
+            paired = type(node) is _Pairs
+            if paired:
+                # the list's next pair takes its place in the queue
+                self._queued_pairs -= 1
+                following = int(_pair_after(node.lcms, at))
+                if following >= 0:
+                    self._queue_pairs(node, following, entry[0])
+
+                # the pair's S-polynomial is formed only now
+                first, lead_first = node.poly, node.lead
+                second, lead_second, _ = node.pool[node.serials[at]]
+                candidate = None
+                if first.words == self._width and second.words == self._width:
+                    # with the values found since it was queued, in one call
+                    self._cover((lead_first | lead_second).bit_count())
+                    zeros, ones = self._assigned or (self._nothing, self._nothing)
+                    terms, starts = pair_candidate(
+                        first.terms, second.terms, zeros, ones,
+                        self._span, self._table, self._offsets,
+                        self._unranked, self._unranked_count, _BITMAP_LIMIT
+                    )
+                    if starts[0] >= 0:
+                        candidate = GradedANF.from_arrays(terms, starts)
+
+                if candidate is None:
+                    words = max(first.words, second.words)
+                    candidate = (
+                        first.times_monomial(_bits(lead_second & ~lead_first, words))
+                        + second.times_monomial(_bits(lead_first & ~lead_second, words))
+                    )
+                    if self._assigned is not None and candidate:
+                        candidate = candidate.widened(self._width).assign(*self._assigned)
+            else:
+                # the values found since it was queued
+                candidate = node.poly
+                if self._assigned is not None and candidate:
+                    candidate = candidate.widened(self._width).assign(*self._assigned)
+
+            if paired:
+                if not candidate or candidate in self.seen:
+                    continue
+                self.seen.add(candidate)
+
             num -= 1
             consumed += 1
 
@@ -430,20 +968,11 @@ class GroebnerEqStore(FilteringEqStore):
 
             # compute/add syzygies:
             if insert_idx is not None:
-                count = 0
-                for eq_idx in range(self.num_eqs):
-                    if eq_idx == insert_idx:
-                        continue
-
-                    # coprime lead terms won't lead to good sysygies
-                    if not (self._leads[insert_idx] & self._leads[eq_idx]):
-                        continue
-
-                    s_poly = self._syzygy(insert_idx, eq_idx)
-                    if s_poly and s_poly not in self.seen:
-                        heapq.heappush(self.queue, PQNode(_lead(s_poly), s_poly))
-                        self.seen.add(s_poly)
-                        count += 1
+                chosen, lcms, first = _pairs_with(self._mirror().leads, self._serials, insert_idx)
+                if chosen.shape[0]:
+                    pool = self._pool
+                    pairs = _Pairs(*pool[self._serials[insert_idx]], pool, chosen, lcms)
+                    self._queue_pairs(pairs, int(first), 1)
 
             if progress is not None and progress.shown:
                 progress.update_to(consumed)
@@ -457,28 +986,44 @@ class GroebnerEqStore(FilteringEqStore):
         return consumed
 
     def _simplify(self):
-        seen_set = set()
-        new_eqs = []
-
         zero_mask = sum(1 << v for v, val in self.solved_vars.items() if val == 0)
         ones_mask = sum(1 << v for v, val in self.solved_vars.items() if val == 1)
 
         # REDUCE EQUATIONS: substitute the solved variables' values, in every
         # polynomial of the basis at once
         zeros, ones = _bits(zero_mask, self._width), _bits(ones_mask, self._width)
-        mirror_rows, mirror_offsets, _ = self._mirror()
-        rows, offsets, starts, start_offsets = assign_each(mirror_rows, mirror_offsets, zeros, ones)
-        for i in range(len(self._polys)):
-            new_equation = GradedANF.from_arrays(
-                rows[offsets[i]:offsets[i + 1]],
-                starts[start_offsets[i]:start_offsets[i + 1]]
-            )
-            if new_equation.is_one():
-                raise ValueError("Inconsistent")
+        self._assigned = (zeros, ones)
+        basis_offsets = np.zeros(len(self._polys) + 1, np.int64)
+        np.cumsum([len(poly) for poly in self._polys], out=basis_offsets[1:])
+        empty = np.empty((0, self._width), np.uint64)
+        basis_rows = np.concatenate([poly.terms for poly in self._polys] or [empty])
+        rows, offsets, starts, start_offsets = assign_each_ranked(
+            basis_rows, basis_offsets, zeros, ones, self._span, self._table, self._offsets,
+            self._unranked, self._unranked_count, _BITMAP_LIMIT
+        )
 
-            if new_equation and new_equation not in seen_set:
-                seen_set.add(new_equation)
-                new_eqs.append(new_equation)
+        # a polynomial that is now the constant 1 contradicts the values
+        lengths = np.diff(offsets)
+        units = offsets[:-1][lengths == 1]
+        if units.shape[0] and not rows[units].any(axis=1).all():
+            raise ValueError("Inconsistent")
+
+        # the nonzero ones, each once, in the order they had
+        kept = np.flatnonzero(distinct_each(rows, offsets))
+        bounds, start_bounds = offsets.tolist(), start_offsets.tolist()
+        new_eqs = [
+            GradedANF.from_arrays(rows[bounds[i]:bounds[i + 1]], starts[start_bounds[i]:start_bounds[i + 1]])
+            for i in kept.tolist()
+        ]
+
+        # their leading monomials, and their variables: the union of each one's rows
+        new_leads = _ints(rows[offsets[kept + 1] - 1])
+        nonzero = np.flatnonzero(lengths)
+        if nonzero.shape[0]:
+            unions = np.bitwise_or.reduceat(rows, offsets[nonzero], axis=0)
+            new_masks = _ints(unions[np.searchsorted(nonzero, kept)])
+        else:
+            new_masks = []
 
         # May need to add in a way to filter old eqs!!
         # ADD IN LINEAR EQs:
@@ -486,16 +1031,15 @@ class GroebnerEqStore(FilteringEqStore):
             if v not in self._solved_polys:
                 self._solved_polys[v] = _linear(v, val, self._width)
 
-        prefix = [self._solved_polys[v] for v in self.solved_vars]
-        self._polys = prefix + new_eqs
+        # each solved variable's polynomial comes first: its leading monomial is the variable
+        self._pool = [(self._solved_polys[v], 1 << v, 1 << v) for v in self.solved_vars]
+        self._pool.extend(zip(new_eqs, new_leads, new_masks))
+        self._serials = np.arange(len(self._pool), dtype=np.int64)
+        self._polys = [member[0] for member in self._pool]
+        self._leads = [member[1] for member in self._pool]
         self.num_eqs = len(self._polys)
 
-        # the leading monomials, and a mirror to be rebuilt when next needed
-        self._leads = []
-        for eq in self._polys:
-            lt = _lead(eq)
-            if lt:
-                self._leads.append(lt)
+        # the mirror is rebuilt when next needed
         self._basis = None
 
 

@@ -62,6 +62,17 @@ def popcount(typingctx, word):
     return signature, codegen
 
 
+@intrinsic
+def trailing_zeros(typingctx, word):
+    """The index of the lowest 1 bit of a 64-bit word, 64 for the word 0: one `TZCNT` instruction."""
+    signature = u64(u64)
+
+    def codegen(context, builder, sig, args):
+        return builder.cttz(args[0], ir.Constant(ir.IntType(1), 0))
+
+    return signature, codegen
+
+
 def _bmi2_instruction(name):
     """A numba intrinsic for the BMI2 instruction `name`, of two 64-bit words."""
 
@@ -1294,6 +1305,57 @@ def assign(terms, zeros, ones):
 
 
 @njit(cache=True, nogil=True)
+def distinct_each(rows, offsets):
+    """Which polynomials of a list held as one array are nonzero and equal to none before them.
+
+    :param rows: The polynomials' monomials, as `assign_each` returns them.
+    :param offsets: Polynomial `i` is rows `offsets[i]` to `offsets[i + 1] - 1`.
+    :return: A Boolean for each polynomial.
+    """
+    count, width = offsets.shape[0] - 1, rows.shape[1]
+    keep = np.zeros(count, np.bool_)
+
+    # a table of the polynomials kept, found by a hash of their rows
+    size = 16
+    while size < 2 * count:
+        size *= 2
+    table = np.full(size, -1, np.int64)
+    hashes = np.empty(count, np.uint64)
+
+    for i in range(count):
+        first, last = offsets[i], offsets[i + 1]
+        if first == last:
+            continue
+
+        h = np.uint64(last - first)
+        for r in range(first, last):
+            for w in range(width):
+                h = (h ^ rows[r, w]) * np.uint64(0x9E3779B97F4A7C15)
+                h ^= h >> np.uint64(29)
+        hashes[i] = h
+
+        slot = np.int64(h & np.uint64(size - 1))
+        while True:
+            j = table[slot]
+            if j < 0:
+                table[slot] = i
+                keep[i] = True
+                break
+
+            same = hashes[j] == h and offsets[j + 1] - offsets[j] == last - first
+            if same:
+                for r in range(last - first):
+                    if compare_rows(rows, first + r, rows, offsets[j] + r) != 0:
+                        same = False
+                        break
+            if same:
+                break
+            slot = (slot + 1) & (size - 1)
+
+    return keep
+
+
+@njit(cache=True, nogil=True)
 def assign_each(rows, offsets, zeros, ones):
     """`assign` applied to each of a list of polynomials held as one array.
 
@@ -1443,6 +1505,15 @@ def reduce_by(terms, starts, basis_rows, basis_offsets, leads):
     :param basis_offsets: Reducer `i` is rows `basis_offsets[i]` to `basis_offsets[i + 1] - 1`.
     :param leads: Row `i` is the leading monomial of reducer `i`.
     :return: `(terms, starts)` of the remainder.
+    """
+    return _reduce_merging(
+        terms, starts, basis_rows, basis_offsets[:-1], basis_offsets[1:] - basis_offsets[:-1], leads
+    )
+
+
+@njit(cache=True, nogil=True)
+def _reduce_merging(terms, starts, basis_rows, firsts, counts, leads):
+    """`reduce_by`, with reducer `i` given as the `counts[i]` rows of `basis_rows` from row `firsts[i]`.
 
     The remainder lives in one of two buffers, its rows in graded order with
     each row's degree beside them; each step forms its product in scratch
@@ -1453,8 +1524,8 @@ def reduce_by(terms, starts, basis_rows, basis_offsets, leads):
 
     # the longest reducer, and the degree of each leading monomial
     longest = 0
-    for i in range(basis_offsets.shape[0] - 1):
-        longest = max(longest, basis_offsets[i + 1] - basis_offsets[i])
+    for i in range(counts.shape[0]):
+        longest = max(longest, counts[i])
     lead_degrees = np.empty(leads.shape[0], np.int64)
     for i in range(leads.shape[0]):
         lead_degrees[i] = row_degree(leads, i)
@@ -1492,7 +1563,7 @@ def reduce_by(terms, starts, basis_rows, basis_offsets, leads):
         # the product q g: the rows of g disjoint from q keep their order when
         # ORed with q (see multiply_monomial); the rest are sorted, then merged in
         n_kept = n_met = 0
-        for r in range(basis_offsets[selected], basis_offsets[selected + 1]):
+        for r in range(firsts[selected], firsts[selected] + counts[selected]):
             meets = False
             for w in range(width):
                 if basis_rows[r, w] & quotient[0, w]:
@@ -1534,6 +1605,644 @@ def reduce_by(terms, starts, basis_rows, basis_offsets, leads):
         degrees, spare_degrees = spare_degrees, degrees
 
     return rows[:count].copy(), _starts_of(degrees, count)
+
+
+# a monomial's rank is tabulated up to this degree, and below this value
+_RANKED_DEGREE = 16
+_RANK_SATURATED = 1 << 56
+_ONE = np.uint64(1)
+
+
+def rank_table(variables: int) -> np.ndarray:
+    """The binomial coefficients that rank monomials in up to `variables` variables.
+
+    Entry `[c, i]` is $`\\binom{c}{i}`$ for $`0 \\le c \\le`$ `variables` and
+    $`0 \\le i \\le 17`$, with every value of $`2^{56}`$ or more held as $`2^{56}`$.
+
+    :param variables: The number of variables.
+    :type variables: int
+    :return: The table, as `ranked_words` and `reduce_ranked` take it.
+    :rtype: np.ndarray
+    """
+    table = np.zeros((variables + 1, _RANKED_DEGREE + 2), np.int64)
+    table[:, 0] = 1
+    for c in range(1, variables + 1):
+        table[c, 1:] = np.minimum(table[c - 1, :-1] + table[c - 1, 1:], _RANK_SATURATED)
+    return table
+
+
+def rank_offsets(
+    table: np.ndarray,
+    variables: int
+) -> np.ndarray:
+    """Where each degree's monomials begin when those in `variables` variables are numbered.
+
+    The monomials are numbered in the graded order: by degree, and within a
+    degree by rank (`ranked_words`). Entry `d` is the number of monomials of
+    degree below `d`, $`\\sum_{k < d} \\binom{n}{k}`$ for $`n`$ variables,
+    held as $`2^{56}`$ from that value on.
+
+    :param table: `rank_table` of at least `variables` variables.
+    :type table: np.ndarray
+    :param variables: The number of variables.
+    :type variables: int
+    :return: The 18 offsets, of degrees 0 to 17.
+    :rtype: np.ndarray
+    """
+    # 17 terms of at most 2 ** 56 each: the sums fit 64 bits
+    offsets = np.zeros(_RANKED_DEGREE + 2, np.int64)
+    offsets[1:] = np.minimum(np.cumsum(table[variables, :-1]), _RANK_SATURATED)
+    return offsets
+
+
+@njit(inline="always")
+def _ranked_position(rows, r, quotient, table, offsets):
+    """The number of row `r` of `rows` times the monomial `quotient[0]`, of degree at most 16.
+
+    The monomial $`x_{c_1} \\cdots x_{c_d}`$ with $`c_1 < \\dots < c_d`$ has
+    $`\\sum_{i=1}^{d} \\binom{c_i}{i}`$ monomials of its degree below it as
+    integers: for each $`i`$, those that agree with it above $`c_i`$ and have
+    their $`i`$ lowest variables below $`c_i`$. That count is its rank, and
+    its number is the rank added to where its degree begins.
+    """
+    degree = 0
+    rank = 0
+    for w in range(rows.shape[1]):
+        x = rows[r, w] | quotient[0, w]
+        while x:
+            # the lowest variable left, and the place it has among the monomial's
+            degree += 1
+            rank += table[np.int64(trailing_zeros(x)) + 64 * w, degree]
+            x &= x - _ONE
+    return offsets[degree] + rank
+
+
+@njit(cache=True, nogil=True)
+def ranked_words(rows, layout, table, offsets, limit):
+    """Each polynomial of a list as a bitmap over the numbered monomials, its nonzero words only.
+
+    A polynomial is the set of its monomials' numbers (`rank_offsets`), so a
+    bitmap with one bit a monomial; adding the polynomial to another held the
+    same way is an exclusive or of the words. Only the words with a 1 bit are
+    kept, each with its index in the bitmap.
+
+    :param rows: The polynomials' monomials.
+    :param layout: Row `i` begins `(first, count)`: polynomial `i` is the
+        `count` rows from row `first`, in graded order.
+    :param table: `rank_table` of at least as many variables as the rows have bits.
+    :param offsets: `rank_offsets` of the variables the monomials are numbered in.
+    :param limit: The number of monomials the bitmap covers.
+    :return: `(spots, masks, extents)`: polynomial `i` is the `extents[i, 1]`
+        words from entry `extents[i, 0]`, the word `masks[k]` at index
+        `spots[k]` of the bitmap. A polynomial with a monomial of degree
+        above 16, or numbered `limit` or more, has no words.
+    """
+    total = 0
+    for i in range(layout.shape[0]):
+        total += layout[i, 1]
+    spots, masks = np.empty(total, np.int64), np.empty(total, np.uint64)
+    extents = np.empty((layout.shape[0], 2), np.int64)
+    nothing = np.zeros((1, rows.shape[1]), np.uint64)
+
+    k = 0
+    for i in range(layout.shape[0]):
+        extents[i, 0] = k
+        at = -1
+        for r in range(layout[i, 0], layout[i, 0] + layout[i, 1]):
+            if row_degree(rows, r) > _RANKED_DEGREE:
+                k = -1
+                break
+            position = _ranked_position(rows, r, nothing, table, offsets)
+            if position >= limit:
+                k = -1
+                break
+
+            # the monomials are in order, so those of one word are together
+            if position >> 6 != at:
+                at = position >> 6
+                spots[k] = at
+                masks[k] = 0
+                k += 1
+            masks[k - 1] |= _ONE << np.uint64(position & 63)
+
+        if k < 0:
+            k = extents[i, 0]
+        extents[i, 1] = k - extents[i, 0]
+
+    return spots[:k].copy(), masks[:k].copy(), extents
+
+
+@njit(inline="always")
+def _unrank(position, offsets, table, variables, out, k):
+    """Write the monomial numbered `position` into row `k` of `out`; its degree.
+
+    The highest variable $`c_d`$ of the monomial of rank $`r`$ and degree
+    $`d`$ is the largest $`c`$ with $`\\binom{c}{d} \\le r`$, and the rest is
+    the monomial of rank $`r - \\binom{c_d}{d}`$ and degree $`d - 1`$.
+    """
+    degree = 0
+    while offsets[degree + 1] <= position:
+        degree += 1
+    rank = position - offsets[degree]
+
+    for w in range(out.shape[1]):
+        out[k, w] = 0
+    c = variables - 1
+    for i in range(degree, 0, -1):
+        while table[c, i] > rank:
+            c -= 1
+        out[k, c >> 6] |= _ONE << np.uint64(c & 63)
+        rank -= table[c, i]
+        c -= 1
+    return degree
+
+
+@njit(inline="always")
+def _take_word(bitmap, w, unranked, rows, degrees, k):
+    """Move the monomials of word `w` of a ranked bitmap to rows `k` on, lowest first; the row after them.
+
+    Row `p` of `unranked` is the monomial numbered `p`. The table is only
+    read here: a helper that also filled it in, by a call under a branch,
+    measured 40 ns a monomial where this measures under 1.
+    """
+    x = bitmap[w]
+    bitmap[w] = 0
+    while x:
+        position = w * 64 + np.int64(trailing_zeros(x))
+        degree = 0
+        for v in range(rows.shape[1]):
+            rows[k, v] = unranked[position, v]
+            degree += popcount(rows[k, v])
+        degrees[k] = degree
+        x &= x - _ONE
+        k += 1
+    return k
+
+
+@njit(cache=True, nogil=True)
+def pair_candidate(a, b, zeros, ones, variables, table, offsets, unranked, unranked_count, limit):
+    """The S-polynomial of two polynomials, with variables then set to constants.
+
+    With leading monomials $`l_a`$ and $`l_b`$ the S-polynomial is
+    $`(l_b / l_a) \\, a + (l_a / l_b) \\, b`$, where $`l_b / l_a`$ is the
+    variables of $`l_b`$ not in $`l_a`$: the two products have the leading
+    monomial $`l_a \\vee l_b`$, which cancels. Each product's monomials are
+    assigned as `assign` does and gathered in a bitmap over the numbered
+    monomials (`rank_offsets`), where equal ones cancel.
+
+    :param a: The monomials of the first polynomial, nonzero, in graded order.
+    :param b: Those of the second, of the same width.
+    :param zeros: The bitset of the variables set to 0.
+    :param ones: The bitset of the variables set to 1.
+    :param variables: A bound above every variable of the two polynomials.
+    :param table: `rank_table` of at least `variables` variables.
+    :param offsets: `rank_offsets` of `variables` variables.
+    :param unranked: Row `p` is the monomial numbered `p` in `variables`
+        variables, for the first `unranked_count[0]` numbers; of the
+        polynomials' width, and the bitmap has at most as many bits as it has
+        rows. Written here: the numbers this call needs are added.
+    :param unranked_count: One entry, the number of rows of `unranked` filled
+        in, 0 to begin with. Written here.
+    :param limit: The most bits the bitmap may have.
+    :return: `(terms, starts)` of the result; `starts` is `[-1]`, and nothing
+        was computed, when the monomials up to the degree of
+        $`l_a \\vee l_b`$ number more than `limit` or that degree is above 16.
+    """
+    width = a.shape[1]
+    top_degree = 0
+    for w in range(width):
+        top_degree += popcount(a[a.shape[0] - 1, w] | b[b.shape[0] - 1, w])
+    limit = min(limit, unranked.shape[0])
+    if top_degree > _RANKED_DEGREE or offsets[top_degree + 1] > limit:
+        return a[:0].copy(), np.full(1, -1, np.int64)
+
+    # the monomial at each number the bitmap has
+    for p in range(unranked_count[0], offsets[top_degree + 1]):
+        _unrank(p, offsets, table, variables, unranked, p)
+    unranked_count[0] = max(unranked_count[0], offsets[top_degree + 1])
+
+    bitmap = np.zeros((offsets[top_degree + 1] + 63) >> 6, np.uint64)
+    nothing = np.zeros((1, width), np.uint64)
+    quotient = np.empty((1, width), np.uint64)
+    product = np.empty((1, width), np.uint64)
+    for side in range(2):
+        poly, other = (a, b) if side == 0 else (b, a)
+        for w in range(width):
+            quotient[0, w] = other[other.shape[0] - 1, w] & ~poly[poly.shape[0] - 1, w]
+
+        for r in range(poly.shape[0]):
+            vanishes = False
+            for w in range(width):
+                product[0, w] = poly[r, w] | quotient[0, w]
+                if product[0, w] & zeros[w]:
+                    vanishes = True
+                product[0, w] &= ~ones[w]
+            if not vanishes:
+                at = _ranked_position(product, 0, nothing, table, offsets)
+                bitmap[at >> 6] ^= _ONE << np.uint64(at & 63)
+
+    left = 0
+    for w in range(bitmap.shape[0]):
+        left += popcount(bitmap[w])
+    rows, degrees = np.empty((left, width), np.uint64), np.empty(left, np.int64)
+    k = 0
+    for w in range(bitmap.shape[0]):
+        k = _take_word(bitmap, w, unranked, rows, degrees, k)
+
+    return rows, _starts_of(degrees, left)
+
+
+@njit(cache=True, nogil=True)
+def assign_each_ranked(
+    rows, offsets, zeros, ones, variables, table, rank_starts, unranked, unranked_count, limit
+):
+    """`assign_each`, each polynomial gathered in a bitmap over the numbered monomials.
+
+    An assigned monomial flips the bit at its number (`rank_offsets`), so
+    equal ones cancel, and the polynomial is read back from the words it
+    reached, in order: nothing is sorted but the indices of a few words, and
+    when it reached many, the words between the lowest and the highest are
+    read instead. When the
+    monomials up to the highest degree of the polynomials number more than
+    `limit`, or that degree is above 16, `assign_each` does it.
+
+    :param rows: The polynomials' monomials, as `assign_each` takes them.
+    :param offsets: Polynomial `i` is rows `offsets[i]` to `offsets[i + 1] - 1`.
+    :param zeros: The bitset of the variables set to 0.
+    :param ones: The bitset of the variables set to 1.
+    :param variables: A bound above every variable of the polynomials.
+    :param table: `rank_table` of at least `variables` variables.
+    :param rank_starts: `rank_offsets` of `variables` variables.
+    :param unranked: The monomial at each number, as `pair_candidate` takes it.
+    :param unranked_count: How many of them are filled in, as `pair_candidate` takes it.
+    :param limit: The most bits the bitmap may have.
+    :return: `(rows, offsets, starts, start_offsets)`, as `assign_each` returns them.
+    """
+    count, width = offsets.shape[0] - 1, rows.shape[1]
+
+    # a polynomial's last row is its leading monomial
+    top_degree = 0
+    longest = 0
+    for i in range(count):
+        if offsets[i + 1] > offsets[i]:
+            top_degree = max(top_degree, row_degree(rows, offsets[i + 1] - 1))
+            longest = max(longest, offsets[i + 1] - offsets[i])
+    limit = min(limit, unranked.shape[0])
+    if top_degree > _RANKED_DEGREE or rank_starts[top_degree + 1] > limit:
+        return assign_each(rows, offsets, zeros, ones)
+
+    # the monomial at each number the bitmap has
+    for p in range(unranked_count[0], rank_starts[top_degree + 1]):
+        _unrank(p, rank_starts, table, variables, unranked, p)
+    unranked_count[0] = max(unranked_count[0], rank_starts[top_degree + 1])
+
+    bitmap = np.zeros((rank_starts[top_degree + 1] + 63) >> 6, np.uint64)
+    reached = np.empty(longest, np.int64)
+    nothing = np.zeros((1, width), np.uint64)
+    assigned = np.empty((1, width), np.uint64)
+
+    out_rows, out_degrees = np.empty_like(rows), np.empty(rows.shape[0], np.int64)
+    out_offsets = np.zeros(count + 1, np.int64)
+    all_starts = np.zeros(count * (top_degree + 2), np.int64)
+    start_offsets = np.zeros(count + 1, np.int64)
+
+    k = 0
+    for i in range(count):
+        n_reached = 0
+        for r in range(offsets[i], offsets[i + 1]):
+            vanishes = False
+            for w in range(width):
+                if rows[r, w] & zeros[w]:
+                    vanishes = True
+                assigned[0, w] = rows[r, w] & ~ones[w]
+            if vanishes:
+                continue
+
+            at = _ranked_position(assigned, 0, nothing, table, rank_starts)
+            if bitmap[at >> 6] == 0:
+                reached[n_reached] = at >> 6
+                n_reached += 1
+            bitmap[at >> 6] ^= _ONE << np.uint64(at & 63)
+
+        if n_reached > 32:
+            # every word from the lowest reached to the highest
+            lowest = highest_word = reached[0]
+            for a in range(1, n_reached):
+                lowest = min(lowest, reached[a])
+                highest_word = max(highest_word, reached[a])
+            for w in range(lowest, highest_word + 1):
+                k = _take_word(bitmap, w, unranked, out_rows, out_degrees, k)
+        else:
+            # the words in order; one reached twice is emptied the first time it is taken
+            for a in range(1, n_reached):
+                moved = reached[a]
+                b = a - 1
+                while b >= 0 and reached[b] > moved:
+                    reached[b + 1] = reached[b]
+                    b -= 1
+                reached[b + 1] = moved
+            for a in range(n_reached):
+                k = _take_word(bitmap, reached[a], unranked, out_rows, out_degrees, k)
+        out_offsets[i + 1] = k
+
+        # the degree starts: one for each degree up to the highest, and the end
+        first = out_offsets[i]
+        highest = out_degrees[k - 1] if k > first else -1
+        at = start_offsets[i]
+        for r in range(first, k):
+            all_starts[at + out_degrees[r] + 1] += 1
+        for d in range(highest + 1):
+            all_starts[at + d + 1] += all_starts[at + d]
+        start_offsets[i + 1] = at + highest + 2
+
+    return out_rows[:k], out_offsets, all_starts[:start_offsets[count]], start_offsets
+
+
+@njit(inline="always")
+def _row_hash(rows, r):
+    """A hash of row `r` of `rows`."""
+    h = np.uint64(0x243F6A8885A308D3)
+    for w in range(rows.shape[1]):
+        h = (h ^ rows[r, w]) * np.uint64(0x9E3779B97F4A7C15)
+        h ^= h >> np.uint64(29)
+    return h
+
+
+@njit(cache=True, nogil=True)
+def index_leads(buckets, leads, places, count):
+    """Fill a hash table of leading monomials, each with the first reducer that has it.
+
+    The table is open-addressed: `buckets` holds reducers, or -1, and a
+    leading monomial is found from the bucket of its hash on, up to an empty
+    one. Of the reducers with one leading monomial, the table holds the one
+    earliest in the order of the basis, by `places`.
+
+    :param buckets: The table, of a power of two entries, more than `count`. Written here.
+    :param leads: Row `i` is the leading monomial of reducer `i`.
+    :param places: The place of each reducer in the order of the basis.
+    :param count: The number of reducers.
+    """
+    last = buckets.shape[0] - 1
+    for b in range(buckets.shape[0]):
+        buckets[b] = -1
+
+    for i in range(count):
+        b = np.int64(_row_hash(leads, i) & np.uint64(last))
+        while True:
+            held = buckets[b]
+            if held < 0:
+                buckets[b] = i
+                break
+            if compare_rows(leads, held, leads, i) == 0:
+                if places[i] < places[held]:
+                    buckets[b] = i
+                break
+            b = (b + 1) & last
+
+
+@njit(cache=True, nogil=True)
+def place_lead(buckets, leads, places, order, index):
+    """Enter the reducer that has just taken place `index` of the basis in the tables of its leading monomials.
+
+    :param buckets: The hash table `index_leads` fills. Written here.
+    :param leads: Row `i` is the leading monomial of reducer `i`.
+    :param places: The place of each reducer in the order of the basis.
+        Written here: the reducers from `index` on have moved up by one.
+    :param order: The reducers in the order of the basis, the new one at `index`.
+    :param index: The new reducer's place.
+    """
+    for i in range(index, order.shape[0]):
+        places[order[i]] = i
+
+    new = order[index]
+    last = buckets.shape[0] - 1
+    b = np.int64(_row_hash(leads, new) & np.uint64(last))
+    while True:
+        held = buckets[b]
+        if held < 0:
+            buckets[b] = new
+            break
+        if compare_rows(leads, held, leads, new) == 0:
+            if places[new] < places[held]:
+                buckets[b] = new
+            break
+        b = (b + 1) & last
+
+
+@njit(cache=True, nogil=True)
+def reduce_ranked(
+    terms, starts, variables, table, offsets, unranked, unranked_count,
+    basis_rows, layout, spots, masks, leads, order, places, buckets, longest, limit,
+    memo, memo_spots, memo_masks, memo_used
+):
+    """`reduce_by` with the remainder held as a bitmap over the monomials, one bit a monomial.
+
+    Every monomial of a remainder is at most the polynomial's leading
+    monomial, so of at most its degree $`D`$. Those in `variables` variables
+    are numbered in the graded order (`rank_offsets`), and the remainder is
+    the set of numbers whose bit is 1. The leading monomial is then the
+    highest 1 bit, and adding a multiple $`q g`$ of a reducer is an
+    exclusive or: of the reducer's own words (`ranked_words`) when $`q = 1`$,
+    and otherwise of one bit for each monomial of $`g`$, at the number of its
+    product with $`q`$, two equal products cancelling. A step costs the words
+    or the monomials of the reducer, not the monomials of the remainder. The
+    remainder is the same as `reduce_by`'s, the first reducer whose leading
+    monomial divides being taken at each step.
+
+    That reducer is found without reading every leading monomial: one that
+    divides a monomial of degree $`d`$ is one of its $`2^d`$ divisors, so
+    each divisor is looked up in a hash table of the leading monomials
+    (`index_leads`), and of those found the earliest in the order of the
+    basis is taken. When $`2^d`$ is large against the number of reducers,
+    the leading monomials are read in order instead.
+
+    The leading monomial and the reducer determine the product $`q g`$, so a
+    product is kept, as words, under its leading monomial's number, and a
+    later step with the same leading monomial and reducer adds those words.
+    The memo belongs to one list of reducers, whose rows never change: a
+    reducer is known in it by its first row.
+
+    When the monomials of degree at most $`D`$ number more than `limit`, or
+    $`D`$ is above 16, the reduction is done by merging, as `reduce_by` does it.
+
+    :param terms: The polynomial's monomials; every array has the same width.
+    :param starts: The polynomial's degree starts.
+    :param variables: A bound above every variable of the polynomial and the reducers.
+    :param table: `rank_table` of at least `variables` variables.
+    :param offsets: `rank_offsets` of `variables` variables.
+    :param unranked: The monomial at each number, as `pair_candidate` takes it.
+    :param unranked_count: How many of them are filled in, as `pair_candidate` takes it.
+    :param basis_rows: The reducers' monomials.
+    :param layout: Row `i` is `(first, count, first word, words)`: reducer `i`
+        is the `count` rows of `basis_rows` from row `first`, in graded order,
+        and the `words` entries of `spots` and `masks` from entry `first word`.
+        The reducers are numbered as they are held, which need not be the
+        order of the basis; arrays read by reducer may have spare rows.
+    :param spots: `ranked_words` of the reducers, with this `limit`: the index of each word.
+    :param masks: The words.
+    :param leads: Row `i` is the leading monomial of reducer `i`.
+    :param order: The reducers in the order of the basis: the first that divides is taken.
+    :param places: The place of each reducer in `order`.
+    :param buckets: `index_leads` of the leading monomials.
+    :param longest: The most monomials a reducer has.
+    :param limit: The most bits the bitmap may have.
+    :param memo: Row `p` is `(first row, first word, words)` of the product kept
+        for the leading monomial numbered `p`: of the reducer at that first
+        row, the `words` entries of `memo_spots` and `memo_masks` from entry
+        `first word`; a first row of -1 for none. Written here.
+    :param memo_spots: The index of each word of the products kept; written here.
+    :param memo_masks: The words; written here.
+    :param memo_used: One entry, the number of words kept so far; written here.
+        No product is added once the two arrays are full.
+    :return: `(terms, starts)` of the remainder.
+    """
+    count, width = terms.shape
+    top_degree = starts.shape[0] - 2
+    limit = min(limit, unranked.shape[0])
+    if top_degree > _RANKED_DEGREE or offsets[top_degree + 1] > limit:
+        # by merging, on the reducers in the order of the basis
+        firsts, counts = np.empty(order.shape[0], np.int64), np.empty(order.shape[0], np.int64)
+        ordered = np.empty((order.shape[0], width), np.uint64)
+        for i in range(order.shape[0]):
+            firsts[i], counts[i] = layout[order[i], 0], layout[order[i], 1]
+            copy_row(ordered, i, leads, order[i])
+        return _reduce_merging(terms, starts, basis_rows, firsts, counts, ordered)
+
+    # the monomial at each number the bitmap has
+    for p in range(unranked_count[0], offsets[top_degree + 1]):
+        _unrank(p, offsets, table, variables, unranked, p)
+    unranked_count[0] = max(unranked_count[0], offsets[top_degree + 1])
+
+    bitmap = np.zeros((offsets[top_degree + 1] + 63) >> 6, np.uint64)
+    nothing = np.zeros((1, width), np.uint64)
+    for i in range(count):
+        position = _ranked_position(terms, i, nothing, table, offsets)
+        bitmap[position >> 6] ^= _ONE << np.uint64(position & 63)
+
+    # a product is formed here, with the words it has reached, before it is added
+    scratch = np.zeros(bitmap.shape[0], np.uint64)
+    reached = np.empty(longest, np.int64)
+
+    # a divisor of the leading monomial, and where each of its variables is
+    divisor = np.empty((1, width), np.uint64)
+    in_word, as_bit = np.empty(_RANKED_DEGREE, np.int64), np.empty(_RANKED_DEGREE, np.uint64)
+    last_bucket = buckets.shape[0] - 1
+
+    top = np.empty((1, width), np.uint64)
+    quotient = np.empty((1, width), np.uint64)
+    word = bitmap.shape[0] - 1
+    while True:
+        # the leading monomial: the highest bit left, at or below the last one
+        while word >= 0 and bitmap[word] == 0:
+            word -= 1
+        if word < 0:
+            break
+        x = bitmap[word]
+        x |= x >> np.uint64(1)
+        x |= x >> np.uint64(2)
+        x |= x >> np.uint64(4)
+        x |= x >> np.uint64(8)
+        x |= x >> np.uint64(16)
+        x |= x >> np.uint64(32)
+        position = word * 64 + np.int64(popcount(x)) - 1
+        if position == 0:
+            break
+        degree = 0
+        for w in range(width):
+            top[0, w] = unranked[position, w]
+            degree += popcount(top[0, w])
+
+        # the first reducer, in the order of the basis, whose leading monomial divides it
+        selected = -1
+        if (1 << degree) * 8 <= order.shape[0]:
+            n_variables = 0
+            for w in range(width):
+                divisor[0, w] = 0
+                x = top[0, w]
+                while x:
+                    in_word[n_variables] = w
+                    as_bit[n_variables] = x & (~x + _ONE)
+                    x &= x - _ONE
+                    n_variables += 1
+
+            # every divisor, each one variable from the last: the divisor 1
+            # first, then step `g` changes the variable that is the lowest 1
+            # bit of `g` (a Gray code)
+            for g in range(1 << degree):
+                if g:
+                    changed = np.int64(trailing_zeros(np.uint64(g)))
+                    divisor[0, in_word[changed]] ^= as_bit[changed]
+
+                b = np.int64(_row_hash(divisor, 0) & np.uint64(last_bucket))
+                while True:
+                    held = buckets[b]
+                    if held < 0:
+                        break
+                    if compare_rows(leads, held, divisor, 0) == 0:
+                        if selected < 0 or places[held] < places[selected]:
+                            selected = held
+                        break
+                    b = (b + 1) & last_bucket
+        else:
+            for i in range(order.shape[0]):
+                if divides(leads, order[i], top, 0):
+                    selected = order[i]
+                    break
+        if selected < 0:
+            break
+
+        whole = True
+        for w in range(width):
+            quotient[0, w] = top[0, w] & ~leads[selected, w]
+            if quotient[0, w]:
+                whole = False
+
+        if whole:
+            # the reducer itself, a word at a time
+            for k in range(layout[selected, 2], layout[selected, 2] + layout[selected, 3]):
+                bitmap[spots[k]] ^= masks[k]
+        elif position < memo.shape[0] and memo[position, 0] == layout[selected, 0]:
+            # a product formed before
+            for k in range(memo[position, 1], memo[position, 1] + memo[position, 2]):
+                bitmap[memo_spots[k]] ^= memo_masks[k]
+        else:
+            n_reached = 0
+            for r in range(layout[selected, 0], layout[selected, 0] + layout[selected, 1]):
+                at = _ranked_position(basis_rows, r, quotient, table, offsets)
+                if scratch[at >> 6] == 0:
+                    reached[n_reached] = at >> 6
+                    n_reached += 1
+                scratch[at >> 6] ^= _ONE << np.uint64(at & 63)
+
+            # a word reached twice was emptied the first time
+            used = memo_used[0]
+            keep = position < memo.shape[0] and used + n_reached <= memo_spots.shape[0]
+            for k in range(n_reached):
+                flips = scratch[reached[k]]
+                if flips:
+                    bitmap[reached[k]] ^= flips
+                    scratch[reached[k]] = 0
+                    if keep:
+                        memo_spots[used] = reached[k]
+                        memo_masks[used] = flips
+                        used += 1
+            if keep:
+                memo[position, 0] = layout[selected, 0]
+                memo[position, 1] = memo_used[0]
+                memo[position, 2] = used - memo_used[0]
+                memo_used[0] = used
+
+    # the remainder's monomials, lowest first
+    left = 0
+    for w in range(word + 1):
+        left += popcount(bitmap[w])
+    rows, degrees = np.empty((left, width), np.uint64), np.empty(left, np.int64)
+
+    k = 0
+    for w in range(word + 1):
+        k = _take_word(bitmap, w, unranked, rows, degrees, k)
+
+    return rows, _starts_of(degrees, left)
 
 
 # ── Index spaces ─────────────────────────────────────────────────────────────

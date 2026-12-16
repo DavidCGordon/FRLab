@@ -148,8 +148,8 @@ def test_split_loop_runs_during_a_real_attack(monkeypatch):
     calls = []
     original = split_grob._split
 
-    def counting_split(grob_store):
-        result = original(grob_store)
+    def counting_split(grob_store, queued=frozenset()):
+        result = original(grob_store, queued)
         calls.append(result)
         return result
 
