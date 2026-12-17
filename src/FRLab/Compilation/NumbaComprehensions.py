@@ -71,6 +71,15 @@ Python 3.14 and later compile `any(<genexpr>)` (and `all`, `tuple`, `list`,
 and the call on the other. Both compute the same value; numba mistranslates
 the inlined branch, so the fusion keeps the call.
 
+Python before 3.15 makes the iterator a generator expression loops over
+before it calls the generator, `genexpr(iter(xs))`, and the generator loops
+over its parameter as it is; 3.15 calls `genexpr(xs)` and the generator
+calls `iter` itself, at its loop; 3.13 does both. Where `xs` is itself a
+generator expression, the `getiter` at the call stands apart from the loop
+that the outer generator's body brings once it is inlined; the fusion moves
+it to that loop, or drops it where the loop has its own
+(`_moved_to_its_loop`), and then reads the three forms alike.
+
 docs/architecture/compilation/compilation-design/User Code in Numba.md has
 the measurements, and Alternatives and Deferred Work.md beside it the
 designs that replaced functions inside numba, which were removed.
@@ -631,6 +640,71 @@ def _loop_started_at(
     return head, item, kept, body[-1].truebr, body[-1].falsebr
 
 
+def _moved_to_its_loop(
+    func_ir: ir.FunctionIR,
+    start: ir.Assign
+) -> bool:
+    """Move the `getiter` `start` to where the loop over its iterator starts.
+
+    Python before 3.15 makes the iterator of a generator expression's
+    argument before it calls the generator, `genexpr(iter(xs))`, and the
+    generator loops over the parameter it is given; 3.15 passes `xs`, and
+    the generator calls `iter` at its loop. Where `xs` is a generator
+    expression, the `getiter` of the earlier form stands at the call, and
+    once the outer generator is inlined its parameter is a copy of the
+    iterator, with whatever comes before the loop between the two. The
+    `getiter` is put in place of the last copy, which is where the loop
+    starts, as 3.15 writes it. `iter` of a generator is that generator, so
+    where it is called changes nothing, and neither does calling it twice:
+    3.13 calls it in both places, and there the `getiter` at the call is
+    made a copy of the generator, which leaves the one at the loop.
+
+    :param func_ir: The function, changed in place.
+    :type func_ir: ir.FunctionIR
+    :param start: The `getiter`, of a generator expression.
+    :type start: ir.Assign
+    :return: Whether it was moved or made a copy: it is when the iterator
+        reaches an `iternext` or another `getiter` through copies alone,
+        each assigned once and read once.
+    :rtype: bool
+    """
+    counts = _read_counts(func_ir)
+    copies: list[ir.Assign] = []
+    name = start.target.name
+    while True:
+        if counts.get(name, 0) != 1 or len(func_ir._definitions.get(name, [])) != 1:
+            return False
+        reader = next(
+            stmt for block in func_ir.blocks.values() for stmt in block.body
+            if any(var.name == name for var in _read_by(stmt))
+        )
+        if not (isinstance(reader, ir.Assign) and isinstance(reader.value, ir.Var)):
+            break
+        copies.append(reader)
+        name = reader.target.name
+
+    # the loop has a `getiter` of its own (Python 3.13): this one is a copy
+    if isinstance(reader, ir.Assign) and _is_op(reader.value, "getiter"):
+        start.value = start.value.value
+        func_ir._definitions = build_definitions(func_ir.blocks)
+        return True
+
+    if not copies or not (isinstance(reader, ir.Assign) and _is_op(reader.value, "iternext")):
+        return False
+
+    # the `getiter` in place of the last copy; it and the other copies removed
+    last = copies[-1]
+    removed = [start, *copies[:-1]]
+    for block in func_ir.blocks.values():
+        block.body = [
+            ir.Assign(ir.Expr.getiter(start.value.value, last.loc), last.target, last.loc) if stmt is last
+            else stmt
+            for stmt in block.body
+            if not any(stmt is gone for gone in removed)
+        ]
+    return True
+
+
 def _fuse_loop(func_ir: ir.FunctionIR) -> bool:
     """Fuse one `for` loop over a generator expression with the generator."""
     for block in list(func_ir.blocks.values()):
@@ -643,6 +717,10 @@ def _fuse_loop(func_ir: ir.FunctionIR) -> bool:
                 continue
             loop = _loop_started_at(func_ir, block, i)
             if loop is None:
+                # made apart from its loop (Python before 3.15): moved there,
+                # or left to the loop's own, to be fused on the next round
+                if _moved_to_its_loop(func_ir, stmt):
+                    return True
                 continue
 
             _fuse(func_ir, block, stmt, found, loop)

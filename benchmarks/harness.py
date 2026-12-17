@@ -39,6 +39,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import metadata
+from multiprocessing import connection
 from pathlib import Path
 
 # the format of a results file: raise it when a field changes meaning, so that
@@ -215,12 +216,12 @@ def _limited_child(
     The setup function is found by its module and name, which a fresh process
     can import, and called with the arguments its partial holds.
     """
-    import logging
-
-    import FRLab
-    FRLab.logging.level = logging.WARNING
-
     try:
+        import logging
+
+        import FRLab
+        FRLab.logging.level = logging.WARNING
+
         start = time.perf_counter()
         run = getattr(importlib.import_module(module), function)(*args, **kwargs)
         conn.send(("ready", time.perf_counter() - start))
@@ -256,19 +257,42 @@ class _Limited:
 
         self.process = self.context.Process(target=_limited_child, args=args, daemon=True)
         self.process.start()
+        return self._answer(None)
 
-        kind, value = self.conn.recv()
+    def _answer(self, timeout: float | None) -> float | None:
+        """The time the child sends, or None if it sends nothing within `timeout` seconds.
+
+        The child's exit is waited for as well as its answer: one that dies
+        without an answer (a crash in compiled code) leaves the pipe open
+        while this process still holds the child's end of it, and waiting on
+        the pipe alone would then never return.
+
+        :raises RuntimeError: If the child reports an error, or exits without an answer.
+        """
+        if not connection.wait([self.conn, self.process.sentinel], timeout):
+            return None
+
+        # a child that has answered and then exited is read first; one that
+        # has not leaves the pipe empty, or broken once its end is closed
+        try:
+            kind, value = self.conn.recv() if self.conn.poll() else ("exited", None)
+        except (EOFError, OSError):
+            kind, value = "exited", None
+
+        if kind == "exited":
+            self.process.join()
+            raise RuntimeError(
+                f"the process of benchmark {self.bench.name} exited with code "
+                f"{self.process.exitcode} before it answered")
         if kind == "error":
             raise RuntimeError(value)
         return value
 
     def call(self) -> tuple[float, bool]:
         self.conn.send("call")
-        if self.conn.poll(self.bench.limit):
-            kind, value = self.conn.recv()
-            if kind == "error":
-                raise RuntimeError(value)
-            return value, False
+        elapsed = self._answer(self.bench.limit)
+        if elapsed is not None:
+            return elapsed, False
 
         # past the limit: stop the child and set up a fresh one for the next call
         self.process.kill()

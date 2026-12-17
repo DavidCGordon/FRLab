@@ -3009,7 +3009,7 @@ class GradedANF:
 
     @classmethod
     def from_anf(cls,
-        anf: BooleanANF,
+        anf: "BooleanANF",
         variables: Variables | None = None
     ) -> Self:
         """The same polynomial as a `BooleanANF`.
@@ -3044,7 +3044,7 @@ class GradedANF:
         indexed = [[variables.index(v) for v in term] for term in anf.terms]
         return cls(indexed, variables.words)
 
-    def to_anf(self, variables: Variables | None = None) -> BooleanANF:
+    def to_anf(self, variables: Variables | None = None) -> "BooleanANF":
         """The same polynomial as a `BooleanANF`.
 
         :param variables: The map whose names to use; None for the indices themselves.

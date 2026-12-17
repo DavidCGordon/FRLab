@@ -578,8 +578,15 @@ On Python 3.14 and later the interpreter itself inlines `any`, `all`,
 `any(<genexpr>)` as a test, `any is <the builtin>`, with the loop on one
 branch and the call on the other. numba mistranslates the inlined branch, so
 the fusion resolves the test to the branch with the call, which computes the
-same value, and treats it as on earlier versions. The suite has run on
-Python 3.15 only; the 3.12 to 3.14 jobs of CI are the first run on those.
+same value, and treats it as on earlier versions.
+
+Where the iterator of a generator expression `(... for x in xs)` is made also
+depends on the version. Python 3.12 and 3.14 call `iter(xs)` before they call
+the generator, 3.15 calls it inside the generator, at its loop, and 3.13 does
+both. It matters where `xs` is itself a generator expression, whose `iter`
+then stands apart from the loop it is to be fused with. `iter` of a generator
+is that generator, so the fusion moves the outer call to the loop, or drops
+it where the loop makes its own, and reads the three forms alike.
 
 **What it costs.** Nothing beyond the hand-written loop. For 10,000,000
 states (2026-12-13):

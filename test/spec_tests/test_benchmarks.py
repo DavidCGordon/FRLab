@@ -8,6 +8,7 @@ fails that run, which says which, and is fixed in a hotfix.
 """
 import functools
 import json
+import os
 import re
 import subprocess
 import sys
@@ -26,6 +27,16 @@ def _sleeping(seconds: float):
     calls run in a child process that imports this module to find it."""
     def run():
         time.sleep(seconds)
+    return run
+
+
+def _exiting(when: str):
+    """A benchmark setup whose process exits with code 3, in the setup or in a call."""
+    def run():
+        os._exit(3)
+
+    if when == "setup":
+        run()
     return run
 
 
@@ -99,6 +110,16 @@ def test_a_call_past_its_benchmark_s_limit_is_stopped_and_counted_at_the_limit()
     assert result["first_limited"] is False
     assert result["limited"] == 0
     assert 0.01 <= result["median_s"] < 5.0
+
+
+@pytest.mark.parametrize("when", ["setup", "call"])
+def test_a_limited_benchmark_whose_process_dies_fails_and_is_not_waited_for(when):
+    # The process ends without a word, as a crash in compiled code ends one. It
+    # is an error at once: not a wait without end, and not a call counted at
+    # the limit, which is far longer than this test may take.
+    bench = harness.Benchmark("test.dies", "test", "Exits.", functools.partial(_exiting, when), limit=600.0)
+    with pytest.raises(RuntimeError, match="test.dies exited with code 3"):
+        harness.measure(bench, budget=0.0, min_reps=1)
 
 
 def test_a_benchmark_s_process_limit_leaves_room_for_its_repetitions():
