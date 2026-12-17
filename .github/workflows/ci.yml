@@ -4,10 +4,11 @@ name: CI
 # manual run shows the branch's name.
 run-name: "CI: ${{ github.event.pull_request && (github.head_ref == 'main' && github.event.pull_request.title || format('{0} -> {1}', github.head_ref, github.base_ref)) || github.ref_name }}"
 
-# Every check on a PR, in one run: first the branch policy, then the code
-# checks (tests, type-check and lint, docs build, package), which wait for it.
-# A PR the policy rejects fails within a minute, and its code is never built
-# or run. See docs/contributing/CI Checks.md.
+# Every check on a PR, in one run: first the branch policy, then the tests,
+# then the other code checks (type-check and lint, docs build, package). Each
+# step waits for the one before to pass: a PR the policy rejects fails within a
+# minute, and its code is never built or run, and where a test fails on any
+# Python, nothing after the tests runs. See docs/contributing/CI Checks.md.
 #
 # The trigger is pull_request_target, so this file, and the tooling the policy
 # job runs, are always the copies on main, the default branch: a PR cannot
@@ -235,14 +236,11 @@ jobs:
   # with no source change and the signal would be worthless.
   quality:
     name: type-check and lint (advisory)
-    # On a PR, the policy must pass and, for a fork, a maintainer approve.
-    # On a manual run, both are skipped.
-    needs: [policy, approval]
-    if: >-
-      !cancelled()
-      && (needs.policy.result == 'success'
-          || (github.event_name != 'pull_request_target' && needs.policy.result == 'skipped'))
-      && (needs.approval.result == 'success' || needs.approval.result == 'skipped')
+    # Only once the tests have passed on every Python, and so only after the
+    # policy and any approval the tests waited for. !cancelled() is needed: a
+    # skipped approval, which is usual, would otherwise skip this job too.
+    needs: test
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -313,14 +311,11 @@ jobs:
   # which every PR needs (see "Documentation site" in the policy doc).
   docs:
     name: docs-build
-    # On a PR, the policy must pass and, for a fork, a maintainer approve.
-    # On a manual run, both are skipped.
-    needs: [policy, approval]
-    if: >-
-      !cancelled()
-      && (needs.policy.result == 'success'
-          || (github.event_name != 'pull_request_target' && needs.policy.result == 'skipped'))
-      && (needs.approval.result == 'success' || needs.approval.result == 'skipped')
+    # Only once the tests have passed on every Python, and so only after the
+    # policy and any approval the tests waited for. !cancelled() is needed: a
+    # skipped approval, which is usual, would otherwise skip this job too.
+    needs: test
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -364,14 +359,11 @@ jobs:
   # tests-passed, which every PR needs.
   package:
     name: package
-    # On a PR, the policy must pass and, for a fork, a maintainer approve.
-    # On a manual run, both are skipped.
-    needs: [policy, approval]
-    if: >-
-      !cancelled()
-      && (needs.policy.result == 'success'
-          || (github.event_name != 'pull_request_target' && needs.policy.result == 'skipped'))
-      && (needs.approval.result == 'success' || needs.approval.result == 'skipped')
+    # Only once the tests have passed on every Python, and so only after the
+    # policy and any approval the tests waited for. !cancelled() is needed: a
+    # skipped approval, which is usual, would otherwise skip this job too.
+    needs: test
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
     permissions:
       contents: read
     runs-on: ubuntu-latest

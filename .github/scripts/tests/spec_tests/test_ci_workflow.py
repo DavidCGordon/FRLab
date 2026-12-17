@@ -106,13 +106,33 @@ def test_ci_names_no_secret():
     assert not [line for line in _code(CI) if "secrets." in line or "secrets[" in line]
 
 
-def test_every_ci_job_that_checks_out_a_pr_waits_for_the_policy_and_a_maintainer():
+def test_a_pr_s_code_runs_after_the_policy_and_a_maintainer_and_the_tests_come_first():
+    # The tests wait for the policy and, for a fork, a maintainer. Every other
+    # job that runs the PR's code waits for the tests to pass on every Python,
+    # and so for the policy and the maintainer too: where a test fails,
+    # nothing else is built.
     jobs = _jobs(CI)
-    running = [name for name, job in jobs.items() if any("allow-unsafe-pr-checkout: true" in line for line in job)]
-    assert running
-    for name in running:
-        assert "    needs: [policy, approval]" in jobs[name], name
+    running = {name for name, job in jobs.items() if any("allow-unsafe-pr-checkout: true" in line for line in job)}
+    assert running == {"test", "quality", "docs", "package"}
+    assert "    needs: [policy, approval]" in jobs["test"]
     assert "    environment: external-pr" in jobs["approval"]
+    for name in running - {"test"}:
+        assert "    needs: test" in jobs[name], name
+        assert "    if: ${{ !cancelled() && needs.test.result == 'success' }}" in jobs[name], name
+
+
+def test_tests_passed_runs_and_fails_when_a_check_before_it_did_not_pass():
+    # GitHub counts a skipped required check as passed. Where the tests fail,
+    # docs and package are skipped, so the gate must run whatever they did,
+    # and accept nothing but success from each.
+    gate = _jobs(CI)["gate"]
+    assert "    needs: [policy, test, docs, package]" in gate
+    assert "    if: ${{ !cancelled() && needs.policy.result != 'failure' }}" in gate
+    text = "\n".join(gate)
+    for name in ("test", "docs", "package"):
+        assert f"${{{{ needs.{name}.result }}}}" in text, name
+    assert 'for result in "$TESTS" "$DOCS" "$PACKAGE"; do' in text
+    assert 'if [ "$result" != "success" ]; then' in text
 
 
 def test_every_ci_job_s_token_can_only_read_but_the_policy_s_checks():
