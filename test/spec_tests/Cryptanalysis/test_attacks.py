@@ -27,8 +27,6 @@ from FRLab.BooleanLogic.ChainingGeneration.Templates import arman_template
 from FRLab.FeedbackFunctions import CMPR, MPR
 from FRLab.FeedbackRegister import FeedbackRegister
 
-from FRLab.Tools.RegisterSynthesis.lfsrSynthesis import berlekamp_massey
-
 from FRLab.Cryptanalysis.Attacks import fast_algebraic_attack
 from FRLab.Cryptanalysis.Attacks.fast_algebraic_attack import FAA_offline, FAA_online
 from FRLab.Cryptanalysis.Attacks.naive_algebraic_attack import NAA_offline, NAA_online
@@ -247,10 +245,15 @@ def test_faa_recovers_with_a_true_annihilator(use_profiles):
 # phase therefore checks the relation against further random states.
 
 @pytest.mark.slow
-@pytest.mark.parametrize(("chain_seed", "use_profiles", "random_seed"), [(2, True, 23), (5, False, 1)],
-                         ids=["profile-path", "dynamic-path"])
-def test_faa_recovers_the_state_when_its_first_random_state_is_on_a_short_cycle(chain_seed, use_profiles,
-                                                                                 random_seed):
+@pytest.mark.parametrize(
+    ("chain_seed", "use_profiles", "random_seed"), [(2, True, 23), (5, False, 1)],
+    ids=["profile-path", "dynamic-path"]
+)
+def test_faa_recovers_the_state_when_its_first_random_state_is_on_a_short_cycle(
+    chain_seed,
+    use_profiles,
+    random_seed
+):
     """With random seeded as below, the first state FAA fits its relation to
     is on a 127-cycle, whose sequence's relation the target's sequence breaks.
     The relation the offline phase keeps must hold for the target anyway."""
@@ -260,6 +263,7 @@ def test_faa_recovers_the_state_when_its_first_random_state_is_on_a_short_cycle(
     cmpr.generate_chaining(template=arman_template(max_and=2))
     output_fn = XOR(AND(VAR(0), VAR(1)), VAR(2))
     g, h = VAR(0), AND(output_fn, VAR(0)).translate_ANF()
+
     # The premise: the offline phase's first random draw is this state, on a
     # cycle shorter than the 889 of the register's long cycle.
     random.seed(random_seed)
@@ -270,6 +274,7 @@ def test_faa_recovers_the_state_when_its_first_random_state_is_on_a_short_cycle(
     attack_data = FAA_offline(cmpr, g, h, 0, 4, _TIME_LIMIT, **_offline_path(cmpr, use_profiles))
     # The full relation: 189 or 190 long, not the 99 or 100 of a short cycle.
     assert len(attack_data.linear_relation) >= 189
+
     keystream = _keystream(cmpr, output_fn, attack_data.keystream_needed)
     recovered = FAA_online(cmpr, output_fn, keystream, attack_data)
 
@@ -277,75 +282,88 @@ def test_faa_recovers_the_state_when_its_first_random_state_is_on_a_short_cycle(
     assert list(np.asarray(recovered).ravel()) == _secret_state(cmpr)
 
 
-def test_a_relation_some_state_breaks_is_combined_with_that_state_s():
-    # Every state but the first gives the alternating sequence 0101..., whose
-    # relation is s_n = s_(n-2), 1 + x^2; the first gives the constant
-    # sequence, whose relation 1 + x the alternating one breaks. Their LCM is
-    # 1 + x^2 = (1 + x)^2, which both satisfy.
+def test_a_relation_below_the_bound_is_the_joint_one_of_many_states():
+    # The first state drawn gives the constant sequence 111..., relation 1 + x
+    # (length 1), below the bound of 2; every other state gives the
+    # alternating 0101..., relation 1 + x^2. The relation kept is the one all
+    # RELATION_STATES sequences satisfy: lcm(1 + x, 1 + x^2) = 1 + x^2.
     random.seed(0)
-    draws = []
+    calls = []
 
-    def fit(state):
-        draws.append(state)
-        return (1, np.array([1, 1], dtype=np.uint8)) if len(draws) == 1 else (2, np.array([1, 0, 1], dtype=np.uint8))
+    def sequences(states, count):
+        calls.append(len(states))
+        rows = np.array([[i % 2 for i in range(count)]] * len(states), dtype=np.uint8)
+        rows[0] = 1
+        return rows
 
-    def sample(state, count):
-        return [i % 2 for i in range(count)]
+    complexity, relation = fast_algebraic_attack._linear_relation(10, sequences, bound=2)
 
-    complexity, relation = fast_algebraic_attack._linear_relation(10, fit, sample)
-
+    assert calls == [1, fast_algebraic_attack.RELATION_STATES]
     assert complexity == 2
     assert list(relation) == [1, 0, 1]
 
 
-def test_a_relation_that_keeps_changing_is_refused_after_the_last_state():
-    # Every state's sequence is fresh random bits, which no short relation
-    # fits, so the checks never pass.
-    rng = random.Random(3)
-    random.seed(3)
-
-    def fit(state):
-        return berlekamp_massey(sample(state, 64))
-
-    def sample(state, count):
-        return [rng.randint(0, 1) for _ in range(count)]
-
-    with pytest.raises(RuntimeError, match="random states"):
-        fast_algebraic_attack._linear_relation(10, fit, sample)
-
-
-def test_a_relation_at_the_profile_s_bound_is_kept_without_a_check():
+def test_a_relation_at_the_profile_s_bound_is_kept_from_one_state():
     # No state's sequence has a larger linear complexity than the profile's
     # bound, and a relation that reaches it is the minimal polynomial every
     # state's sequence satisfies ("Checking the relation" in Algebraic
-    # Attacks.md), so no further state is drawn or sampled.
+    # Attacks.md), so no further state is drawn.
     random.seed(4)
-    sampled = []
+    calls = []
 
-    def sample(state, count):
-        sampled.append(state)
-        return [0] * count
+    def sequences(states, count):
+        calls.append(len(states))
+        # s_n = s_(n-3) + s_(n-5), connection polynomial 1 + x^3 + x^5, the
+        # reciprocal of the primitive 1 + x^2 + x^5: an m-sequence, linear
+        # complexity 5
+        bits = [1, 0, 0, 0, 0]
+        while len(bits) < count:
+            bits.append(bits[-3] ^ bits[-5])
+        return np.array([bits] * len(states), dtype=np.uint8)
 
-    complexity, relation = fast_algebraic_attack._linear_relation(
-        10, lambda state: (5, np.ones(6, dtype=np.uint8)), sample, bound=5)
+    complexity, relation = fast_algebraic_attack._linear_relation(10, sequences, bound=5)
 
+    assert calls == [1]
     assert complexity == 5
-    assert list(relation) == [1] * 6
-    assert sampled == []
+    assert list(relation) == [1, 0, 0, 1, 0, 1]
 
 
-def test_combining_relations_keeps_a_pre_period():
-    # Berlekamp-Massey's relations for the impulse 1, 0, 0, ... (length 1,
-    # connection polynomial 1: s_n = 0 from n = 1) and the all-ones sequence
-    # (length 1, 1 + x). Their LCM, 1 + x, needs one more step of length for
-    # the impulse's pre-period: s_n = s_(n-1) holds for both only from n = 2.
-    impulse, ones = [1] + [0] * 99, [1] * 100
+def test_without_a_bound_the_sequences_lengthen_until_the_relation_is_stable():
+    random.seed(5)
+    counts = []
 
-    relation = fast_algebraic_attack._combine(np.array([1, 0], dtype=np.uint8), np.array([1, 1], dtype=np.uint8))
+    def sequences(states, count):
+        counts.append(count)
+        return np.array([[i % 2 for i in range(count)]] * len(states), dtype=np.uint8)
 
-    assert list(relation) == [1, 1, 0]
-    assert fast_algebraic_attack._satisfies(relation, impulse)
-    assert fast_algebraic_attack._satisfies(relation, ones)
+    complexity, relation = fast_algebraic_attack._linear_relation(12, sequences)
+
+    first = fast_algebraic_attack.FIRST_RELATION_LENGTH
+    # one draw of twice the first length: its prefix and the whole agree
+    assert counts == [2 * first]
+    assert complexity == 2
+    assert list(relation) == [1, 0, 1]
+
+
+def test_without_a_bound_a_register_is_fitted_on_twice_its_number_of_states():
+    random.seed(5)
+    counts = []
+
+    # a 10-bit register whose 1,024 states form one cycle, read by a function
+    # that is 1 on one of them: the sequence is 1 once in every 1,024 terms,
+    # and its minimal relation is x^1024 + 1. Its first 1,024 terms, a one and
+    # then zeros, satisfy a relation of length 1, so the fit needs 2 * 2^10
+    # terms, which bound the linear complexity of any 10-bit register's sequence
+    def sequences(states, count):
+        counts.append(count)
+        return np.array([[int(i % 1024 == 0) for i in range(count)]] * len(states), dtype=np.uint8)
+
+    complexity, relation = fast_algebraic_attack._linear_relation(10, sequences)
+
+    # one draw, of 2 * 2^10 terms: no longer fit could differ from it
+    assert counts == [2048]
+    assert complexity == 1024
+    assert list(relation) == [1] + [0] * 1023 + [1]
 
 
 # ── initialization rounds ────────────────────────────────────────────────────
@@ -358,10 +376,15 @@ def test_combining_relations_keeps_a_pre_period():
 @_PATHS
 @pytest.mark.parametrize("attack", ["NAA", "RAA", "FAA"])
 @pytest.mark.parametrize("init_rounds", [1, 5])
-def test_every_attack_recovers_the_state_after_initialization_rounds(attack, init_rounds, use_profiles):
+def test_every_attack_recovers_the_state_after_initialization_rounds(
+    attack,
+    init_rounds,
+    use_profiles
+):
     cmpr, output_fn = _target()
     path = _offline_path(cmpr, use_profiles)
     random.seed(1)
+
     if attack == "NAA":
         attack_data = NAA_offline(cmpr, output_fn, init_rounds, _TIME_LIMIT, **path)
         online = NAA_online
@@ -372,8 +395,11 @@ def test_every_attack_recovers_the_state_after_initialization_rounds(attack, ini
         online = RAA_online
     else:
         g = VAR(0)
-        attack_data = FAA_offline(cmpr, g, AND(output_fn, g).translate_ANF(), init_rounds, 4, _TIME_LIMIT, **path)
+        attack_data = FAA_offline(
+            cmpr, g, AND(output_fn, g).translate_ANF(), init_rounds, 4, _TIME_LIMIT, **path
+        )
         online = FAA_online
+
     keystream = _keystream(cmpr, output_fn, attack_data.keystream_needed)
 
     recovered = online(cmpr, output_fn, keystream, attack_data)

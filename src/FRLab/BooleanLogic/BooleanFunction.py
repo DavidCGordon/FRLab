@@ -9,10 +9,11 @@ and how subfunctions and overrides become separate assignments.
 from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import Any, Protocol, Self
 
-from numba import njit  # noqa: F401 -- used by the source compile() execs
+import numpy as np
 
 from FRLab.JSON_Serialization import Serializable
 
+from FRLab.BooleanLogic.Dependents import invalidate_compiled, track_compiled
 from FRLab.BooleanLogic.Latex import LatexStyle, LatexTerm, fill_template
 
 # stack markers for the DAG walks: `postorder` uses _FINISHED to mean "the node
@@ -240,11 +241,13 @@ class BooleanFunction(Serializable):
     ) -> None:
         """Adds one or more arguments to a BooleanFunction.
 
-        :param tuple[BooleanFunction] new_args: A variable length list of arguments to add   
+        :param new_args: A variable length list of arguments to add   
+        :type new_args: BooleanFunction
         
         :raises ValueError: if the number of arguments would make len(self.args)
             greater than the allowed number of arguments (self.arg_limit).
         """
+        invalidate_compiled((self,))
         if (not self.arg_limit) or (len(self.args) + len(new_args) <= self.arg_limit):
             self.args = tuple(list(self.args) + list(new_args))
         else:
@@ -256,12 +259,14 @@ class BooleanFunction(Serializable):
         ) -> None:
         """Removes one or more arguments from a BooleanFunction.
 
-        Removes the specified arguments from the function. If one or more of the arguments are 
+        Removes the specified arguments from the function. If one or more of the arguments 
         are not present, they are skipped (no error is raised). Additionally, if no arguments are
         passed, all arguments are removed.
 
-        :param tuple[BooleanFunction] remove_args: A variable length list of arguments to remove  
+        :param remove_args: A variable length list of arguments to remove  
+        :type remove_args: BooleanFunction
         """
+        invalidate_compiled((self,))
         if not remove_args:
             self.args = ()
         else:
@@ -840,15 +845,18 @@ class BooleanFunction(Serializable):
         :param index_map: Any container which supports indexing via integers 
             (e.g. `index_map[old_index] = new_index`). This is very frequently 
             a dict or list, but other types are accepted as well.
-        :type index_map: Any
+        :type index_map: IndexableContainer[int,int]
         :param in_place: If `True`, modify the function in place and return self,
             instead of returning a new function. Defaults to `False`
         :type in_place: bool, optional
         :return: A BooleanFunction with the indices remapped.
         :rtype: BooleanFunction
         """
-        if in_place: fn = self
-        else: fn = self.copy()
+        if in_place:
+            invalidate_compiled(self.postorder())
+            fn = self
+        else:
+            fn = self.copy()
 
         for leaf in fn.inputs():
             leaf._remap_indices(index_map)
@@ -866,7 +874,7 @@ class BooleanFunction(Serializable):
             old_const will be replaced with the first instance of old_const found (so to prevent 
             errors ensure a stable iteration order on the container and sane equality checks on
             the constants). This pair structure allows for keys/constants which are not hashable. 
-        :type const_map: Any
+        :type const_map: list[tuple[Any,Any]]
         :raises NotImplementedError: If not overriden
         """
         raise NotImplementedError
@@ -877,19 +885,22 @@ class BooleanFunction(Serializable):
     ) -> Self:
         """Remap the input constants.
 
-        :param const_map: A container which contains (old_const, new_const) pairs. Every instance of
+        :param constant_map: A container which contains (old_const, new_const) pairs. Every instance of
             old_const will be replaced with the first instance of old_const found (so to prevent 
             errors ensure a stable iteration order on the container and sane equality checks on
             the constants). This pair structure allows for keys/constants which are not hashable. 
-        :type const_map: Any
+        :type constant_map: list[tuple[Any,Any]]
         :param in_place: If `True`, modify the function in place and return self,
             instead of returning a new function. Defaults to `False`
         :type in_place: bool, optional
         :return: A BooleanFunction with the constants remapped.
         :rtype: BooleanFunction
         """
-        if in_place: fn = self
-        else: fn = self.copy()
+        if in_place:
+            invalidate_compiled(self.postorder())
+            fn = self
+        else:
+            fn = self.copy()
 
         for leaf in fn.inputs():
             leaf._remap_constants(constant_map)
@@ -905,7 +916,7 @@ class BooleanFunction(Serializable):
         where every index is mapped from `i` to `i+shift_amount` rather than according to a lookup
 
         :param shift_amount: The amount to shift each index (e.g. `i` becomes `i + shift amount`)
-        :type index_map: int
+        :type shift_amount: int
         :raises NotImplementedError: If not overriden
         """
         raise NotImplementedError
@@ -917,15 +928,18 @@ class BooleanFunction(Serializable):
         """Shift the input variable indices by a fixed amount.
 
         :param shift_amount: The amount to shift each index (e.g. `i` becomes `i + shift amount`)
-        :type index_map: int
+        :type shift_amount: int
         :param in_place: If `True`, modify the function in place and return self,
             instead of returning a new function. Defaults to `False`
         :type in_place: bool, optional
         :return: A BooleanFunction with the indices shifted.
         :rtype: BooleanFunction
         """
-        if in_place: fn = self
-        else: fn = self.copy()
+        if in_place:
+            invalidate_compiled(self.postorder())
+            fn = self
+        else:
+            fn = self.copy()
 
         for leaf in fn.inputs():
             leaf._shift_indices(shift_amount)
@@ -963,9 +977,9 @@ class BooleanFunction(Serializable):
         No simplifications are made to the newly composed function.
 
         :param input_map: Any container which supports indexing via integers 
-            (e.g. `index_map[old_index] = function`). This is very frequently 
+            (e.g. `input_map[old_index] = function`). This is very frequently 
             a dict or list, but other types are accepted as well.
-        :type input_map: Any
+        :type input_map: IndexableContainer[int,BooleanFunction]
         :param in_place: If `True`, modify the function in place and return self,
             instead of returning a new function. Defaults to `False`
         :type in_place: bool, optional
@@ -979,19 +993,22 @@ class BooleanFunction(Serializable):
     ) -> Self:
         """Compose a BooleanFunction with a container mapping input variables to other BooleanFunctions
 
-        Use the given functions to replace leaf nodes which have their inndices in the container.
-        Not all indices have to be mapped (and indices which aren't will remain unaffection)
+        Use the given functions to replace leaf nodes which have their indices in the container.
+        Not all indices have to be mapped (and indices which aren't will remain unaffected)
 
         :param input_map: Any container which supports indexing via integers 
-            (e.g. `index_map[old_index] = function`). This is very frequently 
+            (e.g. `input_map[old_index] = function`). This is very frequently 
             a dict or list, but other types are accepted as well.
-        :type input_map: Any
+        :type input_map: IndexableContainer[int,BooleanFunction]
         :param in_place: If `True`, modify the function in place and return self,
             instead of returning a new function. Defaults to `False`
         :type in_place: bool, optional
-        :return: A BooleanFunction with the indices remapped.
+        :return: A BooleanFunction with the mapped inputs replaced.
         :rtype: BooleanFunction
         """
+        if in_place:
+            invalidate_compiled(self.postorder())
+
         new_nodes = {}
         for node in self.postorder():
             if node.is_leaf():
@@ -1075,6 +1092,8 @@ class BooleanFunction(Serializable):
         # a set, not a list: the hooks only test membership, once per argument,
         # and a list made that quadratic in the number of subfunctions
         subfunctions = set(self.subfunctions())
+        if in_place:
+            invalidate_compiled(self.postorder())
 
         new_nodes = _MergeResults()
         new_nodes.pending = {}
@@ -1121,13 +1140,20 @@ class BooleanFunction(Serializable):
             types which support indexing (such as dict or numpy.ndarray) also work. 
         :type array: IndexableContainer[int, Any]
         :raises NotImplementedError: If not overriden
-        :return: The value of the functions evaluation at this node.
+        :return: The value of the functions evaluation at this node. Over bits
+            read from a numpy array it is a Python scalar, as over a list or a
+            register, not the numpy scalar the gates' operators give: a numpy
+            scalar keeps its width, so that adding up `uint8` values wraps at 256.
         :rtype: Any
         """
         values = {}
         for node in self.postorder():
             values[node] = node._eval(values, array)
-        return values[self]
+
+        value = values[self]
+        if isinstance(value, np.generic):
+            return value.item()
+        return value
 
     def _eval_ANF(self,
         values: dict["BooleanFunction", Any],
@@ -1159,45 +1185,82 @@ class BooleanFunction(Serializable):
             types which support indexing (such as dict or numpy.ndarray) also work. 
         :type array: IndexableContainer[int, Any]
         :raises NotImplementedError: If not overriden
-        :return: The value of the functions evaluation at this node.
+        :return: The value of the functions evaluation at this node, a Python
+            scalar where the gates' operators give a numpy scalar, as in `eval`.
         :rtype: Any
         """
         values = {}
         for node in self.postorder():
             values[node] = node._eval_ANF(values, array)
-        return values[self]
 
-    def compile(self) -> Any:
-        """Just-In-Time compiles a given function, enabling faster evaluation.
+        value = values[self]
+        if isinstance(value, np.generic):
+            return value.item()
+        return value
 
-        Generates the function as a python function and compiles it with numba's njit
-        functionality. The code compiled is `generate_python(optimize=True)`: an
-        optimized form of the function where that saves operations, and the
-        function as written otherwise. The resulting function is then both stored inside the function's
-        `_compiled` field, and also returned, allowing for immediate use. Any changes to
-        the function will not be reflected until the function is recompiled. Additionally,
-        due to the limitations of the numba jit compiler, this only works for evaluations
-        of integers in ndarrays, and not the more varied objects supported by `eval` and 
-        `eval_ANF`
+    def compile(self,
+        optimize: bool = True,
+        backend: str = "llvm",
+        opt_level: int | None = None
+    ) -> Any:
+        """Compile the function to machine code, enabling faster evaluation.
 
-        :return: The compiled function. The return type is actually a numba CPUDispatcher,
-            but it is annotated as `Any` to avoid causing unwarranted type errors in downstream
-            applications.
+        The result is a `CompiledFunction`, stored as `_compiled` and returned
+        for immediate use. Called on a state, a one-dimensional `uint8` array of
+        bits, it returns the function's value as an int; called on an array with
+        one state per row, it returns a `uint8` array of one value per row.
+        Unlike `eval` and `eval_ANF`, it evaluates only over bits.
+
+        Changing a node of the function through its methods (`add_arguments`,
+        `remove_arguments`, or any method called with `in_place=True`) discards
+        the compiled function, and `_compiled` is gone until the next
+        `compile()`. Assigning a node's `args` directly is not seen.
+
+        The function is lowered gate by gate to LLVM IR and compiled for this
+        processor (docs/architecture/compilation/Compilation Design.md); a
+        function holding a node class other than the built-in gates, `VAR` and
+        a 0/1 `CONST` is compiled from `generate_python` with numba instead.
+
+        :param optimize: True (the default) compiles an optimized form of the
+            function where that saves operations (see `generate_python`).
+        :type optimize: bool
+        :param backend: "llvm" (the default), or "numba" to compile the
+            statements of `generate_python` with numba.
+        :type backend: str
+        :param opt_level: LLVM's optimization level, 0 to 3. None (the
+            default) chooses 3, or 0 for a function so large that optimizing it
+            would take longer than it saves.
+        :type opt_level: int | None
+        :return: The compiled function, a `FRLab.Compilation.CompiledFunction`,
+            annotated as `Any` because `Compilation` is built on this module.
         :rtype: Any
         """
-        self._compiled = None
-        python_body = "\n    ".join(self.generate_python(optimize=True))
+        # imported here: Compilation is built on this module
+        from FRLab.Compilation import compile_function
 
-        exec(f"""
-@njit(parallel=True)
-def _compiled(array):
-    {python_body}
-    return output
-self._compiled = _compiled
-""")
+        self._compiled = compile_function(
+            self,
+            lambda: self.generate_python(optimize=optimize),
+            optimize=optimize,
+            backend=backend,
+            opt_level=opt_level,
+        )
+        # changing a node of this function now discards the compiled function
+        track_compiled(self, self._compiled, [self])
         return self._compiled
 
-    # Methods from BooleanANF.py:
+    def _invalidate(self) -> None:
+        """Discard the compiled function: a node it was compiled from has changed."""
+        self.__dict__.pop("_compiled", None)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # unpickling: a compiled function arrives compiled again (CompiledFunction
+        # pickles what it was compiled from), and is tracked like a new one. The
+        # arguments are complete by now: pickle builds a node after its children.
+        self.__dict__.update(state)
+        if "_compiled" in state:
+            track_compiled(self, self._compiled, [self])
+
     @classmethod
     def from_ANF(cls,
         anf: Any
@@ -1302,7 +1365,7 @@ self._compiled = _compiled
         :rtype: int
         """
         num_labels = max(1, len(self.args) - 1)
-        node_labels[self] = [next_idx + i for i in range(num_labels)]
+        node_labels[self] = list(range(next_idx, next_idx + num_labels))
         return next_idx + num_labels
 
     def _tseytin_clauses(self,
@@ -1432,16 +1495,16 @@ self._compiled = _compiled
         Or equivalently called in a for loop will create a set of labels which covers all functions
         and which reuses variables where appropriate. This is an important part of the `tseytin` function.
         
-        :param prev_node_labels: The Tseytin transform introduces new variables for each gate in the function.
+        :param node_labels: The Tseytin transform introduces new variables for each gate in the function.
             This dict maps every node to the list of variables which are used to encode it, and can be used to
             convert the sat solution back to values in the wires of the circuit, or to impose additional
             conditions based on extra information.
-        :type prev_node_labels: dict[BooleanFunction,list[int]]
-        :param prev_variable_labels: Because the input variables are always supposed to be the same (even
+        :type node_labels: dict[BooleanFunction,list[int]]
+        :param variable_labels: Because the input variables are always supposed to be the same (even
             in different VAR `nodes`), we use this dict to map input variables to the corresponding
             variables in the sat solver. This can be used to convert the sat solution back to a satisfying
             assignment of input variables, or to impose additional conditions based on extra information.
-        :type prev_variable_labels: dict[int,int]
+        :type variable_labels: dict[int,int]
         :return: (Node Labels, Variable Labels)
         :rtype: tuple[
             dict[BooleanFunction,list[int]],
@@ -1461,18 +1524,18 @@ self._compiled = _compiled
         of integers, which represents an OR clause which must be satisfied (CNF). Negative integers
         represent the negation of a variable.
 
-        :param node_labels: The Tseytin transform introduces new variables for each gate in the function.
+        :param label_map: The Tseytin transform introduces new variables for each gate in the function.
             This dict maps every node to the list of variables which are used to encode it, and can be used to
             convert the sat solution back to values in the wires of the circuit, or to impose additional
             conditions based on extra information.
-        :type node_labels: dict[BooleanFunction,list[int]]
+        :type label_map: dict[BooleanFunction,list[int]]
         :return: clauses which encode the given function for a sat solver.
-        :rtype: list[tuple[int, ...]],
+        :rtype: list[tuple[int, ...]]
         """
         raise NotImplementedError  # defined in SAT.py
 
     def sat(self,
-        solver_name: str = "cadical195",
+        solver_name: str | None = None,
     ) -> dict[int,bool] | None:
         """Solve the SAT problem for a given BooleanFunction
 
@@ -1485,9 +1548,10 @@ self._compiled = _compiled
         details of the encoding. 
 
         :param solver_name: A string giving the name of a sat solver provided by PySAT
-            which will be used as the solver, defaults to "cadical195", which we observed
-            to work well experimentally.
-        :type solver_name: str, optional
+            which will be used as the solver. Defaults to None: the solver chosen with
+            `set_sat_solver` or `using_sat_solver` (`SAT.py`), and "cadical195", which
+            we observed to work well experimentally, if none was.
+        :type solver_name: str | None, optional
 
         :return: if the function is unsatisfiable, return None. otherwise, returns a dictionary
             which maps variables to their boolean values in a satisfying assignment. Any variables 
@@ -1497,7 +1561,7 @@ self._compiled = _compiled
         raise NotImplementedError  # defined in SAT.py
 
     def enum_models(self,
-        solver_name: str = 'cadical195',
+        solver_name: str | None = None,
     ) -> Iterator[dict[int,bool]]:
         """Enumerate solutions to the SAT problem for a given BooleanFunction
 
@@ -1513,14 +1577,15 @@ self._compiled = _compiled
         a much simpler interface, abstracting away details of the encoding. 
 
         :param solver_name: A string giving the name of a sat solver provided by PySAT
-            which will be used as the solver, defaults to "cadical195", which we observed
-            to work well experimentally.
-        :type solver_name: str, optional
+            which will be used as the solver. Defaults to None: the solver chosen with
+            `set_sat_solver` or `using_sat_solver` (`SAT.py`), and "cadical195", which
+            we observed to work well experimentally, if none was.
+        :type solver_name: str | None, optional
 
-        :return: if the function is unsatisfiable, return None. otherwise, on each iteration,
-            return a dictionary which maps variables to their boolean values in a satisfying 
+        :return: if the function is unsatisfiable, yield nothing. otherwise, on each iteration,
+            yield a dictionary which maps variables to their boolean values in a satisfying 
             assignment. Any variables which don't appear in the dict are "don't care".
-        :rtype: dict[int,bool] | None
+        :rtype: Iterator[dict[int,bool]]
         """
         raise NotImplementedError # defined in SAT.py
 
@@ -1532,13 +1597,15 @@ self._compiled = _compiled
         This function determines if two functions are equivalent
         semantically (as opposed to structurally). This is accomplished
         through the tseytin transform and a SAT solver, as the
-        problem is NP-complete. For large functions this may be an expensive
-        or infeasible task.
+        problem is coNP-complete. For large functions this may be an expensive
+        or infeasible task. The solver is the one chosen with
+        `set_sat_solver` or `using_sat_solver` (`SAT.py`).
 
-        :param BooleanFunction other: the function to compare to.         
-        
-        :return equivalent: A boolean representing whether or not the two functions 
+        :param other: the function to compare to.
+        :type other: BooleanFunction
+        :return: A boolean representing whether or not the two functions
             have the same truth table.
+        :rtype: bool
         """
         raise NotImplementedError # defined in SAT.py
 
@@ -1605,13 +1672,13 @@ self._compiled = _compiled
         """Create a JSON entry for a given object
 
         This should return a JSON encoding with all the data necessary to recreate the object
-        to an acceptable degree, with a convention matching the corresponding `parse_JSON_entry`.
+        to an acceptable degree, with a convention matching the corresponding `_parse_JSON_entry`.
         This convention is dependent on the class, and this is the pair of methods to overwrite
         to implement JSON serialization for a custom object.
 
         For `BooleanFunction` specifically, the `args` attribute is stored as a list of ids,
-        each pointing to a previously stored `BooleanFunction`. The `_compiled` function is 
-        hard to store (and easy to regenerate with `.compile()`), and so it is simply not stored,
+        each pointing to a previously stored `BooleanFunction`. The `_compiled` function is
+        machine code in this process (and easy to regenerate with `.compile()`), and so it is simply not stored,
         and is viewed as an acceptable loss. The rest of the attributes in `__dict__` are copied
         with no change.
         A field named in `_JSON_references` that holds a serializable object (such as a
@@ -1656,8 +1723,8 @@ self._compiled = _compiled
         and is decided by the class implementer.
 
         For `BooleanFunction` specifically, the `args` attribute is stored as a list of ids,
-        each pointing to a previously stored `BooleanFunction`. The `_compiled` function is 
-        hard to store (and easy to regenerate with `.compile()`), and so it is simply not stored,
+        each pointing to a previously stored `BooleanFunction`. The `_compiled` function is
+        machine code in this process (and easy to regenerate with `.compile()`), and so it is simply not stored,
         and is viewed as an acceptable loss. The rest of the attributes in `__dict__` are copied
         with no change.
         A field named in `_JSON_references` that holds a serializable object (such as a

@@ -9,8 +9,8 @@ candidate of one.
 ## What is measured
 
 The aim is coverage: to see how a change affects every part of the library,
-on examples that differ in kind, not only in size. There are about 190
-benchmarks, in nine suites, one file each in `benchmarks/suites/`. Most
+on examples that differ in kind, not only in size. There are about 270
+benchmarks, counting each case, in nine suites, one file each in `benchmarks/suites/`. Most
 functions are measured on several targets, each a case of one benchmark:
 
 - **Registers of every kind**: Fibonacci and Galois LFSRs, MPRs, chained
@@ -24,12 +24,12 @@ functions are measured on several targets, each a case of one benchmark:
 
 | Suite | Workloads |
 |---|---|
-| `registers` | periods, compiled (with and without Brent's cycle check) and uncompiled, of every kind of register; a cycle structure; clocking from Python loops, by single calls and uncompiled; stepping backwards; clock-controlled generators |
-| `compilation` | building each kind of register and compiling its update with numba, with and without logic optimization; an unrolled update |
-| `boolean` | Python code generation, plain and optimized; logic optimization; LaTeX, VHDL and C output; ANF translation of each shape of circuit; equations by composition and ANF; ANF arithmetic; evaluation; SAT (satisfying, counting models, equivalence); Tseytin encoding; annihilators by both algorithms; DAG operations; chaining generation |
-| `synthesis` | Berlekamp–Massey on linear, chained, counter and random sequences, restricted to bijective registers, and streaming; nonlinear and 2-adic synthesis; `from_seq` for Fibonacci, Galois and FCSR registers |
-| `root_counting` | monomial profiles, root expressions and linear-complexity bounds of every kind of register that has them; root expressions of output functions; Jordan partitions; attack-cost estimates |
-| `algebra` | decimating primitive polynomials; multiplicative orders and totients; a discrete logarithm; rational functions over GF(2) and the inverse of a matrix of them; Mersenne-period combinatorics |
+| `registers` | periods, compiled (with and without Brent's cycle check) and uncompiled, of every kind of register; a cycle structure; clocking from Python loops, by single calls and uncompiled; stepping backwards; registers and batch registers clocked, run and summed over in a user's `numba.njit` and `FRLab.njit` functions, against the same loops in Python; cube sums and keystreams over batches of states |
+| `compilation` | building each kind of register and compiling its update, with and without logic optimization; an unrolled update |
+| `boolean` | Python code generation, plain and optimized; logic optimization; LaTeX, VHDL and C output; ANF translation of each shape of circuit; equations by composition and ANF; ANF arithmetic, on `BooleanANF` and `GradedANF`, and a product on one and on four threads; evaluation; SAT (satisfying, counting models, equivalence); Tseytin encoding; annihilators by both algorithms; DAG operations; chaining generation |
+| `synthesis` | Berlekamp–Massey on linear, chained, counter and random sequences, restricted to bijective registers, and streaming; the joint relation of 512 sequences fitted together, against fitting them one at a time; nonlinear and 2-adic synthesis; `from_seq` for Fibonacci, Galois and FCSR registers; inverting a nonlinear register |
+| `root_counting` | monomial profiles, root expressions and linear-complexity bounds of every kind of register that has them; root expressions of output functions; arithmetic on monomial profiles, from Python and inside `numba.njit`; Jordan partitions; attack-cost estimates |
+| `algebra` | decimating primitive polynomials; multiplicative orders and totients; discrete logarithms, by brute force and by `discrete_logarithm`; rational functions over GF(2) and the inverse of a matrix of them; Mersenne-period combinatorics |
 | `serialization` | JSON round trips of each kind of register, a large circuit, a large ANF and a register's state; shared structure across several objects; files |
 | `equations` | the symbolic, substitution and cube equation generators; inserting into each kind of equation store; solving a linear system with each solver, and reducing a nonlinear one |
 | `attacks` | NAA, RAA and FAA with every documented store and solver, on both offline paths, on 8- and 10-bit targets; FAA with a true annihilator; cube attacks with each solver, with linear and nonlinear superpolys |
@@ -115,8 +115,8 @@ covering more of the library, not on longer runs of the same benchmarks.
 
 Each benchmark's time is its budget plus about 5 s for its process start, the
 import, the setup and the first call, so a run takes about
-(number of benchmarks) × (budget + 5 s): about 80 minutes at 20 s, and
-about 30 minutes at 5 s.
+(number of benchmarks) × (budget + 5 s): for about 270 benchmarks, about
+110 minutes at 20 s, which is the deadline below, and about 45 minutes at 5 s.
 
 What limits the whole run is the **deadline**, 110 minutes (`--deadline`). A
 benchmark not started by then is reported as skipped, one still running is
@@ -184,7 +184,7 @@ From the repository root, with FRLab installed (`pip install -e .`):
 
 ```bash
 python -m benchmarks list
-python -m benchmarks run --budget 5                  # a quick pass, about 30 minutes
+python -m benchmarks run --budget 5                  # a quick pass, about 45 minutes
 python -m benchmarks run 'attacks.*' --budget 20      # one group
 python -m benchmarks run --out new.json --markdown new.md --baseline old.json
 python -m benchmarks compare old.json new.json        # Markdown, to stdout
@@ -198,7 +198,8 @@ own results are its Benchmark run's `benchmarks` artifact, for 90 days.
 
 The benchmarks are grouped into suites, one file each in `benchmarks/suites/`:
 `registers.py`, `compilation.py`, `boolean.py`, `synthesis.py`,
-`root_counting.py`, `serialization.py` and `attacks.py`. The file's name is
+`root_counting.py`, `algebra.py`, `serialization.py`, `equations.py` and
+`attacks.py`. The file's name is
 the group, and the first part of each benchmark's name, so
 `registers.lfsr_period_compiled` is the function `lfsr_period_compiled` in
 `registers.py`. The registers that several suites use, such as the 23-bit

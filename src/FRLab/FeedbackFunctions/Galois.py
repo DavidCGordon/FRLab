@@ -5,6 +5,8 @@ import numpy as np
 
 from FRLab.BooleanLogic import CONST, VAR, BooleanFunction
 
+from FRLab.Compilation.Facts import Fact, Shift
+
 from FRLab.FeedbackFunctions import FeedbackFunction
 
 from FRLab.Tools.RegisterSynthesis.lfsrSynthesis import berlekamp_massey
@@ -79,12 +81,12 @@ class Galois(FeedbackFunction):
         """
         self.size = size
 
-        #convert koopman string into polynomial:
+        # convert koopman string into polynomial:
         if isinstance(primitive_polynomial, str):
             primitive_polynomial = [int(x) for x in format(int(primitive_polynomial,16), f"0>{size}b")] + [1]
         self.primitive_polynomial = primitive_polynomial
 
-        #calculate function / taps
+        # calculate function / taps
         self._fn_from_poly(primitive_polynomial)
         self.is_inverted = False
 
@@ -139,6 +141,17 @@ class Galois(FeedbackFunction):
                 new_fn[i] += [[self.size-1]]
         self.fn_list = [BooleanFunction.from_ANF(bitFn) for bitFn in new_fn]
 
+    def compilation_facts(self) -> list[Fact]:
+        """The forward clock as a shift toward bit 0 with taps: bit 0 is added to bit i when P_{i+1} = 1.
+
+        :return: A `Shift` over the whole state, or none for the inverted register.
+        :rtype: list[Fact]
+        """
+        if self.is_inverted:
+            return []
+        taps = sum(1 << i for i in range(self.size) if self.primitive_polynomial[i + 1])
+        return [Shift(0, self.size, taps=taps)]
+
     def invert(self) -> None:
         """Toggle the register between its forward and time-reversed
         configurations.
@@ -151,16 +164,14 @@ class Galois(FeedbackFunction):
         Calling this twice returns the register to its original configuration,
         since `is_inverted` selects which construction to rebuild from.
         """
-        #remake current anf based on the is_inverted attribute
+        # remake current anf based on the is_inverted attribute; rebuilding
+        # fn_list discards update_matrix and the compiled update
         if not self.is_inverted:
             self._inverted_from_poly(self.primitive_polynomial)
             self.is_inverted = True
         else:
             self._fn_from_poly(self.primitive_polynomial)
             self.is_inverted = False
-
-        # update_matrix is derived from fn_list, which was just rebuilt
-        if 'update_matrix' in self.__dict__: del self.update_matrix
 
     @classmethod
     def from_seq(cls,
@@ -272,7 +283,7 @@ class Galois(FeedbackFunction):
 
         for inpt in range(self.size):
             for outpt in range(self.size):
-                #iterate through the VAR objects in the linear function portion
+                # iterate through the VAR objects in the linear function portion
                 for leaf in self.fn_list[outpt].inputs():
                     if isinstance(leaf, VAR) and leaf.index == inpt:
                         matrix[outpt][inpt] = 1

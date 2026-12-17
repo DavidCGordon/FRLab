@@ -22,8 +22,8 @@ class JordanSet:
                 new_roots[basis] = count
 
         # reduce the counts in each multiplication, so that they dont get big.
-        for basis in new_roots:
-            new_roots[basis] = min(basis,new_roots[basis])
+        for basis, count in new_roots.items():
+            new_roots[basis] = min(basis, count)
 
         multiplicities = set()
         for m1 in self.mults:
@@ -41,7 +41,7 @@ class JordanSet:
     def __str__(self):
         return  (
             "<" + ", ".join(f"{k}:{v}" for k,v in self.roots.items()) +
-            " (" + ",".join(str(m) for m in self.mults) +
+            " (" + ",".join(str(m) for m in sorted(self.mults)) +
             ")>"
         )
 

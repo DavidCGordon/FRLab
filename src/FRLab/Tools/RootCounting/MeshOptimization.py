@@ -12,7 +12,11 @@ from FRLab.Tools.RootCounting.RootExpression import RootExpression
 i32 = nb_types.int32
 
 # use the iterator and convert output to a RE
-def re_compute_single_mesh(sizes,degrees,locked_list: list | None = None):
+def re_compute_single_mesh(
+    sizes,
+    degrees,
+    locked_list: list | None = None
+):
     deg_arr = np.array(degrees, dtype='int32')
     size_arr = np.array(sizes, dtype='int32')
     if not locked_list:
@@ -21,22 +25,29 @@ def re_compute_single_mesh(sizes,degrees,locked_list: list | None = None):
         locked_arr = np.array(locked_list, dtype = 'int32')
         assert (len(sizes) == len(locked_arr))
 
+    # every yielded vector in one compiled call, read back as Python ints; the
+    # iterator zeroes the size of a locked block in place, so the sizes are
+    # read after it has run
+    outputs = _re_mesh_outputs(size_arr,deg_arr,locked_arr).tolist()
+    block_sizes = size_arr.tolist()
+
     root_table = {}
-    for output in _re_mesh_iterator(size_arr,deg_arr,locked_arr):
+    for output in outputs:
         # convert tuple to jset
         field = []
         counts = []
-        for size, count in zip(size_arr,output):
-            # the iterator zeroes the size of a locked block in place; a
-            # locked block contributes no field
+        for size, count in zip(block_sizes,output):
+            # a locked block (size zeroed) contributes no field
             if count != 0 and size != 0:
                 field.append(size)
                 counts.append(count)
+
         # a vector whose weight lies only in locked blocks has no roots: an
         # empty field here would otherwise read as the root 1, which only a
         # constant in the chaining can supply (added by the caller)
         if not field:
             continue
+
         field_tuple = tuple(sorted(field))
         js = JordanSet({k:min(k,v) for k,v, in zip(field,counts)}, {1})
 
@@ -55,12 +66,15 @@ def mp_compute_single_mesh(sizes,degrees):
     size_arr = np.array(sizes, dtype='int32')
     locked_arr = np.ones_like(size_arr)
 
+    outputs = _re_mesh_outputs(size_arr,deg_arr,locked_arr).tolist()
+    block_sizes = size_arr.tolist()
+
     ts_set = set()
-    for output in _re_mesh_iterator(size_arr,deg_arr,locked_arr):
+    for output in outputs:
         # convert tuple to termset
         totals = {}
         counts = {}
-        for block_id, (size, count) in enumerate(zip(size_arr,output)):
+        for block_id, (size, count) in enumerate(zip(block_sizes,output)):
             if count != 0:
                 totals[block_id] = size
                 counts[block_id] = min(size,count)
@@ -69,10 +83,11 @@ def mp_compute_single_mesh(sizes,degrees):
     return MonomialProfile(ts_set)
 
 
-
-
 # return arrays representing all the JordanSets
-@numba.njit(i32[:](i32[:],i32[:],i32[:]))
+# (no declared signature: one would fix the return type to the yielded array's,
+# and a generator returns None when it ends; _re_mesh_outputs, which has one,
+# compiles it at import)
+@numba.njit
 def _re_mesh_iterator(sizes, degrees, locked_list):
     sizes *= locked_list
 
@@ -93,8 +108,9 @@ def _re_mesh_iterator(sizes, degrees, locked_list):
         # return condition
         max_depth_reached = (depth == len(degrees)-1)
         no_more_trades = (arr[depth][block] == 0)
-        #end_saturated = np.all((arr[depth] > sizes)[:block])
-        if max_depth_reached or no_more_trades: # or end_saturated:
+        # end_saturated = np.all((arr[depth] > sizes)[:block])
+        # or end_saturated:
+        if max_depth_reached or no_more_trades:
             depth -= 1
             continue
 
@@ -103,19 +119,18 @@ def _re_mesh_iterator(sizes, degrees, locked_list):
         arr[depth][block] -= num_traded
         arr[depth][block-1] += num_traded * degrees[block]
 
-
         # yield before moving down tree (pre-order)
-        saturated_mask = (arr[depth] >= sizes)
-        partially_filled_mask = ((0 < arr[depth]) & (arr[depth] < sizes))
+        row = arr[depth]
 
         # ensure uniqueness in the assignments to the saturated field by only
         # yielding assignments where all extra is in the leftmost saturated field
+        # (a block is saturated when its weight is at least its size)
         leftmost_assignment = True
         first_idx_already_found = False
         for i in range(len(degrees)):
-            if saturated_mask[i]:
+            if row[i] >= sizes[i]:
                 if first_idx_already_found:
-                    if (arr[depth][i] > sizes[i]):
+                    if (row[i] > sizes[i]):
                         leftmost_assignment = False
                         break
                 else:
@@ -123,20 +138,45 @@ def _re_mesh_iterator(sizes, degrees, locked_list):
 
         # check additionally, that any partially filled field can't be incremented further.
         # if it can, then that assignment is strictly better, so don't yield this one.
+        # The excess sum(max(0, k_j - s_j) * values[j]) is worth excess / values[p]
+        # units at a partially filled block p (0 < k_p < s_p); the rule fires when
+        # that is at least 1. Scalar loops, so a step allocates nothing.
         fillable_space = False
-        if leftmost_assignment and np.any(partially_filled_mask):
-            overshoot = np.maximum(0,arr[depth] - sizes)
-            extra_potential = np.sum(overshoot * values) / values
-            potential_increment = extra_potential * partially_filled_mask.astype('int32')
-            fillable_space = np.any(potential_increment >= 1)
-
+        if leftmost_assignment:
+            excess = 0
+            for i in range(len(degrees)):
+                if row[i] > sizes[i]:
+                    excess += (row[i] - sizes[i]) * values[i]
+            for p in range(len(degrees)):
+                if 0 < row[p] and row[p] < sizes[p]:
+                    # the quotient as a float, as an array division would give it:
+                    # by 0 it is inf when the excess is positive and nan at 0
+                    if values[p] == 0:
+                        worth_a_unit = excess > 0
+                    else:
+                        worth_a_unit = excess / values[p] >= 1
+                    if worth_a_unit:
+                        fillable_space = True
+                        break
 
         if leftmost_assignment and not fillable_space:
-            yield arr[depth]
-
+            yield row
 
         # recurse down tree
         arr[depth + 1] = arr[depth]
         depth += 1
 
-    raise StopIteration
+
+# every vector the iterator yields, in order, one per row
+@numba.njit(i32[:, :](i32[:],i32[:],i32[:]))
+def _re_mesh_outputs(sizes, degrees, locked_list):
+    # the iterator yields a view of its working row, which the next step
+    # changes, so each vector is copied as it is collected
+    rows = []
+    for row in _re_mesh_iterator(sizes, degrees, locked_list):
+        rows.append(row.copy())
+
+    outputs = np.empty((len(rows), len(degrees)), dtype=np.int32)
+    for k in range(len(rows)):
+        outputs[k] = rows[k]
+    return outputs

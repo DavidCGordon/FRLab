@@ -110,6 +110,23 @@ def test_mpr_with_update_polynomial():
     period, _ = result
     assert period == 31
 
+@pytest.mark.parametrize("primitive_poly", ["12", [1, 0, 0, 1, 0, 1]])
+@pytest.mark.parametrize("update_poly", ["12", 0x12])
+def test_mpr_update_polynomial_as_hex_string_or_int(primitive_poly, update_poly):
+    """A hex string, or an int, is the update polynomial its binary digits spell."""
+    # 0x12 = 10010 in binary: the digits, most significant first, are the
+    # coefficients of x^0..x^4, as the string for the primitive polynomial is
+    # read, so U = 1 + x^3. It is read from update_poly itself, whichever form
+    # the primitive polynomial is given in.
+    M = MPR(5, primitive_poly, update_poly=update_poly)
+    M_list = MPR(5, primitive_poly, update_poly=[1, 0, 0, 1, 0])
+    assert M.update_polynomial == [1, 0, 0, 1, 0]
+
+    for value in range(32):
+        state = [(value >> i) & 1 for i in range(5)]
+        for i in range(5):
+            assert M[i].eval(state) == M_list[i].eval(state)
+
 
 # ── CMPR construction ────────────────────────────────────────────────────────
 

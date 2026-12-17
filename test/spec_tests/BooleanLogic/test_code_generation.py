@@ -246,6 +246,13 @@ def test_vhdl_negated_gates_past_two_arguments(gate, expected):
 def test_vhdl_negated_gates_keep_the_native_operator_for_two_arguments():
     assert XNOR(x[0], x[1]).generate_VHDL() == ["output <= (array(0) XNOR array(1));"]
 
+def test_vhdl_writes_a_bool_constant_as_its_bit():
+    """A constant held as a bool, as a T-function's top bit holds `CONST(True)`,
+    is the std_logic literal of its bit: `'True'` is not a literal of that type."""
+    assert CONST(True).generate_VHDL() == ["output <=  '1' ;"]
+    assert CONST(False).generate_VHDL() == ["output <=  '0' ;"]
+    assert CONST(1).generate_VHDL() == ["output <=  '1' ;"]
+
 def test_write_vhdl_declares_every_signal_it_assigns(tmp_path):
     """A subfunction split out of a bit becomes a signal of its own. Those
     signals used to be assigned without being declared, so any register with a

@@ -61,6 +61,8 @@ def lead_term(f) -> frozenset | None:
     """
     Get the lead term of a BooleanANF
     """
+    if isinstance(f, BooleanANF):
+        return f._lead_term()
     if f.terms:
         return max(f.terms, key=monomial_order)
     else:
@@ -203,7 +205,7 @@ def annihilators(f, annihilator_only=False):
                 annihilators.append(c)
 
         # check if zero character:
-        if not(p.terms):
+        if len(p) == 0:
             # Ann-Only degree update
             if annihilator_only:
                 if c.degree() < degrees[0]:
@@ -216,7 +218,7 @@ def annihilators(f, annihilator_only=False):
             todo |= potential_critical_characters((sigma,c,p),bounded_bases,max(degrees))
             bounded_bases.append((sigma,c,p))
 
-    annihilators = [a.to_BooleanFunction() for a in annihilators if a.terms]
+    annihilators = [a.to_BooleanFunction() for a in annihilators if len(a)]
 
     # # filter out dependent equations: (not sure how this happens tbh)
     # linear_dependence_filter = LUDynamicEqStore()
@@ -280,7 +282,7 @@ def ann_iterator(
                 annihilators.append(c)
 
         # check if zero character:
-        if not(p.terms):
+        if len(p) == 0:
             # Ann-Only degree update
             if annihilator_only:
                 if c.degree() < degrees[0]:
@@ -293,7 +295,7 @@ def ann_iterator(
             todo |= potential_critical_characters((sigma,c,p),bounded_bases,max(degrees))
             bounded_bases.append((sigma,c,p))
 
-    annihilators = [a.to_BooleanFunction() for a in annihilators if a.terms]
+    annihilators = [a.to_BooleanFunction() for a in annihilators if len(a)]
 
     iterations.close()
     log.info("Best degrees %s, annihilator space of dimension %d", degrees, len(annihilators))

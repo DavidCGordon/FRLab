@@ -120,6 +120,10 @@ James L. Massey and Shirlei Serconek. *A Fourier Transform Approach to the Linea
 
 James L. Massey and Shirlei Serconek. *Linear Complexity of Periodic Sequences: A General Theory*. Advances in Cryptology — CRYPTO '96, Lecture Notes in Computer Science vol. 1109, pp. 358–371, 1996. [doi:10.1007/3-540-68697-5_27](https://doi.org/10.1007/3-540-68697-5_27)
 
+## MeierPasalicCarlet2004
+
+W. Meier, E. Pasalic and C. Carlet. *Algebraic Attacks and Decomposition of Boolean Functions*. Advances in Cryptology — EUROCRYPT 2004, Lecture Notes in Computer Science vol. 3027, pp. 474–491, 2004.
+
 ## MeierStaffelbach1994
 
 Willi Meier and Othmar Staffelbach. *The Self-Shrinking Generator*. Advances in Cryptology – EUROCRYPT '94, Lecture Notes in Computer Science vol. 950, pp. 205–214, 1995. [doi:10.1007/BFb0053436](https://doi.org/10.1007/BFb0053436)
@@ -128,9 +132,17 @@ Willi Meier and Othmar Staffelbach. *The Self-Shrinking Generator*. Advances in 
 
 Nele Möller. *On the Annihilators of Boolean Functions*. 2006.
 
+## Odlyzko1985
+
+Andrew M. Odlyzko. *Discrete Logarithms in Finite Fields and Their Cryptographic Significance*. Advances in Cryptology: EUROCRYPT '84, Lecture Notes in Computer Science vol. 209, pp. 224–314, 1985. [doi:10.1007/3-540-39757-4_20](https://doi.org/10.1007/3-540-39757-4_20)
+
 ## Paar1997
 
 Christof Paar. *Optimized Arithmetic for Reed-Solomon Encoders*. Proceedings of the IEEE International Symposium on Information Theory (ISIT), 1997. [doi:10.1109/ISIT.1997.613165](https://doi.org/10.1109/ISIT.1997.613165)
+
+## PohligHellman1978
+
+Stephen C. Pohlig and Martin E. Hellman. *An Improved Algorithm for Computing Logarithms over GF(p) and Its Cryptographic Significance*. IEEE Transactions on Information Theory, vol. 24, no. 1, pp. 106–110, 1978. [doi:10.1109/TIT.1978.1055817](https://doi.org/10.1109/TIT.1978.1055817)
 
 ## RajskiVasudevamurthy1992
 
@@ -140,6 +152,10 @@ Janusz Rajski and Jagadeesh Vasudevamurthy. *The Testability-Preserving Concurre
 
 Gian-Carlo Rota. *On the Foundations of Combinatorial Theory I. Theory of Möbius Functions*. Zeitschrift für Wahrscheinlichkeitstheorie und verwandte Gebiete, vol. 2, no. 4, pp. 340–368, 1964. [doi:10.1007/BF00531932](https://doi.org/10.1007/BF00531932)
 
+## Rothaus1976
+
+O. S. Rothaus. *On "Bent" Functions*. Journal of Combinatorial Theory, Series A, vol. 20, no. 3, pp. 300–305, 1976.
+
 ## Rueppel1986
 
 Rainer A. Rueppel. *Analysis and Design of Stream Ciphers*. Springer, 1986.
@@ -148,6 +164,14 @@ Rainer A. Rueppel. *Analysis and Design of Stream Ciphers*. Springer, 1986.
 
 Peter Salamon and András Simon. *On Partitions of $`\mathbb{F}_q`$ into Arithmetic Progressions and Generalized Jordan Forms*. 2006. <https://arxiv.org/pdf/math/0612437.pdf>
 
+## Shanks1971
+
+Daniel Shanks. *Class Number, a Theory of Factorization, and Genera*. 1969 Number Theory Institute, Proceedings of Symposia in Pure Mathematics vol. 20, pp. 415–440, 1971. [doi:10.1090/pspum/020](https://doi.org/10.1090/pspum/020)
+
+## Siegenthaler1984
+
+T. Siegenthaler. *Correlation-Immunity of Nonlinear Combining Functions for Cryptographic Applications*. IEEE Transactions on Information Theory, vol. 30, no. 5, pp. 776–780, 1984.
+
 ## Todo2015
 
 Yosuke Todo. *Structural Evaluation by Generalized Integral Property*. Advances in Cryptology – EUROCRYPT 2015, Lecture Notes in Computer Science vol. 9056, pp. 287–314, 2015. [doi:10.1007/978-3-662-46800-5_12](https://doi.org/10.1007/978-3-662-46800-5_12)
@@ -155,3 +179,7 @@ Yosuke Todo. *Structural Evaluation by Generalized Integral Property*. Advances 
 ## TodoMorii2016
 
 Yosuke Todo and Masakatu Morii. *Bit-Based Division Property and Application to Simon Family*. Fast Software Encryption – FSE 2016, Lecture Notes in Computer Science vol. 9783, pp. 357–377, 2016. [doi:10.1007/978-3-662-52993-5_18](https://doi.org/10.1007/978-3-662-52993-5_18)
+
+## XiaoMassey1988
+
+Guo-Zhen Xiao and James L. Massey. *A Spectral Characterization of Correlation-Immune Combining Functions*. IEEE Transactions on Information Theory, vol. 34, no. 3, pp. 569–571, 1988.

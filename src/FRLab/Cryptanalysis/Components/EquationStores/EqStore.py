@@ -2,12 +2,8 @@ from typing import Any
 
 import numpy as np
 
-from FRLab.BooleanLogic import BooleanFunction
+from FRLab.BooleanLogic import BooleanANF, BooleanFunction
 
-from FRLab.Cryptanalysis.Components.Adapters.equation_repr import (
-    boolean_function_to_coef_vector,
-    extract_monomials,
-)
 from FRLab.Cryptanalysis.Components.EquationStores.IndexedEqStore import IndexedEqStore
 
 
@@ -44,9 +40,8 @@ class EqStore(IndexedEqStore):
         )
         self.equations = new_equations
 
-    def insert_equation(
-        self,
-        equation: BooleanFunction | np.ndarray[tuple[int], np.dtype[np.uint8]],
+    def insert_equation(self,
+        equation: BooleanFunction | BooleanANF | np.ndarray[tuple[int], np.dtype[np.uint8]],
         identifier: Any = None,
         translate_ANF: bool = True
     ):
@@ -61,22 +56,20 @@ class EqStore(IndexedEqStore):
                     f"Equation store has {self.num_vars} variables, " +
                     f"but the provided ndarray has shape {equation.shape}."
                 )
+
             coef_vector = equation
 
-        elif isinstance(equation, BooleanFunction):
-            for comb in extract_monomials(equation, translate_ANF):
-                if comb not in self.comb_to_idx:
-                    self._update_known_monomials(comb)
-
+        elif isinstance(equation, (BooleanFunction, BooleanANF)):
+            # the monomials first: a new one may widen the matrix
+            monomials = self._known_monomials_of(equation, translate_ANF)
             coef_vector = np.zeros(self.equations.shape[1], dtype=np.uint8)
-            coef_vector[:self.num_vars] = boolean_function_to_coef_vector(
-                equation, self.comb_to_idx, self.num_vars, translate_ANF
-            )
+            coef_vector[[self.comb_to_idx[comb] for comb in monomials]] = 1
         else:
             raise TypeError(
-                f"Equation must be a BooleanFunction or ndarray, not {type(equation)}."
+                f"Equation must be a BooleanFunction, BooleanANF or ndarray, not {type(equation)}."
             )
 
+        # full: double the rows
         if self.num_eqs == self.equations.shape[0]:
             new_equations = np.zeros([
                 self.equations.shape[0] * 2,

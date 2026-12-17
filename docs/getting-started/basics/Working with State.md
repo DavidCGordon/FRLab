@@ -19,8 +19,9 @@ starts with bit 0 and the string `0110` ends with it; for this state the two
 read the same, but for the state 11, the list is `[1, 1, 0, 1]` and the string
 is `1011`.
 
-Indexing reads single bits or slices. A slice is a NumPy array, and it is a
-copy, so changing it does not change the register:
+Indexing reads single bits or slices. A single bit is a Python `int`. A
+slice is a NumPy array, and it is a copy, so changing it does not change the
+register:
 
 ```python
 print(reg[0], reg[1], reg[1:3])

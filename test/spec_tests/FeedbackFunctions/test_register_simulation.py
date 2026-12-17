@@ -2,7 +2,7 @@
 
 The final section checks the redundant execution paths against each other.
 `FeedbackRegister` carries four period algorithms (compiled x safe) and two
-clocking paths (numba-compiled vs. interpreted ANF evaluation).  These are
+clocking paths (compiled vs. interpreted ANF evaluation).  These are
 performance variants of one mathematical object, so any disagreement between
 them is a bug in one of them -- there is no design freedom there.
 """
@@ -215,20 +215,76 @@ def every_feedback_family():
     ]
 
 
-@pytest.mark.parametrize(("name", "fn", "seed"), every_feedback_family(), ids=lambda v: v if isinstance(v, str) else "")
+@pytest.mark.parametrize(
+    ("name", "fn", "seed"), every_feedback_family(), ids=lambda v: v if isinstance(v, str) else ""
+)
 def test_compiled_and_uncompiled_runs_agree(name, fn, seed):
-    """The numba path and the ANF-evaluation path produce identical state sequences.
+    """The compiled path and the ANF-evaluation path produce identical state sequences.
 
-    `_clock_compiled` swaps state pointers and writes through a numba kernel,
+    The compiled `clock()` writes through the compiled kernel and swaps state pointers,
     while `_clock_uncompiled` evaluates each bit's BooleanFunction DAG.  A
     divergence means the compiled kernel and the DAG disagree about the
     feedback function -- e.g. a stale compile, or an aliasing error in the
     pointer swap.
     """
     fn.compile()
+
     interpreted = [int(s) for s in FeedbackRegister(seed, fn).run(compiled=False, limit=60)]
     compiled = [int(s) for s in FeedbackRegister(seed, fn).run(compiled=True, limit=60)]
     assert interpreted == compiled, f"{name}: compiled and uncompiled runs diverged"
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda reg: reg.__setitem__(0, 1 - reg[0]),
+        lambda reg: reg.set_state(7),
+        lambda reg: reg.reset(),
+        lambda reg: reg.clock(),
+        # two clocks put the state back in the array it was in before them
+        lambda reg: (reg.clock(), reg.clock()),
+        lambda reg: reg.clock(compiled=False),
+        lambda reg: reg.set_state([[1, 0, 0, 0, 0], [1, 1, 0, 1, 0]]),
+    ],
+    ids=["setitem", "set_state", "reset", "clock", "two_clocks", "uncompiled_clock", "set_state_batch"]
+)
+@pytest.mark.parametrize("limit", [12, None])
+def test_compiled_and_uncompiled_runs_agree_when_the_loop_body_writes_the_state(write, limit):
+    """A run clocks whatever state its loop body leaves, on both paths.
+
+    The compiled run clocks the register's two arrays in place, inside a
+    compiled generator that holds them for the whole run. `set_state` and
+    `reset` make the register hold a new array, and a clock swaps the two, so
+    the run has to notice that the state has moved: otherwise it goes on
+    clocking arrays the register no longer reads.
+    """
+    fn = Fibonacci(5, "12")
+    fn.compile()
+
+    # written in consecutive iterations, and in the last iteration of the
+    # limited run, where the write decides the state the register is left in
+    times = (2, 3, 7, 11)
+
+    interpreted = []
+    reference = FeedbackRegister(1, fn)
+    for t, r in enumerate(reference.run(compiled=False, limit=limit)):
+        if t == 12:
+            break
+        interpreted.append(str(r))
+        if t in times:
+            write(r)
+
+    compiled = []
+    reg = FeedbackRegister(1, fn)
+    for t, r in enumerate(reg.run(compiled=True, limit=limit)):
+        if t == 12:
+            break
+        compiled.append(str(r))
+        if t in times:
+            write(r)
+
+    assert compiled == interpreted
+    assert str(reg) == str(reference)
 
 
 @pytest.mark.parametrize(("name", "fn", "_seed"), every_feedback_family(), ids=lambda v: v if isinstance(v, str) else "")
@@ -284,3 +340,59 @@ def test_period_variants_agree_where_the_unsafe_search_is_valid(name, fn, _seed,
         assert unsafe_compiled == (period, preperiod), (
             f"{name}/{seed_kind}: unsafe {unsafe_compiled} != safe {safe_compiled}"
         )
+
+
+def test_indexing_reads_cells_and_copies_slices():
+    reg = FeedbackRegister([1, 0, 1, 1, 0], Fibonacci(5, [1, 0, 1, 0, 0, 1]))
+
+    # a cell is a Python int, whatever kind of integer indexes it; a slice is
+    # an array that does not follow the register
+    assert reg[0] == 1
+    assert type(reg[0]) is int
+    assert type(reg[-2]) is int
+    assert reg[-2] == 1
+    assert type(reg[np.int64(3)]) is int
+    assert reg[np.int64(3)] == 1
+
+    cells = reg[1:4]
+    assert list(cells) == [0, 1, 1]
+    reg[2] = 0
+    assert list(cells) == [0, 1, 1]
+    assert reg[2] == 0
+
+
+def test_the_bits_of_a_register_add_up_as_python_ints():
+    # 300 cells, all one. The state is a uint8 array, and a numpy uint8 keeps
+    # its width in arithmetic: added up as numpy scalars, the cells would give
+    # 300 - 256 = 44. Read through the register they are Python ints.
+    size = 300
+    reg = FeedbackRegister([1] * size, Fibonacci(size, [1] + [0] * (size - 1) + [1]))
+
+    assert sum(reg[i] for i in range(size)) == size
+    assert sum(reg) == size
+    assert sum(reversed(reg)) == size
+    assert all(type(bit) is int for bit in reg)
+    assert all(type(bit) is int for bit in reversed(reg))
+    assert reg[0] - reg[1] - reg[2] == -1
+
+    # a function evaluated on the register reads the same ints
+    assert type(VAR(7).eval(reg)) is int
+
+    total = 0
+    for i in range(size):
+        total += VAR(i).eval(reg)
+    assert total == size
+
+
+def test_a_cell_of_a_batch_is_a_python_int_and_a_state_an_array():
+    reg = FeedbackRegister(
+        np.array([[1, 0, 1, 1, 0], [0, 1, 1, 0, 1]], dtype=np.uint8), Fibonacci(5, [1, 0, 1, 0, 0, 1])
+    )
+
+    assert type(reg[1, 2]) is int
+    assert reg[1, 2] == 1
+    assert isinstance(reg[1], np.ndarray)
+    assert list(reg[1]) == [0, 1, 1, 0, 1]
+
+    # iterating a batch gives its states, one row at a time
+    assert [list(state) for state in reg] == [[1, 0, 1, 1, 0], [0, 1, 1, 0, 1]]

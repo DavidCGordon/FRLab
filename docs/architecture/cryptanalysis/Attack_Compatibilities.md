@@ -18,7 +18,7 @@ In the online phase, the default `online_store` is `LUEqStore` and the default `
 
 ## FAA (Fast Algebraic Attack)
 
-In the offline phase, annihilator equations go into an `EqStore`. The "reduction" step is Berlekamp-Massey applied to the multiple's output sequence h(s_t), generated on a randomly seeded register, producing a `linear_relation`, which is then checked against the sequences from further random states (`_linear_relation`; see "Checking the relation" in [Algebraic Attacks](../../theory/attacks/Algebraic%20Attacks.md)); no keystream is involved, and there is no second equation store corresponding to RAA's `multiple_eqs`.
+In the offline phase, annihilator equations go into an `EqStore`. The "reduction" step is Berlekamp-Massey applied to the multiple's output sequence h(s_t), generated on a randomly seeded register, producing a `linear_relation`; unless that relation reaches the monomial profile's bound, it is replaced by the joint relation of 512 random states' sequences, fitted together (`_linear_relation`; see "Checking the relation" in [Algebraic Attacks](../../theory/attacks/Algebraic%20Attacks.md)); no keystream is involved, and there is no second equation store corresponding to RAA's `multiple_eqs`.
 
 In the online phase, the defaults are the same as RAA's: `LUEqStore(consistent=True)` and `LUSolver`, both overridable. The same `GroebnerEqStore` with `GrobnerSolver` or `SplitGrobnerSolver` pairings work here as for RAA, and are covered by the same tests.
 
@@ -31,6 +31,8 @@ In the offline phase (`cmpr_cube_attack_offline`), cube candidates come from the
 In the online phase (`cube_attack_online`), each cube is summed once on the target through `access_fn`, and every equation becomes a coefficient vector over that map. The known bits go in first as the equations x_i = v_i, so the system pins the whole state. The default `online_store` is `LUEqStore(consistent=True)` and the default `solver` is `LUSolver`; the `GaussElimSolver` and `GroebnerEqStore` + `GrobnerSolver`/`SplitGrobnerSolver` pairings RAA and FAA accept work too. The pairings differ when the superpolys are nonlinear: LU linearizes, treating each monomial as an independent unknown, so it can leave variables undetermined that the polynomial system determines.
 
 The online phase reaches the target only through the `access_fns` interface, which emulates an attacker's view of a real cipher: `access_fn` (run with chosen IV bits) and `test_fn` (does a candidate state reproduce the target's keystream). The solver verifies candidates with `test_fn` through its `verify` hook (see General below), so the target's keystream and initialization rounds stay inside the interface, and a test cannot recover a secret it was handed.
+
+A cube sum adds the keystreams of all $`2^{|I|}`$ assignments of the cube's bits $`I`$. The `access_fn` and `sim_fn` of `access_fns` take one state, or a batch of states, one per row, as compiled functions do, and return its keystream, or one keystream per row. `evaluate_super_poly` passes them the assignments as batches of at most `CUBE_BATCH` ($`2^{16}`$) states and adds the rows over GF(2), so a function given to it must take a batch. For a batch, `access_fns` builds a batch register and reads its keystreams with a `numba.njit` loop calling the compiled output on what `run` yields: every assignment is clocked at once, bit-sliced.
 
 The IV values must be the same in both phases: the offline superpolys are computed at them. `known_bits` is stored in the attack data and the online phase reads it from there.
 

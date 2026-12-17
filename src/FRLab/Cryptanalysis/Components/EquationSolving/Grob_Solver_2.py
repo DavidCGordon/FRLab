@@ -49,7 +49,7 @@ def reduce(equation_store, simplify_mode=None, linear_sub_threshold=4):
         linear_sub_threshold=linear_sub_threshold,
     )
     for eq in anf_list:
-        gb.enqueue_equation(eq.to_BooleanFunction())
+        gb.enqueue_equation(eq)
 
     gb.process_pending()
     return gb

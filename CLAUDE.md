@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Important: Approach to Editing This Codebase
 
-Much of this code is highly theoretical and implements non-trivial mathematics from academic papers — algebraic attacks, finite field arithmetic, annihilator theory, resolvent polynomials, root counting via Jordan partitions, etc. The correctness of many algorithms depends on subtle invariants that are not obvious from reading the code alone.
+Much of this code is highly theoretical and implements non-trivial mathematics from academic papers — finite field arithmetic, sequence theory, Boolean function algebra, annihilator theory, resolvent polynomials, root counting via Jordan partitions, etc. The correctness of many algorithms depends on subtle invariants that are not obvious from reading the code alone.
 
 **Before editing a file, consult `docs/contributing/Theory_Map.md` for required reading.** Load and read those theory docs before making changes. Use the `/theory-context` skill to automate this lookup.
 
@@ -35,7 +35,7 @@ The user is the domain expert — lean on them for mathematical questions.
 
 ## Overview
 
-FRLab is a Python research library for simulating and cryptanalyzing feedback registers (LFSRs, NFSRs, CMPRs, FCSRs, MPRs). It provides register simulation, boolean function algebra, period analysis, LFSR synthesis, and multiple algebraic attack implementations.
+FRLab is a Python research library for simulating and analyzing feedback registers (LFSRs, NFSRs, CMPRs, FCSRs, MPRs) and the sequences they generate. It provides register simulation, boolean function algebra, period and linear-complexity analysis, register synthesis, and solvers for the algebraic equation systems a register's output defines, with compiled (numba/LLVM) fast paths throughout.
 
 ## Setup & Development
 
@@ -43,7 +43,7 @@ FRLab is a Python research library for simulating and cryptanalyzing feedback re
 pip install -e .          # editable install from project root
 ```
 
-Requires Python 3.12+; CI tests 3.12 through 3.15, and 3.15 is the default (the version every non-matrix job runs). Key dependencies: `numba` (JIT), `numpy`, `galois` (finite fields), `python-sat` (SAT solving), `sympy` (integer factorization).
+Requires Python 3.12+; CI tests 3.12 through 3.15, and 3.15 is the default (the version every non-matrix job runs). Key dependencies: `numba` (JIT), `llvmlite` (the compiler of register updates), `numpy`, `galois` (finite fields), `python-sat` (SAT solving), `sympy` (symbolic arithmetic helpers).
 
 ## Branches and Releases
 
@@ -99,7 +99,7 @@ CI runs this same suite on every PR, delta tests included: it calls `pytest` wit
 
 ## Benchmarks
 
-`benchmarks/` (repository root, not part of the package) times about 190 workloads across the library, in nine suites: registers, compilation, Boolean functions, synthesis, root counting, algebra, serialization, equation components and attacks, each on qualitatively different targets (every kind of register; circuits of different shapes). The workflow Benchmark (`benchmark.yml`) runs them for every release and candidate tag (about 80 minutes; the job's limit is 120), so tagging a hotfix candidate by hand is how to benchmark a hotfix before it ships. Each run compares with the release before (from that release's own Benchmark run) and keeps `benchmarks.json` and `benchmarks.md` as the run's `benchmarks` artifact, for 90 days. It is a workflow of its own, started by tags, so that nothing waits for it: inside CD, which runs one push per branch at a time, a long job would hold up the next merge's tagging and cleanup, and a third merge would cancel the waiting run. The benchmarks are in `benchmarks/suites/`, one file per group (the file name is the group and the first part of each benchmark's name); shared registers are in `benchmarks/targets.py`. Each benchmark runs in a fresh process, with the import and the first call (numba compilation) reported apart from the median of its repetitions. The *budget* (`--budget`, 20 s in the Benchmark workflow) is the seconds each benchmark spends on repetitions after its first call; it sets how many repetitions each gets, not a limit on one repetition or on the run (that is `--deadline`). A benchmark's whole process is stopped after max(3 × budget, budget + 180 s), so a hang costs one benchmark, not the run. Spend run time on more benchmarks, not a longer budget.
+`benchmarks/` (repository root, not part of the package) times about 270 workloads across the library, in nine suites: registers, compilation, Boolean functions, synthesis, root counting, algebra, serialization, equation components and equation solving (the `attacks` suite), each on qualitatively different targets (every kind of register; circuits of different shapes). The workflow Benchmark (`benchmark.yml`) runs them for every release and candidate tag (about 110 minutes by the estimate in `docs/contributing/Benchmarks.md`, which is the run's deadline; the job's limit is 120), so tagging a hotfix candidate by hand is how to benchmark a hotfix before it ships. Each run compares with the release before (from that release's own Benchmark run) and keeps `benchmarks.json` and `benchmarks.md` as the run's `benchmarks` artifact, for 90 days. It is a workflow of its own, started by tags, so that nothing waits for it: inside CD, which runs one push per branch at a time, a long job would hold up the next merge's tagging and cleanup, and a third merge would cancel the waiting run. The benchmarks are in `benchmarks/suites/`, one file per group (the file name is the group and the first part of each benchmark's name); shared registers are in `benchmarks/targets.py`. Each benchmark runs in a fresh process, with the import and the first call (numba compilation) reported apart from the median of its repetitions. The *budget* (`--budget`, 20 s in the Benchmark workflow) is the seconds each benchmark spends on repetitions after its first call; it sets how many repetitions each gets, not a limit on one repetition or on the run (that is `--deadline`). A benchmark's whole process is stopped after max(3 × budget, budget + 180 s), so a hang costs one benchmark, not the run. Spend run time on more benchmarks, not a longer budget.
 
 ```bash
 python -m benchmarks list
@@ -132,12 +132,12 @@ branches, `W291`/`W293` in the files whose docstrings and templates hold
 whitespace we chose not to change (fixing it changes the strings' values), `F401` in `__init__.py`
 because re-exports are the mechanism, `I001` in `__init__.py` because an
 `__init__`'s import order is its load order and some of them depend on it,
-`S102` in the two codegen files because they exec source this library just
+`S102` in the numba backend because it execs source this library just
 emitted. Everything else is a live finding.
 
 Imports are grouped by layer, not lumped together as first-party: standard
-library, third-party, then the package root, `BooleanLogic`, registers
-(`FeedbackFunctions`, `FeedbackRegister`), `Tools`, and `Cryptanalysis`, each
+library, third-party, then the package root, `BooleanLogic`, `Compilation`,
+registers (`FeedbackFunctions`, `FeedbackRegister`), `Tools`, etc. each
 group sorted and separated by a blank line. The groups are declared in
 `[tool.ruff.lint.isort]`, so `ruff check --select I --fix` produces them; a
 new internal subpackage needs a section there or it falls into the catch-all
@@ -174,16 +174,19 @@ All feedback functions hold a `fn_list: list[BooleanFunction]` and support `.com
 - Composition via gate nodes (`XOR`, `AND`, `OR`, `NOT` in `Gates.py`)
 - SAT solving integration (`SAT.py`)
 
+**`BooleanANF`** (`src/FRLab/BooleanLogic/BooleanANF.py`) — a polynomial in ANF over any hashable variables. It reads as `monomials()` (also `terms`, and what a loop over it yields): the monomials as tuples of variables in graded order, decoded at each read, with nothing kept; `frozensets()` gives them as a frozenset of frozensets, and `term in p` searches the bitsets. `materialize()` is the one call that keeps something on a polynomial, and returns nothing: a table of bitsets that makes `in` a hash lookup, or with `"frozensets"` the frozenset of frozensets that `frozensets()` then returns. It holds each monomial as a bitset: up to 32 monomials a frozenset of Python ints (of frozensets, over variables that are not small ints), above that the arrays of a **`GradedANF`** (`GradedANF.py`), numpy arrays sorted by degree and value over the variables that polynomial uses, whose arithmetic runs in numba kernels. A `BooleanANF` passes into a user's `numba.njit` function and computes there (`NumbaANF.py`). The kernels release the GIL, so operations on different polynomials run at once on a caller's threads; one operation uses one thread unless `FRLab.set_num_threads(n)` allows more (`Threads.py`), and then a product of many pairs of monomials is cut by distributivity into sub-products that run on `n` threads. `GroebnerEqStore` holds its basis as `GradedANF`s and reduces against it in one compiled call (`docs/architecture/boolean-logic/Graded ANF.md`).
+
 ### Module Map
 
 ```
 src/FRLab/
 ├── FeedbackRegister.py          # main simulation class
 ├── FeedbackFunctions/           # register update logic (MPR, CMPR, FCSR, etc.)
-├── BooleanLogic/                # boolean function DAG, ANF, gates, SAT
-│   └── ChainingGeneration/      # templates for composing boolean functions
+├── BooleanLogic/                # boolean function DAG, ANF (BooleanANF; GradedANF, its bitset form), gates, SAT, properties (Walsh spectrum, nonlinearity, resiliency, algebraic immunity)
+│   └── ChainingGeneration/      # chaining templates: the template nodes (TemplateBuilding.py) and the CMPR templates built from them (Templates/)
+├── Compilation/                 # updates and Boolean functions to machine code (LLVM; numba as fallback), batch registers (Sliced.py), registers and FRLab.njit inside numba.njit
 ├── Cryptanalysis/
-│   ├── Attacks/                 # cube, algebraic (fast/naive/reduced) attacks
+│   ├── Attacks/                 # state-recovery methods: cube, algebraic (fast/naive/reduced)
 │   └── Components/
 │       ├── Annihilators/        # annihilator computation
 │       ├── EquationGenerators/  # generate boolean equation systems
@@ -193,14 +196,16 @@ src/FRLab/
 │   ├── MersenneTools.py         # period analysis utilities
 │   ├── ResolventSolving.py      # resolvent polynomial computations
 │   ├── RegisterSynthesis/       # Berlekamp-Massey, LFSR/NLFSR/FCSR synthesis
-│   ├── AlgClosure/              # discrete log, number theory
-│   └── RootCounting/            # root enumeration (Jordan partition, etc.)
-└── JSON_Serialization.py        # custom serialization framework
+│   ├── AlgClosure/              # orders of field elements, for period computation
+│   └── RootCounting/            # root expressions and monomial profiles (tables of weights in numba kernels), Jordan partitions
+├── JSON_Serialization.py        # custom serialization framework
+├── Reporting.py                 # progress reporting (log.stage / log.step / log.progress)
+└── Threads.py                   # the threads one operation may use (set_num_threads)
 ```
 
 Documentation lives in `docs/` at the project root:
-- **`docs/theory/`** — mathematical foundations (polynomial duality, root expressions, monomial profiles, algebraic attacks, etc.), grouped by topic into `boolean-functions/`, `foundations/`, `sequence-operations/`, `linear-complexity/`, `2-adic-sequences/` and `attacks/`, in reading order, followed by `conventions/` (notation, polynomial and matrix conventions; an appendix the other pages link into) and `Bibliography.md`, which `make_bibliography.py` writes from `bibliography.bib`. Cite a paper by linking its heading there.
-- **`docs/architecture/`** — implementation details and component interactions, grouped into `registers/`, `root-counting/`, `boolean-logic/` and `cryptanalysis/`
+- **`docs/theory/`** — mathematical foundations (polynomial duality, root expressions, monomial profiles, algebraic equation systems, etc.), grouped by topic into `boolean-functions/`, `foundations/`, `sequence-operations/`, `linear-complexity/`, `2-adic-sequences/` and `attacks/`, in reading order, followed by `conventions/` (notation, polynomial and matrix conventions; an appendix the other pages link into) and `Bibliography.md`, which `make_bibliography.py` writes from `bibliography.bib`. Cite a paper by linking its heading there.
+- **`docs/architecture/`** — implementation details and component interactions, grouped into `registers/`, `root-counting/`, `boolean-logic/`, `compilation/` and `cryptanalysis/`
 - **`docs/getting-started/`** — the tutorial series (`basics/`, then `cryptanalysis/`). Each page builds a piece by hand, then shows FRLab's version, and reuses what earlier pages built: a "by hand" version is written with the library pieces the earlier pages introduced, so it is a simplified implementation of the next one. `test/spec_tests/test_getting_started.py` runs every block in order and compares what it prints with the `#` lines under it, so a page that falls behind the API fails the suite.
 - **`docs/contributing/`** — the branch and release policy, one page per task, the writing standards, and the Theory Map
 
@@ -214,7 +219,7 @@ Write math so GitHub renders it too: inline math as $`...`$, display math as a f
 
 ### Performance Pattern
 
-Critical paths use numba `@njit`. All feedback functions and register clocking have both compiled and uncompiled modes. Call `.compile()` on a `FeedbackFunction` before creating a `FeedbackRegister` to enable the compiled path. `compile()` compiles `generate_python(optimize=True)`: the update's logic is optimized first where that saves operations (`docs/architecture/boolean-logic/Logic Optimization.md`). The `optimize` flag lives on `generate_python` and is off by default there; it changes generated code only, never `fn_list`. Pointer swapping via XOR avoids array copies in the hot loop. The compiled loops in `FeedbackRegister.py` keep their declared numba signatures on purpose: inlining the update by dropping them was measured and rejected (`docs/architecture/registers/Compiled Evaluation.md` §3).
+Critical paths use numba `@njit`. All feedback functions and register clocking have both compiled and uncompiled modes. Call `.compile()` on a `FeedbackFunction` before creating a `FeedbackRegister` to enable the compiled path. `compile()` (`Compilation/`, built on `compile_update`) lowers the update gate by gate to LLVM IR and compiles it with `llvmlite` for this processor (`backend="llvm"`, the default); `backend="numba"`, or an update holding a node class other than the built-in gates, `VAR` and a 0/1 `CONST`, compiles `generate_python(optimize=...)` with numba instead. With `optimize=True`, the default of `compile()`, the update's logic is optimized first where that saves operations (`docs/architecture/boolean-logic/Logic Optimization.md`). The `optimize` flag of `generate_python` is off by default there; it changes generated code only, never `fn_list`. Changing `fn_list` or one of its nodes through its methods discards the compiled update. `clock()` writes the successor into the register's spare array and swaps the two, so no state is copied there. `run(n, buffer=K)` computes `K` states per call into compiled code and points `_state` at each in turn; everything that writes the state through the register takes it out of the buffer first (`_leave_buffer`), so a new method that writes `_state` must do the same. A `FeedbackRegister` with a compiled update can also be passed into a user's own `numba.njit` function and clocked, run and read there at the cost of a hand-written loop (`Compilation/NumbaRegister.py`). `FRLab.njit` is `numba.njit` with one compiler pass added through numba's `pipeline_class` (`FRLab.NumbaPipeline`, in `Compilation/NumbaComprehensions.py`), which compiles a generator expression as the loop that consumes it (`sum(f.eval(r) for r in reg.run(n))`); it sets no option and returns numba's dispatcher, nothing inside numba is replaced, and examples write it qualified, `@FRLab.njit`. A `FeedbackRegister` seeded with a two-dimensional array, one state per row, holds a batch: its `_state` is a `SlicedStates` (`Compilation/Sliced.py`), read as the matrix but kept bit-sliced between clocks, so clocking many states costs a fraction of a nanosecond each, and `f(reg._state)` evaluates on the blocks. Its `period()` is the batch's: the lcm of the periods, the largest preperiod. A batch passes into a user's `numba.njit` function too, and is clocked there bit-sliced. A family reports facts about its update (`compilation_facts`, built from `Compilation/Facts.py`): a shift, a product modulo a polynomial, a counter. `Compilation/Packed.py` compiles them on the packed layout, one word per state, beside a residue of gates for whatever they leave out, so a fact can cost speed but never correctness; `period()` runs on that form. The compiled loops (`Compilation/Drivers.py`, which `FeedbackRegister.py` calls with the kernel's address) keep their declared numba signatures on purpose: inlining the update by dropping them was measured and rejected (`docs/architecture/registers/Compiled Evaluation.md` §3).
 
 ### Serialization Pattern
 
@@ -222,11 +227,11 @@ Custom JSON framework throughout: classes inherit `Serializable` (in `JSON_Seria
 
 ### EquationSolving Pattern
 
-Solvers in `Cryptanalysis/Components/EquationSolving/` follow a function + thin-wrapper-class convention (module-level `solve()` does the work, a class stores config and forwards to it) so attacks can swap solvers polymorphically. See the package docstring in `Cryptanalysis/Components/EquationSolving/__init__.py` for the full rationale before adding a new solver.
+Solvers in `Cryptanalysis/Components/EquationSolving/` follow a function + thin-wrapper-class convention (module-level `solve()` does the work, a class stores config and forwards to it) so the solving pipelines can swap solvers polymorphically. See the package docstring in `Cryptanalysis/Components/EquationSolving/__init__.py` for the full rationale before adding a new solver.
 
 ### Components Architecture (Stores / Adapters / Annihilators / Generators / Solvers)
 
-`Cryptanalysis/Components/` has five subdirectories that interoperate in specific, non-obvious ways — which store types each solver natively accepts vs. only reaches via conversion, what an annihilator is and how it's (manually) wired into RAA/FAA, and the one hard incompatibility (NAA rejects `GrobnerSolver`). See `docs/architecture/cryptanalysis/Components_Architecture.md` before making changes that cross these subdirectories, and `docs/architecture/cryptanalysis/Attack_Compatibilities.md` for the attack-by-attack (NAA/RAA/FAA) store+solver compatibility reference.
+`Cryptanalysis/Components/` has five subdirectories that interoperate in specific, non-obvious ways — which store types each solver natively accepts vs. only reaches via conversion, what an annihilator is and how it's (manually) wired into RAA/FAA, and the one hard incompatibility (NAA rejects `GrobnerSolver`). See `docs/architecture/cryptanalysis/Components_Architecture.md` before making changes that cross these subdirectories, and `docs/architecture/cryptanalysis/Attack_Compatibilities.md` for the method-by-method (NAA/RAA/FAA) store+solver compatibility reference.
 
 ### Writing Style for Mathematical Prose
 
@@ -331,7 +336,7 @@ Each agent answers exactly one question:
 - **`/frlab-api`** — Comprehensive API reference for all FRLab classes and functions.
 - **`/frlab-probe`** — Guide for writing and running quick experiment scripts.
 - **`/theory-context`** — Load relevant theory docs before editing a module.
-- **`/attack-setup`** — Guided workflow for constructing attack experiments with correct component wiring.
+- **`/attack-setup`** — Guided workflow for wiring an equation-solving experiment (generator, store, solver) correctly.
 - **`docs-audit`** (`.claude/skills/docs-audit/SKILL.md`) — Scan code, docs, docstrings, tests, and Git history for drift or corrected mathematical assumptions, then synchronize the relevant documentation and pointers.
 - **`change-notes`** (`.claude/skills/change-notes/SKILL.md`) — Write a change's release notes at the step of the release cycle where the policy puts them (PR title for `dev`, `docs/changelog/M.m.p.md` on a test or hotfix branch), and report them to the user. Run it before committing on a side branch or opening a PR.
 

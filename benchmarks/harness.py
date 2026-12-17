@@ -39,21 +39,22 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import metadata
+from multiprocessing import connection
 from pathlib import Path
 
-# The format of a results file. Raise it when a field changes meaning, so that
-# `compare` can refuse files it would misread.
+# the format of a results file: raise it when a field changes meaning, so that
+# `compare` can refuse files it would misread
 SCHEMA = 1
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# A benchmark repeats at least this often, so that its median and spread mean
+# a benchmark repeats at least this often, so that its median and spread mean
 # something...
 MIN_REPS = 5
 # ...unless that would take more than twice its budget (and at least a
 # minute): then it stops after the repetition that crosses that ceiling, so a
 # regression that makes a repetition take minutes cannot spend the budgets of
-# the benchmarks after it.
+# the benchmarks after it
 OVERRUN = 2.0
 MIN_CEILING = 60.0
 
@@ -67,9 +68,11 @@ def limit(budget: float) -> float:
     goes on to the next benchmark, rather than spending the run's deadline.
     """
     return max(3 * budget, budget + 180)
+
+
 MAX_REPS = 100_000
 
-# The dependencies whose versions a result depends on.
+# the dependencies whose versions a result depends on
 PACKAGES = ("FRLab", "numba", "llvmlite", "numpy", "galois", "python-sat", "sympy")
 
 
@@ -86,20 +89,25 @@ class Benchmark:
     group: str
     description: str
     setup: Callable[[], Callable[[], None]]
-    # Several seconds a repetition: the test that runs every benchmark once
-    # marks these slow.
+    # several seconds a repetition: the test that runs every benchmark once
+    # marks these slow
     slow: bool = False
-    # Seconds one call may take before it is stopped and counted at this
+    # seconds one call may take before it is stopped and counted at this
     # value: for workloads whose time varies by orders of magnitude from one
-    # call to the next, such as SAT solving. See `measure`.
+    # call to the next, such as SAT solving (see `measure`)
     limit: float | None = None
 
 
 REGISTRY: dict[str, Benchmark] = {}
 
 
-def benchmark(description: str, *, cases: dict[str, dict] | None = None,
-              slow: bool | Collection[str] = False, limit: float | None = None):
+def benchmark(
+    description: str,
+    *,
+    cases: dict[str, dict] | None = None,
+    slow: bool | Collection[str] = False,
+    limit: float | None = None
+):
     """Register the decorated setup function as the benchmark ``suite.name``.
 
     The suite, which is also the benchmark's group, is the module it is
@@ -126,13 +134,18 @@ def benchmark(description: str, *, cases: dict[str, dict] | None = None,
     def register(setup: Callable[..., Callable[[], None]]):
         group = setup.__module__.rsplit(".", 1)[-1]
         variants = {None: {}} if cases is None else cases
+
         for case, kwargs in variants.items():
             name = f"{group}.{setup.__name__}" + ("" if case is None else f"[{case}]")
             if name in REGISTRY:
                 raise ValueError(f"benchmark {name} is defined twice")
+
             is_slow = slow if isinstance(slow, bool) else case in slow
-            REGISTRY[name] = Benchmark(name, group, description.format(**kwargs),
-                                       functools.partial(setup, **kwargs), is_slow, limit)
+            REGISTRY[name] = Benchmark(
+                name, group, description.format(**kwargs),
+                functools.partial(setup, **kwargs), is_slow, limit
+            )
+
         return setup
     return register
 
@@ -180,8 +193,7 @@ class _InProcess:
         self.setup_s = time.perf_counter() - start
 
     def call(self) -> tuple[float, bool]:
-        # Collect first, untimed, so one call's garbage is not charged to the
-        # next.
+        # collect first, untimed, so one call's garbage is not charged to the next
         gc.collect()
         start = time.perf_counter()
         self.run()
@@ -191,21 +203,30 @@ class _InProcess:
         pass
 
 
-def _limited_child(module: str, function: str, args: tuple, kwargs: dict, conn) -> None:
+def _limited_child(
+    module: str,
+    function: str,
+    args: tuple,
+    kwargs: dict,
+    conn
+) -> None:
     """The process a limited benchmark's calls run in (`_Limited`): set up,
     then time one call for each request, until told to stop.
 
     The setup function is found by its module and name, which a fresh process
     can import, and called with the arguments its partial holds.
     """
-    import logging
-
-    import FRLab
-    FRLab.logging.level = logging.WARNING
     try:
+        import logging
+
+        import FRLab
+        FRLab.logging.level = logging.WARNING
+
         start = time.perf_counter()
         run = getattr(importlib.import_module(module), function)(*args, **kwargs)
         conn.send(("ready", time.perf_counter() - start))
+
+        # one timed call per request, until told to stop
         while conn.recv() == "call":
             gc.collect()
             start = time.perf_counter()
@@ -233,20 +254,47 @@ class _Limited:
         self.conn, child = self.context.Pipe()
         setup = self.bench.setup
         args = (setup.func.__module__, setup.func.__qualname__, setup.args, dict(setup.keywords), child)
+
         self.process = self.context.Process(target=_limited_child, args=args, daemon=True)
         self.process.start()
-        kind, value = self.conn.recv()
+        return self._answer(None)
+
+    def _answer(self, timeout: float | None) -> float | None:
+        """The time the child sends, or None if it sends nothing within `timeout` seconds.
+
+        The child's exit is waited for as well as its answer: one that dies
+        without an answer (a crash in compiled code) leaves the pipe open
+        while this process still holds the child's end of it, and waiting on
+        the pipe alone would then never return.
+
+        :raises RuntimeError: If the child reports an error, or exits without an answer.
+        """
+        if not connection.wait([self.conn, self.process.sentinel], timeout):
+            return None
+
+        # a child that has answered and then exited is read first; one that
+        # has not leaves the pipe empty, or broken once its end is closed
+        try:
+            kind, value = self.conn.recv() if self.conn.poll() else ("exited", None)
+        except (EOFError, OSError):
+            kind, value = "exited", None
+
+        if kind == "exited":
+            self.process.join()
+            raise RuntimeError(
+                f"the process of benchmark {self.bench.name} exited with code "
+                f"{self.process.exitcode} before it answered")
         if kind == "error":
             raise RuntimeError(value)
         return value
 
     def call(self) -> tuple[float, bool]:
         self.conn.send("call")
-        if self.conn.poll(self.bench.limit):
-            kind, value = self.conn.recv()
-            if kind == "error":
-                raise RuntimeError(value)
-            return value, False
+        elapsed = self._answer(self.bench.limit)
+        if elapsed is not None:
+            return elapsed, False
+
+        # past the limit: stop the child and set up a fresh one for the next call
         self.process.kill()
         self.process.join()
         self._start()
@@ -260,7 +308,11 @@ class _Limited:
                 self.process.kill()
 
 
-def measure(bench: Benchmark, budget: float, min_reps: int = MIN_REPS) -> dict:
+def measure(
+    bench: Benchmark,
+    budget: float,
+    min_reps: int = MIN_REPS
+) -> dict:
     """Set up ``bench``, call it once, then repeat it for ``budget`` seconds.
 
     A benchmark with a ``limit`` runs its calls in a child process, and a call
@@ -290,6 +342,8 @@ def measure(bench: Benchmark, budget: float, min_reps: int = MIN_REPS) -> dict:
             elapsed_call, was_limited = runner.call()
             times.append(elapsed_call)
             limited += was_limited
+
+            # stop once the budget and the minimum are both met, or at the ceiling
             elapsed = time.perf_counter() - began
             if len(times) >= min_reps and elapsed >= budget:
                 break
@@ -302,6 +356,7 @@ def measure(bench: Benchmark, budget: float, min_reps: int = MIN_REPS) -> dict:
         q1, _, q3 = statistics.quantiles(times, n=4, method="inclusive")
     else:
         q1 = q3 = times[0]
+
     result = {
         "status": "ok",
         "setup_s": runner.setup_s,
@@ -315,12 +370,17 @@ def measure(bench: Benchmark, budget: float, min_reps: int = MIN_REPS) -> dict:
         "q1_s": q1,
         "q3_s": q3,
     }
+
     if bench.limit is not None:
         result.update(limit_s=bench.limit, limited=limited, first_limited=first_limited)
     return result
 
 
-def worker(name: str, budget: float, min_reps: int) -> None:
+def worker(
+    name: str,
+    budget: float,
+    min_reps: int
+) -> None:
     """Measure one benchmark and print its result as one line of JSON.
 
     This runs in the fresh process `run` starts for each benchmark, so the
@@ -350,12 +410,15 @@ def _environment() -> dict:
             if line.startswith("model name"):
                 cpu = line.split(":", 1)[1].strip()
                 break
+
     packages = {}
     for package in PACKAGES:
         try:
             packages[package] = metadata.version(package)
         except metadata.PackageNotFoundError:
             packages[package] = None
+
+    # the commit from CI if it says, otherwise from git
     commit = os.environ.get("GITHUB_SHA")
     if not commit:
         try:
@@ -364,6 +427,7 @@ def _environment() -> dict:
             ).stdout.strip()
         except (OSError, subprocess.CalledProcessError):
             commit = None
+
     return {
         "python": platform.python_version(),
         "implementation": platform.python_implementation(),
@@ -375,7 +439,12 @@ def _environment() -> dict:
     }
 
 
-def run(names: list[str], budget: float, min_reps: int, deadline: float) -> dict:
+def run(
+    names: list[str],
+    budget: float,
+    min_reps: int,
+    deadline: float
+) -> dict:
     """Measure each named benchmark in a fresh process, one after another.
 
     :param names: The benchmarks to run, in order.
@@ -396,23 +465,33 @@ def run(names: list[str], budget: float, min_reps: int, deadline: float) -> dict
     for i, name in enumerate(names, 1):
         bench = benchmarks[name]
         entry = {"group": bench.group, "description": bench.description}
+
+        # skip what the deadline leaves no time for
         remaining = deadline - (time.perf_counter() - started)
         if remaining <= 0:
             entry.update(status="skipped", detail="the run's deadline passed before it started")
             results[name] = entry
             print(f"[{i}/{len(names)}] {name}: skipped (deadline)", file=sys.stderr, flush=True)
             continue
-        command = [sys.executable, "-m", "benchmarks", "_worker", name,
-                   "--budget", str(budget), "--min-reps", str(min_reps)]
+
+        # measure it in a fresh process, stopped at its limit or the deadline
+        command = [
+            sys.executable, "-m", "benchmarks", "_worker", name,
+            "--budget", str(budget), "--min-reps", str(min_reps)
+        ]
         try:
-            process = subprocess.run(command, check=False, cwd=ROOT, capture_output=True, text=True,
-                                     timeout=min(remaining, limit(budget)))
+            process = subprocess.run(
+                command, check=False, cwd=ROOT, capture_output=True, text=True,
+                timeout=min(remaining, limit(budget))
+            )
         except subprocess.TimeoutExpired:
             if remaining <= limit(budget):
                 entry.update(status="error", detail="stopped at the run's deadline")
             else:
-                entry.update(status="error",
-                             detail=f"stopped after {limit(budget):g} s, its limit: it hung, or has grown far slower")
+                entry.update(
+                    status="error",
+                    detail=f"stopped after {limit(budget):g} s, its limit: it hung, or has grown far slower"
+                )
         else:
             lines = [line for line in process.stdout.splitlines() if line.strip()]
             if process.returncode == 0 and lines:
@@ -420,12 +499,18 @@ def run(names: list[str], budget: float, min_reps: int, deadline: float) -> dict
             else:
                 tail = "\n".join((process.stderr or process.stdout).splitlines()[-15:])
                 entry.update(status="error", detail=tail)
+
         results[name] = entry
         if entry["status"] == "ok":
-            print(f"[{i}/{len(names)}] {name}: {_duration(entry['median_s'])} median of "
-                  f"{entry['reps']} (first call {_duration(entry['first_s'])})", file=sys.stderr, flush=True)
+            print(
+                f"[{i}/{len(names)}] {name}: {_duration(entry['median_s'])} median of "
+                f"{entry['reps']} (first call {_duration(entry['first_s'])})", file=sys.stderr, flush=True
+            )
         else:
-            print(f"[{i}/{len(names)}] {name}: {entry['status']}\n{entry['detail']}", file=sys.stderr, flush=True)
+            print(
+                f"[{i}/{len(names)}] {name}: {entry['status']}\n{entry['detail']}",
+                file=sys.stderr, flush=True
+            )
 
     return {
         "schema": SCHEMA,
@@ -453,12 +538,15 @@ def _spread(result: dict) -> float:
     return (result["q3_s"] - result["q1_s"]) / result["median_s"]
 
 
-# A change smaller than this is never reported as one: shared CI runners vary
-# by a few percent from run to run however stable a benchmark is.
+# a change smaller than this is never reported as one: shared CI runners vary
+# by a few percent from run to run however stable a benchmark is
 NOISE_FLOOR = 0.05
 
 
-def change(old: dict, new: dict) -> str:
+def change(
+    old: dict,
+    new: dict
+) -> str:
     """How ``new``'s median compares with ``old``'s, in words a table can hold.
 
     A change counts only when it exceeds both medians' relative spreads added
@@ -468,6 +556,7 @@ def change(old: dict, new: dict) -> str:
     ratio = new["median_s"] / old["median_s"]
     percent = (ratio - 1) * 100
     noise = max(NOISE_FLOOR, _spread(old) + _spread(new))
+
     if abs(ratio - 1) <= noise:
         return f"≈ ({percent:+.0f}%)"
     if ratio > 1:
@@ -478,16 +567,22 @@ def change(old: dict, new: dict) -> str:
 def _describe(report: dict) -> str:
     env = report["environment"]
     packages = env["packages"]
-    return (f"Python {env['python']} on {env['platform']}, {env['cpu']} ({env['cpu_count']} CPUs); "
-            f"numba {packages.get('numba')}, numpy {packages.get('numpy')}")
+    return (
+        f"Python {env['python']} on {env['platform']}, {env['cpu']} ({env['cpu_count']} CPUs); "
+        f"numba {packages.get('numba')}, numpy {packages.get('numpy')}"
+    )
 
 
 def _version(report: dict) -> str:
     return report["environment"]["packages"].get("FRLab") or "unknown"
 
 
-def render(report: dict, baseline: dict | None = None) -> str:
+def render(
+    report: dict,
+    baseline: dict | None = None
+) -> str:
     """The report as Markdown: one row per benchmark, against ``baseline`` if given."""
+    # heading, environment and method:
     lines = [f"## Benchmarks: FRLab {_version(report)}", "", _describe(report) + ".", ""]
     lines.append(
         f"Each benchmark ran in a fresh process: after its first call, which "
@@ -497,21 +592,26 @@ def render(report: dict, baseline: dict | None = None) -> str:
         f"interquartile range, relative to the median. The whole run took {_duration(report['total_s'])}."
     )
     lines.append("")
+
     if baseline is not None:
         lines.append(f"Compared with FRLab {_version(baseline)}: {_describe(baseline)}.")
         if baseline["environment"]["cpu"] != report["environment"]["cpu"]:
             lines.append("")
             lines.append("> [!WARNING]")
-            lines.append("> The baseline ran on a different CPU, so part of every change "
-                         "below may be the hardware's.")
+            lines.append(
+                "> The baseline ran on a different CPU, so part of every change "
+                "below may be the hardware's."
+            )
         lines.append("")
 
+    # the table, one row per benchmark:
     header = "| Benchmark | Median | Spread | Reps | First call |"
     rule = "|---|---:|---:|---:|---:|"
     if baseline is not None:
         header += f" {_version(baseline)} | Change |"
         rule += "---:|---|"
     lines += [header, rule]
+
     old_results = baseline["benchmarks"] if baseline is not None else {}
     for name, result in report["benchmarks"].items():
         if result["status"] != "ok":
@@ -520,10 +620,14 @@ def render(report: dict, baseline: dict | None = None) -> str:
                 row += " | |"
             lines.append(row)
             continue
-        # A dagger marks a median that counts calls stopped at their limit.
+
+        # a dagger marks a median that counts calls stopped at their limit
         mark = " †" if result.get("limited") or result.get("first_limited") else ""
-        row = (f"| `{name}` | {_duration(result['median_s'])}{mark} | ±{_spread(result) * 50:.1f}% "
-               f"| {result['reps']} | {_duration(result['first_s'])} |")
+        row = (
+            f"| `{name}` | {_duration(result['median_s'])}{mark} | ±{_spread(result) * 50:.1f}% "
+            f"| {result['reps']} | {_duration(result['first_s'])} |"
+        )
+
         if baseline is not None:
             old = old_results.get(name)
             if old is None or old.get("status") != "ok":
@@ -531,24 +635,32 @@ def render(report: dict, baseline: dict | None = None) -> str:
             else:
                 row += f" {_duration(old['median_s'])} | {change(old, result)} |"
         lines.append(row)
+
     if baseline is not None:
         gone = [name for name in old_results if name not in report["benchmarks"]]
         if gone:
             lines += ["", "Only in the baseline: " + ", ".join(f"`{name}`" for name in gone) + "."]
 
+    # notes under the table: import time, stopped calls, failures
     imports = [result["import_s"] for result in report["benchmarks"].values() if result["status"] == "ok"]
     if imports:
-        lines += ["", (f"`import FRLab`, cold: {_duration(statistics.median(imports))} "
-                       f"(median of the {len(imports)} benchmark processes).")]
+        lines += ["", (
+            f"`import FRLab`, cold: {_duration(statistics.median(imports))} "
+            f"(median of the {len(imports)} benchmark processes)."
+        )]
 
-    stopped = {name: result for name, result in report["benchmarks"].items()
-               if result["status"] == "ok" and (result.get("limited") or result.get("first_limited"))}
+    stopped = {
+        name: result for name, result in report["benchmarks"].items()
+        if result["status"] == "ok" and (result.get("limited") or result.get("first_limited"))
+    }
     if stopped:
         lines += ["", "† Calls stopped at their limit, and counted at it in the median:", ""]
         for name, result in stopped.items():
             first = ", and the first call" if result.get("first_limited") else ""
-            lines.append(f"- `{name}`: {result['limited']} of {result['reps']} repetitions{first}, "
-                         f"at {_duration(result['limit_s'])}")
+            lines.append(
+                f"- `{name}`: {result['limited']} of {result['reps']} repetitions{first}, "
+                f"at {_duration(result['limit_s'])}"
+            )
 
     failed = {name: result for name, result in report["benchmarks"].items() if result["status"] != "ok"}
     for name, result in failed.items():
@@ -558,6 +670,7 @@ def render(report: dict, baseline: dict | None = None) -> str:
     for name, result in report["benchmarks"].items():
         lines.append(f"- `{name}`: {result['description']}")
     lines += ["", "</details>", ""]
+
     return "\n".join(lines)
 
 
@@ -577,8 +690,12 @@ def annotations(report: dict) -> list[str]:
         elif result["status"] == "skipped":
             lines.append(f"::warning title=Benchmark {name} skipped::{result.get('detail', '')}")
         elif result.get("limited") or result.get("first_limited"):
-            lines.append(f"::warning title=Benchmark {name} hit its limit::"
-                         f"{result['limited']} of {result['reps']} repetitions stopped at {_duration(result['limit_s'])}")
+            lines.append(
+                f"::warning title=Benchmark {name} hit its limit::"
+                f"{result['limited']} of {result['reps']} repetitions "
+                f"stopped at {_duration(result['limit_s'])}"
+            )
+
     return lines
 
 
@@ -586,5 +703,7 @@ def read(path: Path) -> dict:
     """A results file, refused if it was written in another format."""
     report = json.loads(path.read_text(encoding="utf-8"))
     if report.get("schema") != SCHEMA:
-        raise ValueError(f"{path} has results format {report.get('schema')!r}; this harness reads {SCHEMA}")
+        raise ValueError(
+            f"{path} has results format {report.get('schema')!r}; this harness reads {SCHEMA}"
+        )
     return report

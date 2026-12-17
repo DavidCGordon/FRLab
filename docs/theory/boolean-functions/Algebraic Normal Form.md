@@ -191,11 +191,13 @@ This is the Boolean analog of the FFT butterfly: each Kronecker factor contribut
 **Example** ($`m = 2`$). Start with truth table $`\mathbf{f} = (0, 1, 0, 0)`$.
 
 Pass for bit 0 ($`b = 0`$): XOR each odd-indexed entry with the entry below it.
+
 - $`a[1] \leftarrow a[1] \oplus a[0] = 1 \oplus 0 = 1`$
 - $`a[3] \leftarrow a[3] \oplus a[2] = 0 \oplus 0 = 0`$
 - State: $`(0, 1, 0, 0)`$
 
 Pass for bit 1 ($`b = 1`$): XOR each entry with bit 1 set with the entry with bit 1 cleared.
+
 - $`a[2] \leftarrow a[2] \oplus a[0] = 0 \oplus 0 = 0`$
 - $`a[3] \leftarrow a[3] \oplus a[1] = 0 \oplus 1 = 1`$
 - State: $`(0, 1, 0, 1)`$

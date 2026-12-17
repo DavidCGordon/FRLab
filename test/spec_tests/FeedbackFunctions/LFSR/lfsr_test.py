@@ -12,7 +12,7 @@ import random
 import numpy as np
 import pytest
 
-from FRLab.BooleanLogic import AND, VAR, XOR
+from FRLab.BooleanLogic import AND, NOT, VAR, XNOR, XOR
 
 from FRLab.FeedbackFunctions import FCSR, MPR, Fibonacci, Galois
 from FRLab.FeedbackRegister import FeedbackRegister
@@ -376,6 +376,12 @@ def test_general_inversion_agrees_with_reciprocal_plus_flip(n):
     ("s0 ^ s1s2",     XOR(VAR(0), AND(VAR(1), VAR(2)))),
     ("s0 ^ s1 ^ s2s3", XOR(VAR(0), VAR(1), AND(VAR(2), VAR(3)))),
     ("s0 ^ s1s2s3s4",  XOR(VAR(0), AND(VAR(1), VAR(2), VAR(3), VAR(4)))),
+    # bijective, but not written as s0 XOR (gates without s0): decided by the ANF
+    ("xnor(s0, s1s2)", XNOR(VAR(0), AND(VAR(1), VAR(2)))),
+    ("~s0 ^ s1s2",     XOR(NOT(VAR(0)), AND(VAR(1), VAR(2)))),
+    ("s0 ^ s0s1 ^ s1", XOR(VAR(0), AND(VAR(0), VAR(1)), AND(VAR(1), NOT(VAR(0))))),
+    # s0 three times: two cancel
+    ("s0 ^ s0 ^ s0 ^ s1s2", XOR(VAR(0), VAR(0), VAR(0), AND(VAR(1), VAR(2)))),
 ], ids=lambda v: v if isinstance(v, str) else "")
 def test_nonlinear_register_inverts_when_the_discarded_bit_is_linear(label, feedback):
     """A nonlinear register inverts when its feedback is s0 XOR (rest).
@@ -384,7 +390,9 @@ def test_nonlinear_register_inverts_when_the_discarded_bit_is_linear(label, feed
     equation that mentions it.  Writing the feedback as f = s0*A XOR B, that
     equation is solvable exactly when A == 1 -- the discarded bit enters
     linearly and alone, so it XORs back out.  Nonlinearity in B is irrelevant:
-    B's variables all survive the shift and can simply be re-read.
+    B's variables all survive the shift and can simply be re-read.  The
+    feedback need not be written that way: A is a property of the function,
+    not of its gates.
     """
     n = 5
     forward = Fibonacci(n, [1] * (n + 1))
@@ -413,6 +421,7 @@ def test_nonlinear_register_inverts_when_the_discarded_bit_is_linear(label, feed
     ("s1s2 -- bit 0 absent, A = 0",            AND(VAR(1), VAR(2))),
     ("s0s1 -- bit 0 only in a product, A = s1", AND(VAR(0), VAR(1))),
     ("s0 ^ s0s1 -- A = 1 ^ s1, not constant",   XOR(VAR(0), AND(VAR(0), VAR(1)))),
+    ("s0 ^ s0 ^ s1s2 -- s0 cancels, A = 0",      XOR(VAR(0), VAR(0), AND(VAR(1), VAR(2)))),
 ], ids=lambda v: v if isinstance(v, str) else "")
 def test_invert_rejects_a_non_bijective_register(label, feedback):
     """Registers whose discarded bit cannot be recovered are refused.

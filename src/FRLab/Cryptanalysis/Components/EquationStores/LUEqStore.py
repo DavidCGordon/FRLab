@@ -2,12 +2,8 @@ import numba
 import numpy as np
 from numba.core import types as nb_types
 
-from FRLab.BooleanLogic import BooleanFunction
+from FRLab.BooleanLogic import BooleanANF, BooleanFunction
 
-from FRLab.Cryptanalysis.Components.Adapters.equation_repr import (
-    boolean_function_to_coef_vector,
-    extract_monomials,
-)
 from FRLab.Cryptanalysis.Components.EquationStores.FilteringEqStore import (
     FilteringEqStore,
 )
@@ -331,22 +327,21 @@ class LUEqStore(IndexedEqStore, FilteringEqStore):
         self.solved_for = new_solved_for
         self._extra_constants = new_extra_consts
 
-    def insert_equation(
-        self,
-        equation: BooleanFunction | np.ndarray[tuple[int],np.dtype[np.uint8]],
+    def insert_equation(self,
+        equation: BooleanFunction | BooleanANF | np.ndarray[tuple[int],np.dtype[np.uint8]],
         identifier: Any = None,
         translate_ANF: bool = True
     ):
         """Insert an equation into the LU store.
 
         The equation will be decomposed, and checked for linear dependence (filtering out
-        informatuion which is redundant, allowing addition but not scaling). Returns whether
+        information which is redundant, allowing addition but not scaling). Returns whether
         or not the equation was successfully added or not (i.e. whether or not it was
         linearly independent). Has variants for both consistent and inconsistent systems.
 
-        :param equation: The equation to insert, as a BooleanFunction(or numpy array, if the
-            equation store is static)
-        :type equation: BooleanFunction | np.ndarray[tuple[int],np.dtype[np.uint8]]
+        :param equation: The equation to insert, as a BooleanFunction or BooleanANF (or numpy
+            array, if the equation store is static)
+        :type equation: BooleanFunction | BooleanANF | np.ndarray[tuple[int],np.dtype[np.uint8]]
         :param identifier: Additional metadata about an equation such as a clock time,
             or cube used to generate the equation, defaults to None
         :type identifier: Any, optional
@@ -372,20 +367,17 @@ class LUEqStore(IndexedEqStore, FilteringEqStore):
                     f"Equation store has {self.num_vars} variables, " +
                     f"but the provided ndarray has shape {equation.shape}."
                 )
+
             coef_vector = equation
 
-        elif isinstance(equation, BooleanFunction):
-            for comb in extract_monomials(equation, translate_ANF):
-                if comb not in self.comb_to_idx:
-                    self._update_known_monomials(comb)
-
+        elif isinstance(equation, (BooleanFunction, BooleanANF)):
+            # the monomials first: a new one may widen the matrices
+            monomials = self._known_monomials_of(equation, translate_ANF)
             coef_vector = np.zeros(self.lower_matrix.shape[1], dtype=np.uint8)
-            coef_vector[:self.num_vars] = boolean_function_to_coef_vector(
-                equation, self.comb_to_idx, self.num_vars, translate_ANF
-            )
+            coef_vector[[self.comb_to_idx[comb] for comb in monomials]] = 1
         else:
             raise TypeError(
-                f"Equation must be a BooleanFunction or ndarray, not {type(equation)}."
+                f"Equation must be a BooleanFunction, BooleanANF or ndarray, not {type(equation)}."
             )
 
         if self.consistent and () in self.comb_to_idx:

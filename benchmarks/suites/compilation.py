@@ -1,4 +1,4 @@
-"""Compiling a feedback function's update to machine code with numba, for each
+"""Compiling a feedback function's update to machine code, for each
 kind of register, and with and without the logic optimization compile() does
 first."""
 from FRLab.FeedbackFunctions import FeedbackFunction
@@ -19,7 +19,7 @@ _BUILDERS = {
 }
 
 
-@benchmark("Build the {kind} register, compile its update with numba (optimize={optimize}), "
+@benchmark("Build the {kind} register, compile its update (optimize={optimize}), "
            "and clock it once, checked against the uncompiled clock.",
            cases={**{name: {"kind": name, "optimize": True} for name in _BUILDERS},
                   **{f"{name}_unoptimized": {"kind": name, "optimize": False}
@@ -32,8 +32,8 @@ def build_and_compile(kind, optimize):
     expected.clock(compiled=False)
 
     def run():
-        # A fresh register every time: compile() keeps the compiled update on
-        # the feedback function, so reusing one would time a cache hit.
+        # a fresh register every time: compile() keeps the compiled update on
+        # the feedback function, so reusing one would time a cache hit
         fn = build()
         fn.compile(optimize=optimize)
         reg = FeedbackRegister(start, fn)

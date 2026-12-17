@@ -79,7 +79,7 @@ Since $`\gcd(N^2, C^2) = 1`$, the common factor of numerator and denominator is 
 - If $`(1+D) \nmid C`$, the fraction is already reduced. Its denominator has degree $`2L(a)`$, so $`\text{LC} = 2L(a)`$.
 - If $`C = (1+D)^e C'`$ with $`e \geq 1`$ and $`(1+D) \nmid C'`$, one factor cancels: $`Y = N^2 / \big((1+D)^{2e-1} C'^2\big)`$, which is reduced because $`(1+D) \nmid N`$. So $`\text{LC} = 2L(a) - 1`$.
 
-In words: the LC is $`2L(a) - 1`$ if $`1`$ is a root of $`a`$, and $`2L(a)`$ otherwise. Every root other than $`1`$ doubles its Jordan size, and the root $`1`$, of Jordan size $`e`$, goes to Jordan size $`2e - 1`$. The factor $`(1+D)`$ never raises the LC above $`2L(a)`$. Small cases: the all-ones sequence gives LC $`1`$; the sequence $`1, 0`$ repeating gives $`3`$; $`1, 1, 0`$ repeating gives $`4`$; an m-sequence of degree 3 gives $`6`$. Measured by exhaustive computation over every nonzero word of length $`T \leq 8`$, repeated with period $`T`$ (502 pairs of word and period, so a sequence with several such descriptions is counted once for each), the LC was $`2L`$ in 96 of them and $`2L - 1`$ in 406. The rule is asserted in `test/spec_tests/Tools/test_clock_controlled.py`; the full sweep is not part of the tests.
+In words: the LC is $`2L(a) - 1`$ if $`1`$ is a root of $`a`$, and $`2L(a)`$ otherwise. Every root other than $`1`$ doubles its Jordan size, and the root $`1`$, of Jordan size $`e`$, goes to Jordan size $`2e - 1`$. The factor $`(1+D)`$ never raises the LC above $`2L(a)`$. Small cases: the all-ones sequence gives LC $`1`$; the sequence $`1, 0`$ repeating gives $`3`$; $`1, 1, 0`$ repeating gives $`4`$; an m-sequence of degree 3 gives $`6`$. Measured by exhaustive computation over every nonzero word of length $`T \leq 8`$, repeated with period $`T`$ (502 pairs of word and period, so a sequence with several such descriptions is counted once for each), the LC was $`2L`$ in 96 of them and $`2L - 1`$ in 406. The sweep is not part of the tests.
 
 ### LC Bound Procedure
 
@@ -159,7 +159,7 @@ In **controlled sampling**, of which shrinking is the example, the register adva
 
 ## LC Formulas for Classical Constructions
 
-The three generators below are implemented, for arbitrary input sequences, in `Tools/ClockControlled.py`, and the statements checked computationally are in `test/spec_tests/Tools/test_clock_controlled.py`.
+The values stated for the three generators below were measured with Berlekamp–Massey on their output sequences; none of the measurements is part of the tests.
 
 ### Shrinking Generator (SG)
 
@@ -179,7 +179,7 @@ Y(D) = \sum_{j=0}^{w-1} \frac{D^j\, N_j(D^w)}{C'(D^w)}
 
 has a denominator of degree $`w \cdot \deg C' \leq w \cdot L_B`$, and each numerator term has degree $`\deg D^j N_j(D^w) \leq (w - 1) + w(\deg C' - 1) < w \cdot \deg C'`$, below that of the denominator. This gives the bound. Coprimality of $`q_A`$ and $`q_B`$ is not needed for it.
 
-The bound is not an equality in general, even when the periods are coprime. Take the control $`1,1,1,0,0,0,0,0,0,0`$ repeating, with $`q_A = 10`$ and $`w = 3`$, and for the data an m-sequence of degree 3, with $`q_B = 7`$ and $`L_B = 3`$. The selected times are $`10k + j`$ for $`j = 0, 1, 2`$, and $`10k + j \equiv 3k + j \pmod 7`$, so $`y[3k + j] = b[10k + j] = b[3k + j]`$: the output is the data sequence itself, of LC 3 against $`w \cdot L_B = 9`$. This case is asserted in `test/spec_tests/Tools/test_clock_controlled.py`.
+The bound is not an equality in general, even when the periods are coprime. Take the control $`1,1,1,0,0,0,0,0,0,0`$ repeating, with $`q_A = 10`$ and $`w = 3`$, and for the data an m-sequence of degree 3, with $`q_B = 7`$ and $`L_B = 3`$. The selected times are $`10k + j`$ for $`j = 0, 1, 2`$, and $`10k + j \equiv 3k + j \pmod 7`$, so $`y[3k + j] = b[10k + j] = b[3k + j]`$: the output is the data sequence itself, of LC 3 against $`w \cdot L_B = 9`$.
 
 When $`\gcd(q_A, q_B) \neq 1`$, the decimation $`\rho \mapsto \rho^{q_A}`$ can collapse distinct roots, and the LC can then fall further below $`w \cdot L_B`$. It need not collapse them: with $`q_A = 3`$ and a data m-sequence of degree 4, the roots $`\rho, \rho^2, \rho^4, \rho^8`$ cube to four distinct elements of order 5.
 
@@ -191,7 +191,7 @@ In the odd–even decomposition $`w = 2^a w'`$ with $`w'`$ odd, the factor $`w'`
 L(\text{SG}) \leq 2^{n_A-1} \cdot n_B.
 ```
 
-The bound is attained in the four cases below, which `test_clock_controlled.py` asserts:
+The bound is attained in the four cases below, for the Fibonacci registers `Fibonacci(3, '3')`, `Fibonacci(4, '3')` and `Fibonacci(5, '12')`:
 
 | $`n_A`$ | $`n_B`$ | $`w`$ | LC |
 |---|---|---|---|
@@ -210,7 +210,7 @@ Measured by exhaustive computation over every pair of primitive polynomials and 
 | 4 | 5 | 40 | 2 of 12 | 35 |
 | 5 | 4 | 64 | 6 of 12 | 60 |
 
-The row $`(4, 5)`$ of the first table is therefore a statement about the polynomial pair the test uses, not about every such pair. The shortfall at $`(5, 3)`$ is asserted in `test/spec_tests/Tools/test_clock_controlled.py`; the full sweep is not part of the tests.
+The row $`(4, 5)`$ of the first table is therefore a statement about the polynomial pair named above it, not about every such pair.
 
 ### Self-Shrinking Generator (SSG)
 
@@ -250,8 +250,6 @@ Measured by exhaustive computation over every m-sequence of degree $`n`$ and eve
 
 The measured maximum equals Blackburn's bound at $`n = 3, 5, 6, 7`$; at $`n = 4`$ it is $`5`$, one below.
 
-That the LC lies below $`2^{n-1}`$ is asserted in `test/spec_tests/Tools/test_clock_controlled.py` for $`n = 3, 4, 5`$; the full sweep is not part of the tests.
-
 ### Alternating-Step Generator (ASG)
 
 The alternating-step generator uses a control LFSR $`A`$ (period $`q_A`$, $`w`$ ones per period) to clock two data LFSRs, $`B`$ with LC $`L_B`$ and $`C`$ with LC $`L_C`$. When $`A[t] = 1`$ the register $`B`$ advances; when $`A[t] = 0`$ the register $`C`$ advances. The output is
@@ -278,7 +276,7 @@ So $`u`$ is the $`q_A`$-phase interleaving of decimations of $`B`$ by $`w`$, tak
 
 For m-sequence control, $`q_A = 2^{n_A} - 1`$ and the bound reads $`L(\text{ASG}) \leq (2^{n_A}-1)(L_B + L_C)`$. [Günther 1987](../Bibliography.md#gunther1987) treats the case of a de Bruijn control sequence of period $`2^k`$ and gives the upper bound $`L \leq (m_1 + m_2)\,2^k`$ for data registers of lengths $`m_1`$ and $`m_2`$; the derivation above is the corresponding upper bound for a general control period $`q_A`$.
 
-At $`n_A = 3`$, $`n_B = 4`$, $`n_C = 5`$ the LC, measured by exhaustive computation over all 24 triples of primitive polynomials, is $`63 = 7 \times 9`$, which meets the bound exactly. The value 63 at these parameters is asserted in `test/spec_tests/Tools/test_clock_controlled.py`; the full sweep is not part of the tests.
+At $`n_A = 3`$, $`n_B = 4`$, $`n_C = 5`$ the LC, measured by exhaustive computation over all 24 triples of primitive polynomials, is $`63 = 7 \times 9`$, which meets the bound exactly.
 
 ## Connections
 
@@ -286,10 +284,3 @@ At $`n_A = 3`$, $`n_B = 4`$, $`n_C = 5`$ the LC, measured by exhaustive computat
 - **[Roots and the Algebraic Closure](../foundations/Roots%20and%20the%20Algebraic%20Closure.md):** Root labels, Frobenius orbits, odd-denominator constraint.
 - **[Root Multiplicities and Jordan Decomposition](../linear-complexity/Root%20Multiplicities%20and%20Jordan%20Decomposition.md):** Jordan blocks and multiplicity brackets for even interleaving rates.
 - **[Root Expressions and LC Estimation](../linear-complexity/root-expressions-and-lc-estimation/The%20Five%20Root-Expression%20Propositions.md):** The XOR combination rule used in phase cancellation and ASG decomposition.
-
-## Source
-
-| | |
-|---|---|
-| `Tools/ClockControlled.py` | `shrinking_generator`, `self_shrinking_generator`, `alternating_step_generator` |
-| `test/spec_tests/Tools/test_clock_controlled.py` | LC checks for the three generators |

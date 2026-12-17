@@ -21,7 +21,7 @@ from FRLab.Cryptanalysis.Components.EquationSolving.LU_Solver import LUSolver
 from FRLab.Cryptanalysis.Components.EquationStores.LUEqStore import LUEqStore
 
 if TYPE_CHECKING:
-    from FRLab.BooleanLogic import BooleanFunction
+    from FRLab.BooleanLogic import BooleanANF
 
 log = get_logger(__name__)
 
@@ -55,7 +55,9 @@ class NAAOfflineData:
 
 @log.stage("Offline phase (Naive Algebraic Attack)")
 def NAA_offline(
-    feedback_fn, output_fn, init_rounds,
+    feedback_fn,
+    output_fn,
+    init_rounds,
     time_limit,
 
     # both are needed to specify a monomial layout:
@@ -64,6 +66,7 @@ def NAA_offline(
     variable_blocks = None
 ) -> NAAOfflineData:
     start_time = time.time()
+
     if monomial_profiles != None and variable_blocks != None:
         log.info("Monomial profile optimization: on")
 
@@ -97,7 +100,7 @@ def NAA_offline(
         for v in range(len(feedback_fn)):
             eqs._update_known_monomials((v,))
 
-        eq_gen = SubstitutionEqGenerator(feedback_fn, output_fn, 2**feedback_fn.size)
+        eq_gen = SubstitutionEqGenerator(feedback_fn, output_fn, 2**feedback_fn.size, anf=True)
         # monomials are discovered as equations arrive, so there is no total
         total = None
 
@@ -105,8 +108,8 @@ def NAA_offline(
     found = log.progress("Equations found", total=total, unit="eq")
 
     # main loop:
-    for t, equation in enumerate(eq_gen): #type: ignore  (to narrow types correctly)
-        equation: BooleanFunction | np.ndarray[tuple[int],np.dtype[np.uint8]]
+    for t, equation in enumerate(eq_gen): # type: ignore  (to narrow types correctly)
+        equation: BooleanANF | np.ndarray[tuple[int],np.dtype[np.uint8]]
 
         if t < init_rounds:
             continue
@@ -128,8 +131,10 @@ def NAA_offline(
 
         if time_limit and (time.time() - start_time >= time_limit):
             found.close()
-            log.warning("Time limit reached after %s, with %d/%d equations",
-                        format_duration(time.time() - start_time), eqs.num_eqs, eqs.num_vars)
+            log.warning(
+                "Time limit reached after %s, with %d/%d equations",
+                format_duration(time.time() - start_time), eqs.num_eqs, eqs.num_vars
+            )
             break
 
     found.close()

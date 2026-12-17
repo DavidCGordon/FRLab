@@ -84,16 +84,24 @@ def format_duration(seconds: float) -> str:
 _SI_UNITS = {"b"}
 
 
-def _format_rate(count: float, seconds: float, unit: str) -> str:
+def _format_rate(
+    count: float,
+    seconds: float,
+    unit: str
+) -> str:
     rate = count / seconds if seconds > 0 else 0.0
+
+    # the largest prefix the rate reaches, if any
     for scale, suffix in ((1e9, "G"), (1e6, "M"), (1e3, "k")):
         if rate >= scale:
             value, prefix = f"{rate / scale:.1f}", suffix
             break
     else:
         value, prefix = (f"{rate:.0f}" if rate >= 10 else f"{rate:.2g}"), ""
+
     if unit in _SI_UNITS:
         return f"{value} {prefix}{unit}/s"
+
     number = value + prefix
     return f"{number} {unit}/s" if unit else f"{number}/s"
 
@@ -173,7 +181,11 @@ class Reporter:
         self.logger = logging.getLogger(name)
 
     # -- plain lines ---------------------------------------------------------
-    def log(self, level: int, msg: str, *args: Any) -> None:
+    def log(self,
+        level: int,
+        msg: str,
+        *args: Any
+    ) -> None:
         """Log a line at `level`, indented to the current depth.
 
         :param level: The logging level.
@@ -202,20 +214,29 @@ class Reporter:
         """Log an ERROR line (see `log`)."""
         self.log(logging.ERROR, msg, *args)
 
-    def _emit(self, level: int, depth: int, msg: str, *args: Any, progress: bool = False,
-              ends_section: bool = False) -> None:
+    def _emit(self,
+        level: int,
+        depth: int,
+        msg: str,
+        *args: Any,
+        progress: bool = False,
+        ends_section: bool = False
+    ) -> None:
         # lines whose depth is known already (headers, summaries): no lookup
         if self.logger.isEnabledFor(level):
-            # A blank line, the enclosing bars alone, between the line that
+            # a blank line, the enclosing bars alone, between the line that
             # ends a stage or step and whatever follows it at the same depth,
             # so that one section's end and the next one's start are not
-            # adjacent. The end of the enclosing section, one level out, gets
-            # none.
+            # adjacent; the end of the enclosing section, one level out, gets
+            # none
             if _spacing.after_end_at == depth and not progress:
-                self.logger.log(level, "", extra={"frlab_depth": depth, "frlab_progress": False},
-                                stacklevel=4)
+                self.logger.log(
+                    level, "", extra={"frlab_depth": depth, "frlab_progress": False},
+                    stacklevel=4
+                )
             if not progress:
                 _spacing.after_end_at = depth if ends_section else None
+
         self.logger.log(
             level, msg, *args,
             extra={"frlab_depth": depth, "frlab_progress": progress},
@@ -276,16 +297,22 @@ class Reporter:
             self._emit(level, scope.depth, "%s", title)
         return scope
 
-    def _close_stage(self, scope: _Scope, failure: BaseException | None = None) -> None:
+    def _close_stage(self,
+        scope: _Scope,
+        failure: BaseException | None = None
+    ) -> None:
         self._end_step(scope, failure)
         if not scope.shown:
             return
+
         elapsed = format_duration(time.perf_counter() - scope.start)
         if failure is None:
             self._emit(scope.level, scope.depth, "%s finished: %s", scope.title, elapsed, ends_section=True)
         else:
-            self._emit(max(scope.level, logging.WARNING), scope.depth, "%s failed after %s (%s)",
-                       scope.title, elapsed, type(failure).__name__, ends_section=True)
+            self._emit(
+                max(scope.level, logging.WARNING), scope.depth, "%s failed after %s (%s)",
+                scope.title, elapsed, type(failure).__name__, ends_section=True
+            )
 
     # -- steps -----------------------------------------------------------------
     def step(self,
@@ -320,17 +347,23 @@ class Reporter:
         if scope.step_shown:
             self._emit(scope.step_level, scope.body_depth, "%s", title)
 
-    def _end_step(self, scope: _Scope, failure: BaseException | None = None) -> None:
+    def _end_step(self,
+        scope: _Scope,
+        failure: BaseException | None = None
+    ) -> None:
         for meter in list(scope.meters):
             meter.close(quiet=failure is not None)
         scope.meters.clear()
 
         if scope.step_title is None:
             return
+
         if scope.step_shown and failure is None:
             elapsed = format_duration(time.perf_counter() - scope.step_start)
-            self._emit(scope.step_level, scope.body_depth, "%s finished: %s", scope.step_title, elapsed,
-                       ends_section=True)
+            self._emit(
+                scope.step_level, scope.body_depth, "%s finished: %s", scope.step_title, elapsed,
+                ends_section=True
+            )
         scope.step_title = None
 
     # -- meters ----------------------------------------------------------------
@@ -391,12 +424,19 @@ class Meter:
         `Check 1: 544/544 in 0.00 s (1.2M bits/s); satisfied`.
     """
 
-    def __init__(self, reporter: Reporter, description: str, total: int | None, level: int, unit: str):
+    def __init__(self,
+        reporter: Reporter,
+        description: str,
+        total: int | None,
+        level: int,
+        unit: str
+    ):
         self.reporter = reporter
         self.description = description
         self.total = total
         self.level = level
         self.unit = unit
+
         self.count = 0
         self.status = ""
         self.result = ""
@@ -407,6 +447,8 @@ class Meter:
         self.shown = reporter.logger.isEnabledFor(level)
         self._last_push = 0.0
         self._last_log = self.start
+
+        # the live bars that show the meter, if it is shown at all
         self._displays: list[_LiveDisplay] = []
         if self.shown:
             for display in _live_displays_for(reporter.logger, level):
@@ -490,19 +532,25 @@ class Meter:
         if self.closed:
             return
         self.closed = True
+
         for display in self._displays:
             display.remove(self)
         if not self.shown or quiet:
             return
+
         # a loop over nothing ("Matrix solves: 0/0") has nothing to summarize
         if summary is None and self.total == 0:
             return
+
         if summary is None:
             elapsed = time.perf_counter() - self.start
-            summary = (f"{self.description}: {_format_count(self.count, self.total)} "
-                       f"in {format_duration(elapsed)} ({_format_rate(self.count, elapsed, self.unit)})")
+            summary = (
+                f"{self.description}: {_format_count(self.count, self.total)} "
+                f"in {format_duration(elapsed)} ({_format_rate(self.count, elapsed, self.unit)})"
+            )
             if self.result:
                 summary += f"; {self.result}"
+
         self.reporter._emit(self.level, self.depth, "%s", summary)
 
 
@@ -676,7 +724,8 @@ class _ConsoleFormatter(logging.Formatter):
         message = record.getMessage()
         if record.levelno >= logging.WARNING:
             message = f"{record.levelname}: {message}"
-        # rstrip: a blank line is its indentation's bars alone.
+
+        # rstrip: a blank line is its indentation's bars alone
         return f"{getattr(record, 'frlab_indent', '')}{message}".rstrip()
 
 

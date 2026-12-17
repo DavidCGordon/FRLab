@@ -16,17 +16,21 @@ import random
 import numpy as np
 import pytest
 
-from FRLab.BooleanLogic import AND, VAR
+from FRLab.BooleanLogic import AND, VAR, XOR
+from FRLab.BooleanLogic.BooleanFunction import BooleanFunction
 from FRLab.BooleanLogic.ChainingGeneration.TemplateBuilding import (
+    DISTINCT,
     GATE,
     NONCONSTANT,
     OPTIONAL,
+    UNIQUE,
     VALUE,
 )
 from FRLab.BooleanLogic.ChainingGeneration.Templates import (
     fast_template,
     three_majority_template,
 )
+from FRLab.BooleanLogic.SAT import get_sat_solver, using_sat_solver
 
 from FRLab.FeedbackFunctions import CMPR, MPR
 
@@ -62,6 +66,50 @@ def test_a_filter_rejects_an_optional_that_drops():
                            source=OPTIONAL({"drop_chance": 1.0}, source=VALUE(VAR(0))))
     with pytest.raises(ValueError, match="expects an output from its source"):
         template.sample()
+
+
+# ── the solver behind the filters ────────────────────────────────────────────
+
+def test_filters_compare_with_minisat_unless_the_user_chose_a_solver(monkeypatch):
+    """Each filter compares by SAT with "minisat22", unless the user set a solver.
+
+    The filters compare small functions, where creating the solver is most of
+    a comparison, and "minisat22" is much quicker to create than the library's
+    default. That is a preference of the filters, so a solver the user chose
+    (`using_sat_solver`, `set_sat_solver`) still decides. The setting is
+    recorded here at each comparison. NONCONSTANT compares each sample with
+    the two constants; DISTINCT and UNIQUE compare a sample with the functions
+    they have kept, so it is their second sample that is compared, with the
+    first.
+    """
+    used = []
+    original = BooleanFunction.functionally_equivalent
+    monkeypatch.setattr(
+        BooleanFunction, "functionally_equivalent",
+        lambda self, other: used.append(get_sat_solver()) or original(self, other),
+    )
+    for chosen, expected in [(None, "minisat22"), ("glucose4", "glucose4")]:
+        for filter_class in (NONCONSTANT, DISTINCT, UNIQUE):
+            used.clear()
+            template = filter_class(
+                {
+                    # a group of its own: the kept functions are held per group, on the class
+                    "group_id": ("solver test", expected, filter_class.__name__),
+                    # the second sample repeats the first, so let it through after one attempt
+                    "attempt_limit": 1,
+                    "disable_on_failure": True,
+                },
+                source=VALUE(XOR(VAR(0), VAR(1))),
+            )
+            if chosen is None:
+                template._sample()
+                template._sample()
+            else:
+                with using_sat_solver(chosen):
+                    template._sample()
+                    template._sample()
+            assert used, f"{filter_class.__name__} made no comparison"
+            assert set(used) == {expected}, (filter_class.__name__, used)
 
 
 # ── three_majority_template ──────────────────────────────────────────────────

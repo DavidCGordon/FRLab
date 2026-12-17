@@ -4,6 +4,7 @@ from typing import Any
 import numpy as np
 
 from FRLab.BooleanLogic.FunctionInputs import CONST
+from FRLab.BooleanLogic.SAT import _preferring_sat_solver
 
 
 class TEMPLATE:
@@ -124,6 +125,15 @@ class SAMPLE(TEMPLATE): # pick one child according to distribution
 
 
 # Filters
+#
+# The filters compare sampled functions by SAT (`functionally_equivalent`).
+# The functions are small, so most of a comparison is creating the solver, and
+# the filters prefer this one, which is over ten times quicker to create than
+# the library's default ("cadical195", chosen for large instances). The answer
+# is the same with any solver, so the choice changes no sample. A solver the
+# user chose with `set_sat_solver` or `using_sat_solver` is used instead.
+FILTER_SOLVER = "minisat22"
+
 class NONCONSTANT(TEMPLATE):
     source: TEMPLATE
     def __init__(self,
@@ -152,10 +162,11 @@ class NONCONSTANT(TEMPLATE):
                 raise ValueError("NONCONSTANT template object expects a single output from its source, but several were returned.")
 
             is_constant = False
-            for constant in [CONST(0),CONST(1)]:
-                if output[0].functionally_equivalent(constant):
-                    is_constant = True
-                    break
+            with _preferring_sat_solver(FILTER_SOLVER):
+                for constant in [CONST(0),CONST(1)]:
+                    if output[0].functionally_equivalent(constant):
+                        is_constant = True
+                        break
 
             if not is_constant:
                 return output
@@ -207,10 +218,11 @@ class DISTINCT(TEMPLATE):
                 raise ValueError("DISTINCT template object expects a single output from its source, but several were returned.")
 
             is_distinct = True
-            for fn in DISTINCT._function_cache[self.group_id]:
-                if output[0].functionally_equivalent(fn):
-                    is_distinct = False
-                    break
+            with _preferring_sat_solver(FILTER_SOLVER):
+                for fn in DISTINCT._function_cache[self.group_id]:
+                    if output[0].functionally_equivalent(fn):
+                        is_distinct = False
+                        break
 
             if is_distinct:
                 DISTINCT._function_cache[self.group_id].append(output[0])
@@ -270,10 +282,11 @@ class UNIQUE(TEMPLATE):
                 raise ValueError("UNIQUE template object expects a single output from its source, but several were returned.")
 
             is_distinct = True
-            for fn in UNIQUE._function_cache[self.group_id]:
-                if output[0].functionally_equivalent(fn):
-                    is_distinct = False
-                    break
+            with _preferring_sat_solver(FILTER_SOLVER):
+                for fn in UNIQUE._function_cache[self.group_id]:
+                    if output[0].functionally_equivalent(fn):
+                        is_distinct = False
+                        break
 
             if is_distinct:
                 UNIQUE._function_cache[self.group_id].append(output[0])

@@ -38,40 +38,69 @@ def field_eye(field, size):
 
 # Gaussian Elimination matrix inversion:
 def field_invert(field, matrix):
-    #check to ensure matrix is square:
+    # check to ensure matrix is square:
     if len(matrix.shape) != 2 or matrix.shape[0] != matrix.shape[1]:
         raise ValueError(f"Matrix must be square, not shape {matrix.shape}")
-    size = matrix.shape[0]
 
-    #append the identity, to be transformed into the inverse
+    size = matrix.shape[0]
+    zero = field.zero()
+
+    # append the identity, to be transformed into the inverse
     appended = field_eye(field, size)
     matrix = np.concatenate([matrix,appended], axis = 1)
 
-    #gaussian reduction:
+    # Every entry is a field element in its reduced form from here on: the
+    # input's are reduced by adding zero, and every later entry is the result
+    # of a field operation. So an entry is zero exactly when it equals `zero`,
+    # and the row operations below skip the entries they would leave unchanged:
+    # a row whose multiplier is zero, and the columns where the row being
+    # subtracted is zero. Each operation is a Python call on rational functions,
+    # and (I + UD) and its inverse are partly zero, so most of the work is there.
+    for i in range(size):
+        for j in range(size):
+            if matrix[i, j] != zero:
+                matrix[i, j] = matrix[i, j] + zero
+
+    # gaussian reduction:
     for pivot in range(size):
         # swap for a row with nonzero pivot
-        offset = ((matrix[pivot:, pivot]) != field.zero()).argmax()
+        offset = ((matrix[pivot:, pivot]) != zero).argmax()
         matrix[[pivot, pivot+offset]] = matrix[[pivot+offset, pivot]]
 
-        # find the values we are zeroing out and create a matrix of changes
+        # zero out the column below the pivot (+ and - are the same in GF(2))
         pivot_value = matrix[pivot, pivot]
-        row_multipliers = matrix[pivot+1:, pivot][:,np.newaxis] / pivot_value
-        change = row_multipliers * matrix[pivot]
+        if pivot_value == zero:
+            # no row from here down has a nonzero entry in this column
+            raise ZeroDivisionError(
+                "the matrix is singular: no nonzero pivot in column "
+                f"{pivot}"
+            )
 
-        # apply the changes to update matrix (+ and - are the same in GF(2))
-        matrix[pivot+1:] += change
+        # only the pivot row's nonzero columns change the rows below
+        columns = [col for col in range(pivot, 2*size) if matrix[pivot, col] != zero]
+        for row in range(pivot+1, size):
+            if matrix[row, pivot] == zero:
+                continue
+            row_multiplier = matrix[row, pivot] / pivot_value
+            for col in columns:
+                matrix[row, col] = matrix[row, col] + row_multiplier * matrix[pivot, col]
 
     # normalize rows by pivot
     for i in range(size):
-        matrix[i] /= matrix[i][i]
+        pivot_value = matrix[i, i]
+        for col in range(2*size):
+            if matrix[i, col] != zero:
+                matrix[i, col] = matrix[i, col] / pivot_value
 
     # backsubstitution/jordan reduction:
     for pivot in range(size-1,0,-1):
-        row_multipliers = matrix[:pivot, pivot][:,np.newaxis]
-        change = row_multipliers * matrix[pivot]
-
-        # apply the changes to update matrix (+ and - are the same in GF(2))
-        matrix[:pivot] += change
+        columns = [col for col in range(pivot, 2*size) if matrix[pivot, col] != zero]
+        for row in range(pivot):
+            row_multiplier = matrix[row, pivot]
+            if row_multiplier == zero:
+                continue
+            for col in columns:
+                matrix[row, col] = matrix[row, col] + row_multiplier * matrix[pivot, col]
 
     return (matrix[:, size:])
 

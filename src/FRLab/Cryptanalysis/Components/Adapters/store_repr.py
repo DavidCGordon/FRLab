@@ -80,9 +80,9 @@ def to_coef_matrix(store) -> tuple[NDArray[np.uint8], dict, dict]:
             i2c = dict(store.idx_to_comb)
         else:
             # Build index maps from scratch (GroebnerEqStore)
-            all_monomials: set[frozenset[int]] = set()
+            all_monomials: set[tuple[int, ...]] = set()
             for eq in store.equations:
-                all_monomials |= eq.terms
+                all_monomials.update(eq.monomials())
             sorted_monomials = sorted(
                 all_monomials,
                 key=lambda m: (len(m), tuple(sorted(m)))
@@ -93,7 +93,7 @@ def to_coef_matrix(store) -> tuple[NDArray[np.uint8], dict, dict]:
         n = len(c2i)
         matrix = np.zeros((len(store.equations), n), dtype=np.uint8)
         for row, eq in enumerate(store.equations):
-            for term in eq.terms:
+            for term in eq.monomials():
                 comb = tuple(sorted(term))
                 if comb in c2i:
                     matrix[row, c2i[comb]] = 1

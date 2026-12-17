@@ -114,7 +114,7 @@ every candidate tag: whatever CD tags, and any hotfix candidate an admin tags
 by hand. It builds a wheel from the tagged commit, times it on the library's
 main workloads, and compares the results with the release before. The report
 is the run's summary, and the results are its artifact `benchmarks`, kept for
-90 days. It takes about 80 minutes, holds no secret, can only read, and
+90 days. It takes about 110 minutes, holds no secret, can only read, and
 publishes nothing.
 
 Nothing waits for it: CD's run has finished by the time a candidate's

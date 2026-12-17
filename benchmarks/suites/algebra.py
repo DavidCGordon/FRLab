@@ -12,7 +12,7 @@ from FRLab.FeedbackRegister import FeedbackRegister
 
 from FRLab.Tools import MersenneTools
 from FRLab.Tools.AlgClosure import NumberTheory
-from FRLab.Tools.AlgClosure.DLP import DLP_brute_force
+from FRLab.Tools.AlgClosure.DLP import DLP_brute_force, discrete_logarithm
 from FRLab.Tools.ResolventSolving import field_eye, field_invert
 
 from benchmarks import targets
@@ -64,6 +64,75 @@ def discrete_log():
 
     def run():
         assert dlp(target) == 50_000
+    return run
+
+
+# What each field makes discrete_logarithm do: the order 2^n - 1 of x, and how
+# its prime factors are searched.
+_LOG_FIELDS = {
+    "gf_2_17": (17, "a prime, by baby and giant steps; the logarithm of the brute-force benchmark"),
+    "gf_2_31": (31, "a prime, by 46,341 baby steps"),
+    "gf_2_42": (42, "3^2 * 7^2 * 43 * 127 * 337 * 5419, a digit at a time"),
+    "gf_2_59": (59, "179951 by steps and a 42-bit prime by index calculus"),
+    "gf_2_61": (61, "a prime, by index calculus"),
+    "gf_2_64": (64, "seven primes below 2^23, on two words to an element"),
+    "gf_2_96": (96, "twelve primes, the largest of 25 bits, on two words"),
+}
+
+
+@benchmark("8 discrete logarithms to the base x in GF(2^{degree}), each the exponent it was built "
+           "from. The order of x: {how}.",
+           cases={name: {"degree": degree, "how": how} for name, (degree, how) in _LOG_FIELDS.items()})
+def discrete_logarithms(degree, how):
+    poly = list(targets.primitive_poly(degree))
+    # x^e for seeded exponents e (the first is the brute-force benchmark's), by
+    # squaring: an element is the integer whose bit i is the coefficient of x^i
+    rng = np.random.default_rng(15)
+    exponents = [50_000] + [int(e) % (2**degree - 1) for e in rng.integers(1, 2**62, 7)]
+    modulus = sum(c << i for i, c in enumerate(poly))
+    elements = []
+    for e in exponents:
+        power, square = 1, 2
+        while e:
+            for factor in ([square] if e & 1 else []):
+                # power * factor modulo the polynomial, a coefficient at a time
+                product = 0
+                while factor:
+                    if factor & 1:
+                        product ^= power
+                    factor >>= 1
+                    power <<= 1
+                    if power >> degree:
+                        power ^= modulus
+                power = product
+            squared, a, b = 0, square, square
+            while b:
+                if b & 1:
+                    squared ^= a
+                b >>= 1
+                a <<= 1
+                if a >> degree:
+                    a ^= modulus
+            square = squared
+            e >>= 1
+        elements.append([(power >> i) & 1 for i in range(degree)])
+    dlp = discrete_logarithm(poly, [0, 1] + [0] * (degree - 2))
+
+    def run():
+        assert [dlp(element) for element in elements] == exponents
+    return run
+
+
+@benchmark("Prepare discrete logarithms to the base x in GF(2^{degree}): {what}, checked on one logarithm.",
+           cases={"gf_2_61": {"degree": 61, "what": "the logarithms of 127 irreducible polynomials, by index calculus"},
+                  "gf_2_67": {"degree": 67, "what": "872,834 baby steps for the 40-bit prime factor of 2^67 - 1"}})
+def discrete_logarithm_setup(degree, what):
+    poly = list(targets.primitive_poly(degree))
+    x = [0, 1] + [0] * (degree - 2)
+    x_cubed = [0, 0, 0, 1] + [0] * (degree - 4)
+
+    def run():
+        assert discrete_logarithm(poly, x)(x_cubed) == 3
     return run
 
 

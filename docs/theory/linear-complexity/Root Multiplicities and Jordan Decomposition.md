@@ -35,7 +35,7 @@ A `JordanSet` has two pieces of data:
 - `roots` maps a field degree $`b`$ to a coverage value $`c`$. The pair $`(b,c)`$ corresponds to the coset class $`\langle b \cdot c \rangle`$ — roots in $`\mathbb{F}_{2^b}`$ whose cyclotomic coset has weight from 1 to $`c`$ (see [Root Expressions — Coset Classes](root-expressions-and-lc-estimation/Root%20Expressions%20and%20Coset%20Classes.md#coset-classes)).
 - `mults` is a set of possible Jordan block lengths. It is a set of lengths, not a scalar multiplicity and not the number of roots in the coset class.
 
-A `RootExpression` is implemented as a table of terms, grouped by the field degrees appearing in each term. It is an upper-bound object: addition and multiplication preserve possible contributions, even when a particular register or initial state causes cancellation.
+A `RootExpression` is implemented as a table of terms ([Weight Tables](../../architecture/root-counting/Weight%20Tables.md)), read through `root_table` grouped by the field degrees appearing in each term. It is an upper-bound object: addition and multiplication preserve possible contributions, even when a particular register or initial state causes cancellation.
 
 ## Jordan Decomposition and Products
 

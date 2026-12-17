@@ -7,6 +7,7 @@ remapping, composition, and the agreement between eval() and eval_ANF().
 """
 from itertools import product as iter_product
 
+import numpy as np
 import pytest
 
 from FRLab.BooleanLogic import AND, CONST, NOT, OR, VAR, XOR
@@ -164,6 +165,28 @@ def test_eval_eval_anf_agree_composite():
     """eval and eval_ANF agree for a nontrivial mixed-gate function."""
     fn = XOR(AND(VAR(0), VAR(1)), OR(VAR(1), VAR(2)))
     _check_eval_agreement(fn, 3)
+
+
+def test_values_on_numpy_bits_are_python_scalars():
+    """A value computed from a numpy array's bits is a Python scalar, and adds up without wrapping."""
+    fn = XOR(AND(VAR(0), VAR(1)), VAR(2))
+
+    for dtype, scalar in ((np.uint8, int), (np.int64, int), (np.bool_, bool)):
+        bits = np.array([1, 1, 0], dtype=dtype)
+        assert type(fn.eval(bits)) is scalar
+        assert type(fn.eval_ANF(bits)) is scalar
+        assert fn.eval(bits) == fn.eval_ANF(bits) == 1
+
+    # 300 ones: as numpy uint8 scalars, which keep their width, the values
+    # would add up to 300 - 256 = 44
+    rows = np.ones((300, 3), dtype=np.uint8)
+    assert sum(VAR(2).eval(row) for row in rows) == 300
+
+    # values that are not numpy scalars come back as the gates computed them:
+    # here one array of values, a column per variable
+    columns = fn.eval(np.array([[1, 0], [1, 1], [0, 0]], dtype=np.uint8))
+    assert isinstance(columns, np.ndarray)
+    assert list(columns) == [1, 0]
 
 
 # ── copy ──────────────────────────────────────────────────────────────────────

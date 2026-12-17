@@ -39,8 +39,7 @@ def reduce(equation_store, simplify_mode=None):
     anf_list = to_anf_list(equation_store)
     gb = GroebnerEqStore(simplify_mode=simplify_mode)
     for eq in anf_list:
-        bf = eq.to_BooleanFunction()
-        gb.enqueue_equation(bf)
+        gb.enqueue_equation(eq)
 
     gb.process_pending()
     return gb

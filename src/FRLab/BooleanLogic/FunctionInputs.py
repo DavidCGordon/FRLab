@@ -44,7 +44,9 @@ class CONST(BooleanFunction):
         vhdl_strings: Mapping[BooleanFunction, str],
         array_name: str
     ) -> str:
-        return f" '{self.value}' "
+        # a bool is the std_logic literal of its bit: 'True' is not one
+        value = int(self.value) if isinstance(self.value, bool) else self.value
+        return f" '{value}' "
     def _generate_python(self,
         python_strings: Mapping[BooleanFunction, str],
         array_name: str

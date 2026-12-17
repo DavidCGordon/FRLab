@@ -3,7 +3,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from FRLab.BooleanLogic import VAR, BooleanANF, BooleanFunction
+from FRLab.BooleanLogic import AND, CONST, OR, VAR, XOR, BooleanANF, BooleanFunction
+
+from FRLab.Compilation.Facts import Fact, Shift
 
 from FRLab.FeedbackFunctions import FeedbackFunction
 
@@ -12,6 +14,27 @@ from FRLab.Tools.RegisterSynthesis.nlfsrSynthesis import BM_NL
 
 if TYPE_CHECKING:
     from FRLab.FeedbackRegister import FeedbackRegister
+
+
+def feedback_word(
+    size: int,
+    polynomial: list[int]
+) -> int:
+    """The bits whose XOR `_from_poly` feeds into the top bit, as a word.
+
+    Each coefficient `idx` with `polynomial[idx] = 1` taps bit `size - idx`,
+    except the lowest such `idx`, which is the bit being computed.
+
+    :param size: The number of bits in the register.
+    :type size: int
+    :param polynomial: The coefficient list, lowest degree first.
+    :type polynomial: list[int]
+    :return: The word with those bits set.
+    :rtype: int
+    """
+    taps = [size - idx for idx, t in enumerate(polynomial) if t == 1][1:]
+    return sum(1 << bit for bit in taps)
+
 
 class Fibonacci(FeedbackFunction):
     """A linear (or nonlinear) feedback shift register in Fibonacci configuration.
@@ -118,16 +141,26 @@ class Fibonacci(FeedbackFunction):
             entry of his tables gives a primitive polynomial here.
         :type primitive_polynomial: str | list[int]
         """
-        #convert koopman strings
+        # convert koopman strings
         if isinstance(primitive_polynomial, str):
             primitive_polynomial = [int(x) for x in format(int(primitive_polynomial,16), f"0>{size}b")] + [1]
 
-        #assign attributes
+        # assign attributes
         self.primitive_polynomial = primitive_polynomial
         self.size = size
         self.is_inverted = False
 
         self.fn_list = self._from_poly(size,primitive_polynomial)
+
+    def compilation_facts(self) -> list[Fact]:
+        """The forward clock as a shift toward bit 0, the top bit the parity of the tapped bits.
+
+        :return: A `Shift` over the whole state, or none for the inverted register.
+        :rtype: list[Fact]
+        """
+        if self.is_inverted:
+            return []
+        return [Shift(0, self.size, feedback=feedback_word(self.size, self.primitive_polynomial))]
 
     def _inverse_feedback(self) -> list[BooleanFunction]:
         """Build the feedback list realizing the inverse of the current map.
@@ -156,6 +189,18 @@ class Fibonacci(FeedbackFunction):
         toward index 0 and discards s[0], so its inverse shifts toward n-1;
         an already-inverted register is the mirror image.
 
+        The condition is read from the feedback's structure when it can be:
+        if the feedback, flattened through its XOR gates, is a XOR of summands
+        among which s[d] appears an odd number of times as a lone variable and
+        no other summand reads s[d], then A == 1 and B is the XOR of the other
+        summands. This is the form of every linear register and of the
+        registers `from_seq(..., bijective=True)` builds. Any other feedback
+        is decided by its ANF as above, and B is then the feedback with s[d]
+        set to 0. Either way B is built on the feedback's own gates, so the
+        inverse is as large as the forward register: the ANF of a XOR of
+        minterms over m variables can have up to 2^m monomials, and an inverse
+        written as its ANF would be that large.
+
         :return: The feedback functions of the inverse register.
         :rtype: list[BooleanFunction]
         :raises ValueError: If the register is not a bijection, i.e. the
@@ -164,38 +209,73 @@ class Fibonacci(FeedbackFunction):
         n = self.size
 
         if not self.is_inverted:
-            # shift toward 0: bit 0 is discarded, the feedback lands on bit n-1.
-            # Undoing it shifts toward n-1, and B's variables move down one index.
+            # shift toward 0: bit 0 is discarded, the feedback lands on bit n-1;
+            # undoing it shifts toward n-1, and B's variables move down one index
             discarded, feedback_at, offset = 0, n - 1, -1
         else:
-            # mirror image: bit n-1 is discarded, the feedback lands on bit 0.
+            # mirror image: bit n-1 is discarded, the feedback lands on bit 0
             discarded, feedback_at, offset = n - 1, 0, +1
 
-        terms = [set(t) for t in BooleanANF.from_BooleanFunction(self.fn_list[feedback_at])]
-        coefficient = [t - {discarded} for t in terms if discarded in t]
-        remainder = [t for t in terms if discarded not in t]
+        feedback = self.fn_list[feedback_at]
 
-        if coefficient != [set()]:
-            raise ValueError(
-                f"This register is not invertible: bit {discarded} is discarded by "
-                f"the shift, so it can only be recovered if it appears in the "
-                f"feedback as a lone linear term. Its coefficient in the ANF is "
-                f"{'0 (the bit is absent)' if not coefficient else 'not the constant 1'}"
-                f", so distinct states collide and no inverse map exists."
-            )
+        # the summands of the feedback, read through nested XOR gates; a XOR
+        # gate met a second time is kept whole: its two occurrences cancel, and
+        # expanding shared gates again could take exponential time
+        summands: list[BooleanFunction] = []
+        expanded: set[BooleanFunction] = set()
+        stack: list[BooleanFunction] = [feedback]
+        while stack:
+            node = stack.pop()
+            if type(node) is XOR and node not in expanded:
+                expanded.add(node)
+                stack.extend(reversed(node.args))
+            else:
+                summands.append(node)
 
-        # The recovered bit: the feedback's own value, XOR the rest of the ANF
-        # re-indexed through the undone shift. Every other bit just reads the
-        # neighbour the undone shift brought it from.
-        recovered: list[list[int]] = (
-            [[feedback_at]] + [sorted(v + offset for v in t) for t in remainder]
-        )
-        new_fns: list[list[list[int]]] = [
-            recovered if i == discarded else [[i + offset]]
+        # the summands that are s[d] alone; a one-argument AND or OR is its
+        # argument (a linear register writes each tap as AND(VAR(k)))
+        lone: list[BooleanFunction] = []
+        rest: list[BooleanFunction] = []
+        for summand in summands:
+            core = summand
+            while type(core) in (AND, OR) and len(core.args) == 1:
+                core = core.args[0]
+            if type(core) is VAR and core.index == discarded:
+                lone.append(summand)
+            else:
+                rest.append(summand)
+
+        remainder = XOR(*rest) if rest else XOR(CONST(0))
+
+        if len(lone) % 2 == 1 and discarded not in remainder.idxs_used():
+            # f = s[d] XOR B with B the other summands, so A == 1
+            b = remainder.shift_indices(offset)
+        else:
+            terms = [set(t) for t in BooleanANF.from_BooleanFunction(feedback)]
+            coefficient = [t - {discarded} for t in terms if discarded in t]
+            if coefficient != [set()]:
+                raise ValueError(
+                    f"This register is not invertible: bit {discarded} is discarded by "
+                    f"the shift, so it can only be recovered if it appears in the "
+                    f"feedback as a lone linear term. Its coefficient in the ANF is "
+                    f"{'0 (the bit is absent)' if not coefficient else 'not the constant 1'}"
+                    f", so distinct states collide and no inverse map exists."
+                )
+            # f = s[d] XOR B with B independent of s[d], so B = f with s[d] = 0
+            # (re-indexed through the undone shift, as every bit of B is)
+            substitution: dict[int, BooleanFunction] = {
+                v: VAR(v + offset) for v in feedback.idxs_used() if v != discarded
+            }
+            substitution[discarded] = CONST(0)
+            b = feedback.compose(substitution)
+
+        # the recovered bit: the feedback's own value, XOR B re-indexed through
+        # the undone shift; every other bit just reads the neighbour the undone
+        # shift brought it from
+        return [
+            XOR(VAR(feedback_at), b) if i == discarded else BooleanFunction.from_ANF([[i + offset]])
             for i in range(n)
         ]
-
-        return [BooleanFunction.from_ANF(fn) for fn in new_fns]
 
     def invert(self) -> None:
         """Toggle the register between its forward and time-reversed
@@ -256,11 +336,9 @@ class Fibonacci(FeedbackFunction):
             not for bijectivity, and the resulting feedback carries the
             discarded bit inside larger products.
         """
+        # replacing fn_list discards update_matrix and the compiled update
         self.fn_list = self._inverse_feedback()
         self.is_inverted = not self.is_inverted
-
-        # update_matrix is derived from fn_list, which was just rebuilt
-        if 'update_matrix' in self.__dict__: del self.update_matrix
 
     @classmethod
     def from_seq(cls,
@@ -318,7 +396,7 @@ class Fibonacci(FeedbackFunction):
             the linear path, `_BM_NL_bijective` on the nonlinear one.
         """
         if not nonlinear:
-            #run berlekamp massey to determine primitive polynomial
+            # run berlekamp massey to determine primitive polynomial
             size, poly = berlekamp_massey(seq, bijective = bijective)
             fn = Fibonacci(size, poly[:size+1].tolist())
 
@@ -327,7 +405,7 @@ class Fibonacci(FeedbackFunction):
             fn = Fibonacci(size, [])
             fn[size-1].add_arguments(f)
 
-        #return Fibonacci LFSR parameters
+        # return Fibonacci LFSR parameters
         init_state = seq[:size]
         return init_state, fn
 
@@ -399,7 +477,7 @@ class Fibonacci(FeedbackFunction):
 
         for inpt in range(self.size):
             for outpt in range(self.size):
-                #iterate through the VAR objects in the linear function portion
+                # iterate through the VAR objects in the linear function portion
                 for leaf in self.fn_list[outpt].inputs():
                     if isinstance(leaf,VAR) and leaf.index == inpt:
                         matrix[outpt][inpt] = 1

@@ -31,6 +31,7 @@ are written out by hand below and reach across blocks.
 Blocks are [10..16] (M7), [5..9] (M5), [2..4] (M3) and [0, 1] (M2), and every
 chaining function reads only from blocks before its own -- M7 drives the rest.
 """
+import itertools
 import random
 
 import numpy as np
@@ -48,6 +49,7 @@ from FRLab.Cryptanalysis.Attacks.cube_attacks import (
     cmpr_cube_attack_offline,
     cmpr_cube_summary,
     cube_attack_online,
+    evaluate_super_poly,
 )
 from FRLab.Cryptanalysis.Components.EquationSolving.GaussElim import GaussElimSolver
 from FRLab.Cryptanalysis.Components.EquationSolving.Grob_Solver import GrobnerSolver
@@ -244,3 +246,36 @@ def test_the_offline_phase_requires_a_value_for_every_tweakable_bit():
 
     with pytest.raises(ValueError, match=r"tweakable bits \[2\] have no value"):
         cmpr_cube_attack_offline(cmpr, VAR(0), sim_fn, [0, 1, 2], {0: 0, 1: 1})
+
+
+def test_a_cube_sum_is_the_sum_of_the_keystreams_of_its_assignments():
+    """The functions of `access_fns` take one state or a batch of them, one
+    per row, and a cube's assignments are passed to them as one batch; each
+    row's keystream is that state's alone, and the sum is the one the
+    definition gives."""
+    cmpr = _c17()
+    output_fn = BooleanFunction.from_ANF([[0], [3, 9]])
+    register = FeedbackRegister(12345, cmpr)
+    secret = [int(bit) for bit in register._state]
+    access_fn, sim_fn, _test_fn = access_fns(
+        register, output_fn, list(range(10, 17)), init_rounds=_INIT_ROUNDS
+    )
+    cube = [16, 11, 13]
+
+    # the offline phase knows the whole state; the online phase only its
+    # tweakable bits, the others None and so read from the secret state
+    background = np.array(secret, dtype=np.uint8)
+    unknown = np.array([None] * 10 + secret[10:], dtype=object)
+
+    for fn, state in ((sim_fn, background), (access_fn, unknown)):
+        assigned_states = []
+        for assignment in itertools.product([0, 1], repeat=len(cube)):
+            assigned = state.copy()
+            for bit, value in zip(cube, assignment, strict=True):
+                assigned[bit] = value
+            assigned_states.append(assigned)
+
+        keystreams = [fn(assigned) for assigned in assigned_states]
+
+        assert np.array_equal(fn(np.array(assigned_states)), keystreams)
+        assert np.array_equal(evaluate_super_poly(fn, cube, state), np.bitwise_xor.reduce(keystreams, axis=0))

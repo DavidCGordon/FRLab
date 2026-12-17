@@ -41,6 +41,7 @@ theory/Bibliography
 architecture/registers/index
 architecture/root-counting/index
 architecture/boolean-logic/index
+architecture/compilation/index
 architecture/cryptanalysis/index
 ```
 

@@ -89,9 +89,19 @@ chaining inputs and the constant $`\oplus\,1`$, is bit $`n-1`$ here.
 
 `TFunction` is a subclass of `CMPR`. It is assembled from $`n`$ single-bit blocks,
 each an `MPR` of size $`1`$ with polynomial $`1 + x`$, whose update leaves its bit
-unchanged; the products and the constant in the update formula above are then
-added to those blocks as chaining terms. The consequences for a user are the
-following.
+unchanged. The constructor then completes the update formula above, and the
+products and the constant go to different places in each bit's function, which
+is `XOR(c_i, …)` as for every `CMPR`:
+
+- the products are added to $`c_i`$, the first argument of that XOR, which is
+  the part `component_feedback` returns, so a `TFunction`'s component feedback
+  is not linear: for `TFunction(4)`, bit $`0`$'s is
+  $`v_0 \oplus v_3 v_2 v_1`$;
+- the constant $`\oplus\,1`$ is added to bit $`n-1`$'s XOR as a second argument,
+  and is the only chaining term: `chaining_feedback` is `CONST(0)` on every
+  other bit, and `has_chaining` is $`[0, \ldots, 0, 1]`$.
+
+The consequences for a user are the following.
 
 - A `TFunction` can be passed to `FeedbackRegister` directly, or used as a
   component of a larger register. The tests build `CMPR([T, M7, M5, M3])` from a

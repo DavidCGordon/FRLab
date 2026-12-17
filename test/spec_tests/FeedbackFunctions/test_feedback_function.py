@@ -38,7 +38,7 @@ def test_copy_leaves_original_intact(copier):
     assert C.fn_list == original_nodes
     assert C._compiled is not None
 
-    # both run compiled: the copy shares the (immutable) numba dispatchers
+    # both run compiled: the copy shares the (immutable) compiled update
     FeedbackRegister(1, C).clock()
     FeedbackRegister(1, C2).clock()
 
@@ -161,3 +161,42 @@ def test_write_vhdl_output_uses_declared_signal(tmp_path):
     assert "signal curr_state, next_state" in vhdl
     assert "output <= curr_state;" in vhdl
     assert "currstate" not in vhdl
+
+
+@pytest.mark.parametrize("include_mpr", [True, False])
+def test_cmpr_write_vhdl_declares_every_signal_it_uses(tmp_path, include_mpr):
+    """A CMPR's file names the state register as its declaration does, and a
+    subfunction split out of a chaining function is declared as a signal."""
+    C = CMPR([MPR(3, "5"), MPR(2, [1, 1, 1])])
+
+    # chaining on the low block (bits 0 and 1) from the high block's bits:
+    # bit 1 uses `shared` twice, so it is split out as signal fn_1_1
+    shared = AND(VAR(3), VAR(4))
+    C.fn_list[1] = XOR(C.fn_list[1].args[0], AND(shared, VAR(2)), XOR(shared, VAR(2)))
+    C.fn_list[0] = XOR(C.fn_list[0].args[0], AND(VAR(2), VAR(3)))
+
+    path = tmp_path / "cmpr.vhd"
+    C.write_VHDL(str(path), include_mpr=include_mpr)
+    vhdl = path.read_text(encoding="utf-8")
+
+    declared = set()
+    for line in vhdl.splitlines():
+        if line.strip().startswith("signal "):
+            names = line.strip()[len("signal "):].split(":")[0]
+            declared |= {name.strip() for name in names.split(",")}
+    assert declared == {"curr_state", "next_state", "fn_1_1"}
+
+    # every assignment after the state register's process writes a declared
+    # signal (or the port) from declared signals
+    logic = vhdl.split("end process;")[1].split("end run;")[0]
+    for line in logic.splitlines():
+        if " <= " not in line:
+            continue
+        target, expression = line.strip().split(" <= ")
+        assert target.split("(")[0] in declared | {"output"}
+
+        words = expression.replace("(", " ").replace(")", " ").replace(";", " ").split()
+        names = {word for word in words if not word.isdigit() and word not in ("XOR", "AND", "OR", "'0'")}
+        assert names <= declared
+
+    assert "output <= curr_state;" in vhdl

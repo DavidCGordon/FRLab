@@ -96,7 +96,7 @@ def test_coef_to_anf_linear():
     """[0, 1, 1, 0, 0, 0, 0] → x0 XOR x1 as BooleanANF."""
     vec = np.array([0, 1, 1, 0, 0, 0, 0], dtype=np.uint8)
     anf = coef_vector_to_anf(vec, _IDX_TO_COMB)
-    assert anf.terms == frozenset({frozenset({0}), frozenset({1})})
+    assert anf.frozensets() == frozenset({frozenset({0}), frozenset({1})})
 
 
 def test_coef_to_anf_with_constant():
@@ -104,21 +104,21 @@ def test_coef_to_anf_with_constant():
     vec = np.array([1, 1, 0, 0, 0, 0, 0], dtype=np.uint8)
     anf = coef_vector_to_anf(vec, _IDX_TO_COMB)
     # frozenset() represents the constant 1 term
-    assert anf.terms == frozenset({frozenset(), frozenset({0})})
+    assert anf.frozensets() == frozenset({frozenset(), frozenset({0})})
 
 
 def test_coef_to_anf_zero():
     """All-zero vector → empty BooleanANF (the zero polynomial)."""
     vec = np.zeros(_NUM_VARS, dtype=np.uint8)
     anf = coef_vector_to_anf(vec, _IDX_TO_COMB)
-    assert anf.terms == frozenset()
+    assert anf.frozensets() == frozenset()
 
 
 def test_coef_to_anf_degree_2():
     """[0, 0, 0, 1, 1, 0, 0] → x0*x1 XOR x2."""
     vec = np.array([0, 0, 0, 1, 1, 0, 0], dtype=np.uint8)
     anf = coef_vector_to_anf(vec, _IDX_TO_COMB)
-    assert anf.terms == frozenset({frozenset({2}), frozenset({0, 1})})
+    assert anf.frozensets() == frozenset({frozenset({2}), frozenset({0, 1})})
 
 
 # ── coef_vector_to_boolean_function ──────────────────────────────────────────
@@ -228,7 +228,7 @@ def test_to_anf_list_from_eq_store():
 
     anf_list = to_anf_list(store)
     assert len(anf_list) == 1
-    assert anf_list[0].terms == frozenset({frozenset({0}), frozenset({1})})
+    assert anf_list[0].frozensets() == frozenset({frozenset({0}), frozenset({1})})
 
 
 def test_to_anf_list_from_grobner_store():
@@ -248,7 +248,7 @@ def test_to_anf_list_from_grobner_store():
     all_vars = set()
     for anf in anf_list:
         for term in anf.terms:
-            all_vars |= term
+            all_vars.update(term)
     assert all_vars <= {0, 1}
 
 
@@ -327,7 +327,7 @@ def test_to_anf_list_from_symbolic_store():
 
     anf_list = to_anf_list(store)
     assert len(anf_list) == 1
-    assert anf_list[0].terms == frozenset({frozenset({0}), frozenset({1})})
+    assert anf_list[0].frozensets() == frozenset({frozenset({0}), frozenset({1})})
 
 
 def test_symbolic_store_round_trip_via_matrix():

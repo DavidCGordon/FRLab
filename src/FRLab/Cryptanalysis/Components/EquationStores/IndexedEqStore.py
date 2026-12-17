@@ -9,9 +9,13 @@ backing arrays when the monomial set grows.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from FRLab.Cryptanalysis.Components.Adapters.equation_repr import extract_monomials
 from FRLab.Cryptanalysis.Components.EquationStores.BaseEqStore import BaseEqStore
+
+if TYPE_CHECKING:
+    from FRLab.BooleanLogic import BooleanANF, BooleanFunction
 
 
 class IndexedEqStore(BaseEqStore):
@@ -116,6 +120,30 @@ class IndexedEqStore(BaseEqStore):
         for store in self.linked_stores:
             if store is not self:
                 store._update_known_monomials(comb)
+
+    def _known_monomials_of(self,
+        equation: BooleanFunction | BooleanANF,
+        translate_ANF: bool = True
+    ) -> list[tuple[int, ...]]:
+        """The equation's monomials (`extract_monomials`), each made known to the store.
+
+        A monomial the store has not seen is given the next column, here and
+        in every linked store (`_update_known_monomials`).
+
+        :param equation: The equation.
+        :type equation: BooleanFunction | BooleanANF
+        :param translate_ANF: Whether to read a BooleanFunction's ANF, rather
+            than its arguments as they stand.
+        :type translate_ANF: bool
+        :return: Its monomials, as sorted tuples of variable indices.
+        :rtype: list[tuple[int, ...]]
+        """
+        monomials = extract_monomials(equation, translate_ANF)
+        for comb in monomials:
+            if comb not in self.comb_to_idx:
+                self._update_known_monomials(comb)
+
+        return monomials
 
     def _expand_storage(self) -> None:
         """Resize backing arrays/matrices when capacity is exceeded.

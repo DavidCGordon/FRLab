@@ -1,6 +1,5 @@
 import time
 from collections.abc import Iterator
-from typing import Any
 
 import numba
 import numpy as np
@@ -11,16 +10,14 @@ from FRLab.Reporting import format_duration, get_logger
 from FRLab.BooleanLogic import BooleanFunction
 
 from FRLab.FeedbackFunctions import FeedbackFunction
+from FRLab.FeedbackRegister import FeedbackRegister
 
 from FRLab.Cryptanalysis.Components.EquationGenerators._utils import normalize_output_fn
 
 log = get_logger(__name__)
 
 u8 = nb_types.uint8
-i64 = nb_types.int64
 u64 = nb_types.uint64
-feedback_function_type = nb_types.FunctionType(u8[:](u8[:]))
-output_function_type = nb_types.FunctionType(u8(u8[:]))
 
 def get_var_map(
     feedback_fn,
@@ -82,7 +79,7 @@ def CubeEqGenerator(
     feedback_fn: FeedbackFunction,
     output_fn: BooleanFunction | list[BooleanFunction],
     limit: int,
-    var_map: dict[tuple[int,...],int],
+    var_map: dict[tuple[int,...],int]
 ) -> Iterator[
     np.ndarray[tuple[int],np.dtype[np.uint8]] |
     list[np.ndarray[tuple[int],np.dtype[np.uint8]]]
@@ -90,16 +87,15 @@ def CubeEqGenerator(
     """Generates the Equations for a given feedback function and output function. Where possible,
     this is by far the fastest of the equation generators.
 
-    Like all equation generators, the return is an iterator which iterates through tuples of the
-    form `(time, equation, extra_constant)`. Time is an integer which denotes which clock cycle the
-    equation represents. The equation can be different types depending on the equation generator,
+    The `t`-th equation yielded is the output at time `t` as a polynomial in
+    the bits at time 0. The equation can be different types depending on the equation generator,
     but for the CubeEqGenerator, equations are directly generated as np.ndarrays (with `dtype=uint8`,
-    and a layout determined by the `var_map` passed in). The extra constant is either 0 or 1. 
-    
+    and a layout determined by the `var_map` passed in): entry `var_map[m]` is the coefficient
+    of the monomial `m`.
+
     This function also allows you to pass in a list of output functions. If you do this,
-    the, output which is yielded on each cycle will be a list of tuples, with each corresponding
-    to one of the output functions passed in. These tuples each have the same (time, equation, 
-    extra_constant) format as if only one output function is passed.\n
+    the output yielded on each cycle is a list of equations, one for each
+    output function, in the order given.
 
     **How it works**
 
@@ -133,48 +129,51 @@ def CubeEqGenerator(
     :param feedback_fn: The function used to update the state on each clock cycle
     :type feedback_fn: FeedbackFunction
     :param output_fn: The function used to derive output from the state
-    :type output_fn: BooleanFunction
+    :type output_fn: BooleanFunction | list[BooleanFunction]
     :param limit: The number of cycles to generate output for
     :type limit: int
     :param var_map: A map which describes to assign monomials (as sorted tuples) to indices
     :type var_map: dict[tuple[int, ...], int]
-    :return: An Iterator which yields (time,equation,extra_const) tuples. If a list of output 
-        functions are passed as input, the iterator will yield a list of such Tuples on each iteration.
-        Otherwise, only one tuple will be yielded each iteration. 
+    :return: An Iterator which yields one equation per cycle, as a coefficient vector. If a list
+        of output functions is passed as input, the iterator will yield a list of such vectors on
+        each iteration, one per output function.
     :rtype: Iterator[
-        tuple[int, np.ndarray[tuple[int],np.dtype[np.uint8]], int] | 
-        list[tuple[int, np.ndarray[tuple[int],np.dtype[np.uint8]], int]] 
+        np.ndarray[tuple[int],np.dtype[np.uint8]] |
+        list[np.ndarray[tuple[int],np.dtype[np.uint8]]]
         ]
     """
     output_fn_list, return_list = normalize_output_fn(output_fn)
 
     # variable inits
     num_bits = len(feedback_fn)
-    feedback_fn = feedback_fn.compile()
+    feedback_fn.compile()
     output_fn_list = [fn.compile() for fn in output_fn_list]
 
-    # create arrays for the state values
-    prev_states = np.zeros([len(var_map),num_bits], dtype='uint8')
-    curr_states = np.zeros([len(var_map),num_bits], dtype='uint8')
+    # one state per monomial: its variables set, every other bit zero
+    start_states = np.zeros([len(var_map),num_bits], dtype='uint8')
     for comb,idx in var_map.items():
         for v in comb:
-            curr_states[idx,v] = 1
+            start_states[idx,v] = 1
 
-    # create array to hold evaluations for reuse:
+    # the states are clocked together in a batch register, which holds them
+    # bit-sliced, and the output functions are evaluated on them bit-sliced
+    # too, so that a clock never converts the batch out of that layout
+    register = FeedbackRegister(start_states, feedback_fn)
     evaluations = np.zeros([len(var_map),len(output_fn_list)], dtype='uint8')
-    for fn_idx in range(len(output_fn_list)):
-        for comb,idx in var_map.items():
-            evaluations[idx,fn_idx] = output_fn_list[fn_idx](curr_states[idx])
 
     # a generator runs inside its caller's loop, so it logs lines rather than
     # opening a stage of its own
     precomp_time = time.perf_counter()
     subcomb_precomputed, subcomb_evals, subcomb_bounds = compute_splits(var_map)
-    log.debug("Cube splits precomputed for %d monomials in %s",
-              len(var_map), format_duration(time.perf_counter() - precomp_time))
+    log.debug(
+        "Cube splits precomputed for %d monomials in %s",
+        len(var_map), format_duration(time.perf_counter() - precomp_time)
+    )
 
     eq_vec =  np.zeros([len(output_fn_list),len(var_map)], dtype='uint8')
-    for t in range(limit):
+    for _ in register.run(limit):
+        for fn_idx, compiled_output in enumerate(output_fn_list):
+            evaluations[:, fn_idx] = compiled_output(register._state)
 
         # compiled loop with some DP to reduce number of things to be summed:
         eq_vec = combine_vecs(
@@ -187,73 +186,6 @@ def CubeEqGenerator(
             yield [eq_vec[i] for i in range(len(output_fn_list))]
         else:
             yield eq_vec[0]
-
-
-        # update the current states and evaluations:
-        prev_states,curr_states = update_states(
-            feedback_fn,prev_states,curr_states
-        )
-
-        for fn_idx, output_fn in enumerate(output_fn_list):
-            evaluations = update_evals(
-                fn_idx, output_fn, curr_states, evaluations
-            )
-
-# update prev and current state arrays using the feedback fn:
-@numba.njit(nb_types.Tuple((u8[:,:],u8[:,:]))(feedback_function_type,u8[:,:],u8[:,:]))
-def update_states(
-    feedback_fn: Any,
-    prev_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]],
-    curr_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-) -> tuple[
-    np.ndarray[tuple[int,int],np.dtype[np.uint8]],
-    np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-]:
-    """Update all of the states using the feedback function
-
-    :param feedback_fn: The Feedback Function used to update the states
-    :type feedback_fn: FeedbackFunction (compiled)
-    :param prev_states: An array holding the previous state values
-    :type prev_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-    :param curr_states: An array to write the updated states to
-    :type curr_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-    :return: The updated previous and current state arrays
-    :rtype: tuple[
-        np.ndarray[tuple[int,int],np.dtype[np.uint8]],
-        np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-        ]
-    """
-    prev_states, curr_states = curr_states, prev_states
-    for i in range(len(curr_states)):
-        curr_states[i] = feedback_fn(prev_states[i])
-
-    return prev_states, curr_states
-
-# update the evaluations array using a specifc output fn:
-@numba.njit((u8[:,:])(i64,output_function_type,u8[:,:],u8[:,:]))
-def update_evals(
-    fn_idx: int,
-    output_fn: Any,
-    curr_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]],
-    evals: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-) -> np.ndarray[tuple[int,int],np.dtype[np.uint8]]:
-    """Update the evaluations array from the state array.
-
-    :param fn_idx: the index representing which output function we are using
-    :type fn_idx: int
-    :param output_fn: the output function used to get the evaluation from the state
-    :type output_fn: BooleanFunction (compiled)
-    :param curr_states: the array of states to read from
-    :type curr_states: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-    :param evals: the array of evaluations to write to
-    :type evals: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-    :return: the updated array of evaluations
-    :rtype: np.ndarray[tuple[int,int],np.dtype[np.uint8]]
-    """
-    for idx in range(len(curr_states)):
-        evals[idx,fn_idx] = output_fn(curr_states[idx])
-
-    return evals
 
 # use the subcomb data to combine evaluations:
 @numba.njit(u8[:,:](u8[:,:],u8[:,:],u64[:],u64[:],u64[:,:]))

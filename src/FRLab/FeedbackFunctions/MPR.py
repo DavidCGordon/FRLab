@@ -4,6 +4,8 @@ from FRLab import FeedbackRegister
 
 from FRLab.BooleanLogic import BooleanANF
 
+from FRLab.Compilation.Facts import Fact, Product, polynomial_word
+
 from FRLab.FeedbackFunctions import FeedbackFunction
 
 from FRLab.Tools.RegisterSynthesis.lfsrSynthesis import berlekamp_massey
@@ -47,7 +49,7 @@ class MPR(FeedbackFunction):
     def __init__(self,
         size: int,
         primitive_poly: str | list[int],
-        update_poly: list[int] | None = None
+        update_poly: list[int] | str | int | None = None
     ) -> None:
         """Construct an MPR of the given size with the specified primitive
         polynomial and update polynomial.
@@ -78,11 +80,15 @@ class MPR(FeedbackFunction):
             entry of his tables gives a primitive polynomial here.
         :type primitive_poly: str | list[int]
         :param update_poly: The update polynomial U of degree less than n,
-            given as a coefficient list of length n. Defaults to U(x) = x
-            (multiplication by the field generator), under which the MPR
-            realizes the standard cyclic group action on nonzero field
-            elements.
-        :type update_poly: list[int] | None
+            given as a coefficient list of length n (index i holding the
+            coefficient of x^i), or as a hex string read as the one for P
+            is: its binary digits, most significant first and padded to n,
+            are the coefficients of x^0 to x^(n-1). An int is read as its
+            hex string is, so `0x12` and `"12"` give the same U. Defaults
+            to U(x) = x (multiplication by the field generator), under which
+            the MPR realizes the standard cyclic group action on nonzero
+            field elements.
+        :type update_poly: list[int] | str | int | None
         """
         self.size = size
         self._data_store = None
@@ -90,10 +96,14 @@ class MPR(FeedbackFunction):
         # Format Update & Primitive polyomials: -----------------------------
 
         # convert U to a list:
+        #   -a hex string is read as the one for P is: its binary digits, padded
+        #    to n, are the coefficients of x^0..x^(n-1); an int is read as its hex
         if not update_poly:
             update_poly = [0,1] + [0]*(size-2)
-        elif type(update_poly) == int:
-            update_poly = [int(x) for x in format(int(primitive_poly,16), f"0>{size}b")]
+        elif isinstance(update_poly, str):
+            update_poly = [int(x) for x in format(int(update_poly,16), f"0>{size}b")]
+        elif isinstance(update_poly, int):
+            update_poly = [int(x) for x in format(update_poly, f"0>{size}b")]
 
         # convert update to powers ([1,0,0,1,1] -> [0,3,4])
         self.update_polynomial = update_poly
@@ -121,17 +131,25 @@ class MPR(FeedbackFunction):
             for power in update_powers:
                 functions[idx+power].append([idx])
 
-        #convert to ANF specialized representation objects (easiest here):
+        # convert to ANF specialized representation objects (easiest here):
         functions = [BooleanANF(ls) for ls in functions]
 
         # Mod by primitive polynomial P
         for idx in range(2*size-1, size-1, -1):
             for power in primitive_powers[:-1]:
-                #XOR the ANFs
+                # XOR the ANFs
                 functions[idx - size + power] ^= functions[idx]
 
         # convert to boolean functions and return the right subset
         self.fn_list = [fn.to_BooleanFunction() for fn in functions[:size]]
+
+    def compilation_facts(self) -> list[Fact]:
+        """The clock as one product: the state times U modulo P.
+
+        :return: A `Product` over the whole state.
+        :rtype: list[Fact]
+        """
+        return _product_facts(0, self.size, self.update_polynomial, self.primitive_polynomial)
 
     @cached_property
     def minimal_polynomial(self) -> list[int]:
@@ -162,3 +180,16 @@ class MPR(FeedbackFunction):
             seq.append(state[0])
         _, m = berlekamp_massey(seq)
         return [int(x) for x in m]
+
+
+def _product_facts(
+    low: int,
+    width: int,
+    update: list[int],
+    modulus: list[int]
+) -> list[Fact]:
+    """A `Product` for a block multiplied by `update` modulo `modulus`, or none if they do not fit the block."""
+    try:
+        return [Product(low, width, polynomial_word(update), polynomial_word(modulus))]
+    except ValueError:
+        return []

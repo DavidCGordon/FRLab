@@ -165,6 +165,7 @@ def test_resolvent_matrices():
     resolvents = C.resolvent_matrices
     assert len(resolvents) == len(C.blocks)
 
+
 def test_propagation_matrices_default_update_all_ones():
     """With the default update every bit of a block reaches every other bit.
 
@@ -300,6 +301,7 @@ def test_upper_bound_holds_when_two_blocks_share_a_size_but_not_a_multiplier(pol
     fn = CMPR([MPR(len(p) - 1, p) for p in polys])
     fn.generate_chaining(arman_template(max_and=2))
     fn.compile()
+
     # CMPR lays its components out in reverse, so the last block holds register
     # bits 0 .. last-1. The all-ones seed starts every block nonzero; a block
     # seeded at zero stays at zero and contributes no roots at all.
@@ -309,11 +311,13 @@ def test_upper_bound_holds_when_two_blocks_share_a_size_but_not_a_multiplier(pol
         _, upper = fn.estimate_LC(bit)
         reg = FeedbackRegister([1] * len(fn), fn)
         seq = [int(state[bit]) for state in reg.run(limit=4 * upper + 64)]
+
         complexity, _ = berlekamp_massey(seq)
         assert complexity <= upper, (
             f"bit {bit}: measured LC {complexity} exceeds the upper bound {upper}"
         )
         measured.append(complexity)
+
     # The last block's own roots alone give at most `last`; anything above that
     # comes through the chaining, so the check above saw the earlier blocks.
     assert max(measured) > last
@@ -584,6 +588,7 @@ def test_chaining_into_an_earlier_block_is_rejected():
         backward.monomial_profiles()
     with pytest.raises(ValueError, match="reads block 1, which comes after it"):
         backward.estimate_LC(0)
+
     # a linear term reading a later block is dropped the same way
     with pytest.raises(ValueError, match="reads block 1, which comes after it"):
         chained({3: VAR(0)}).root_expressions()
@@ -591,3 +596,34 @@ def test_chaining_into_an_earlier_block_is_rejected():
     forward = chained({0: AND(VAR(3), VAR(4))})
     assert forward.estimate_LC(0)[1] == 18
 
+
+def test_mesh_iterator_yields_the_pruning_example():
+    """The mesh yields the nine vectors of the pruning example, in traversal order.
+
+    Sizes [5, 3, 2, 7] with degree list [1, 2, 3, 2] (the Pruning Example in
+    docs/architecture/root-counting/mesh-optimization/The Iterator.md): every
+    vector k of R_3 has k_0 + 2 k_1 + 6 k_2 + 12 k_3 = 12. Of its thirteen
+    vectors, the jump rule never visits [2, 5, 0, 0] and [4, 4, 0, 0], and the
+    fillable space rule rejects [8, 2, 0, 0] and [10, 1, 0, 0]. The compiled
+    collector the wrappers read returns the generator's vectors, copied as
+    they are yielded (the generator yields a view of a row it goes on to change).
+    """
+    import FRLab.Tools.RootCounting.MeshOptimization as mesh_optimization
+
+    expected = [
+        [0, 0, 0, 1], [0, 0, 2, 0], [0, 3, 1, 0], [2, 2, 1, 0], [4, 1, 1, 0],
+        [6, 0, 1, 0], [0, 6, 0, 0], [6, 3, 0, 0], [12, 0, 0, 0],
+    ]
+    sizes, degrees = [5, 3, 2, 7], [1, 2, 3, 2]
+
+    collected = mesh_optimization._re_mesh_outputs(
+        np.array(sizes, dtype=np.int32), np.array(degrees, dtype=np.int32), np.ones(4, dtype=np.int32),
+    )
+    yielded = [row.tolist() for row in mesh_optimization._re_mesh_iterator(
+        np.array(sizes, dtype=np.int32), np.array(degrees, dtype=np.int32), np.ones(4, dtype=np.int32),
+    )]
+
+    assert collected.tolist() == expected
+    assert yielded == expected
+    # every vector keeps the value of one unit at the driven block
+    assert all(k0 + 2 * k1 + 6 * k2 + 12 * k3 == 12 for k0, k1, k2, k3 in expected)

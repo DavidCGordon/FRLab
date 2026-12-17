@@ -1,8 +1,6 @@
 from collections.abc import Iterator
-from typing import Any
 
-from FRLab.BooleanLogic import BooleanFunction
-from FRLab.BooleanLogic.FunctionInputs import VAR
+from FRLab.BooleanLogic import BooleanANF, BooleanFunction
 
 from FRLab.FeedbackFunctions import FeedbackFunction
 
@@ -13,23 +11,22 @@ def SubstitutionEqGenerator(
     feedback_fn: FeedbackFunction,
     output_fn: BooleanFunction | list[BooleanFunction],
     limit: int,
+    anf: bool = False
 ) -> Iterator[
-    BooleanFunction |
-    list[BooleanFunction]
+    BooleanFunction | BooleanANF |
+    list[BooleanFunction] | list[BooleanANF]
 ]:
     """Generates the Equations for a given feedback function and output function. Generally, this is 
     slightly faster than the symbolc equation generator and dramatically slower than the cube generator
 
-    Like all equation generators, the return is an iterator which iterates through tuples of the
-    form `(time, equation, extra_constant)`. Time is an integer which denotes which clock cycle the
-    equation represents. The equation can be different types depending on the equation generator,
-    but for the SubstitionEqGenerator, equations are generated as BooleanFunctions. The extra constant 
-    is always 0, as the constant is included in the BooleanFunction as a `CONST` node. 
-    
+    The `t`-th equation yielded is the output at time `t` as a polynomial in
+    the bits at time 0, in ANF: a `BooleanFunction` (a sum of products of
+    variables, its constant a `CONST` node) or, with `anf`, the `BooleanANF`
+    itself, which the equation stores take as it is.
+
     This function also allows you to pass in a list of output functions. If you do this,
-    the, output which is yielded on each cycle will be a list of tuples, with each corresponding
-    to one of the output functions passed in. These tuples each have the same (time, equation, 
-    extra_constant) format as if only one output function is passed.\n
+    the output yielded on each cycle is a list of equations, one for each
+    output function, in the order given.
 
     **How it works**
 
@@ -50,7 +47,7 @@ def SubstitutionEqGenerator(
     However, there's actually a surprising number of consequences to this:
 
     - The symbolic equation generator allows you to give initial symbolic expressions (useful for 
-      describing on of the starting state variables in terms of initialization, or replacing known
+      describing one of the starting state variables in terms of initialization, or replacing known
       variables with constants), and works correctly when manipulating symbols. Because the
       substition generator assumes the `t=0` and `t=1` equations in order to work, it doesnt have
       this ability. This can drastically simplify the equations (compared to generating them in full
@@ -67,54 +64,45 @@ def SubstitutionEqGenerator(
 
     **Performance**
 
-    The main speed gains come from a couple of things:
-
-    1. There is huge amount of reuse, both in reusing evalutions of the states in different cubes, and
-       reusing older coefficients to cover large amounts of the sum.
-    2. The summation indices are the same everytime; after precomputation, this looks like a very tight loop
-       of summing values in an array. The storage of everything in dense arrays also helps with cache locality
-    3. because the algorithm is so computer-friendly (especially relative to handling symbolics), we can
-       numba compile it to speed it up even further.
-
-    altogether this is probably 2-3 orders of magnitude faster than the other methods
+    Each bit is held as a `BooleanANF` and each step is one `BooleanANF.compose`
+    per bit the outputs read, which multiplies the update's polynomials along
+    the bit's monomials, sharing the products of their common prefixes.
+    Converting each equation to a `BooleanFunction` is a large share of the
+    time (58 ms of 144 ms in NAA's offline phase on the 10-bit target of
+    `benchmarks/targets.py`), so a caller that only inserts equations into a
+    store should pass `anf`.
 
     :param feedback_fn: The function used to update the state on each clock cycle
     :type feedback_fn: FeedbackFunction
     :param output_fn: The function used to derive output from the state
     :type output_fn: BooleanFunction
-    :param limit: The number of cycles to generate output for
+    :param limit: The last time to generate an equation for: `limit + 1` are generated
     :type limit: int
-    :return: An Iterator which yields (time,equation,extra_const) tuples. If a list of output 
-        functions are passed as input, the iterator will yield a list of such Tuples on each iteration.
-        Otherwise, only one tuple will be yielded each iteration. 
-    :rtype: Iterator[
-        tuple[int, BooleanFunction, int] | 
-        list[tuple[int, BooleanFunction, int]] 
-        ]
+    :param anf: Whether to yield each equation as a `BooleanANF` rather than a
+        `BooleanFunction`
+    :type anf: bool
+    :return: An iterator over the equations at times 0 to `limit`, each a list
+        of equations if a list of output functions was given.
+    :rtype: Iterator[BooleanFunction | BooleanANF | list[BooleanFunction] | list[BooleanANF]]
     """
     output_fn_list, return_list = normalize_output_fn(output_fn)
+    outputs = [BooleanANF.from_BooleanFunction(f) for f in output_fn_list]
+    update = [BooleanANF.from_BooleanFunction(f) for f in feedback_fn.fn_list]
 
+    # each bit the outputs read, as a polynomial in the bits at time 0
     bits = set.union(*(output_fn.idxs_used() for output_fn in output_fn_list))
-    fns: list[Any] = [
-        VAR(b) if b in bits else None
-        for b in range(feedback_fn.size)
-    ]
+    state = {b: BooleanANF([[b]]) for b in bits}
 
     # Main Loop
     for t in range(limit+1):
-        # yield equation (constant in ANF)
-        if not return_list:
-            yield output_fn_list[0].compose(fns).translate_ANF()
-        else:
-            yield [output_fn.compose(fns).translate_ANF() for output_fn in output_fn_list]
+        equations = [output.compose(state) for output in outputs]
+        if not anf:
+            equations = [equation.to_BooleanFunction() for equation in equations]
+        yield equations if return_list else equations[0]
 
         # don't do final update if not needed
         if t == (limit):
             break
 
-        # update internal functions
-        fns = [
-            fns[b].compose(feedback_fn.fn_list).translate_ANF()
-            if b in bits else None
-            for b in range(feedback_fn.size)
-        ]
+        # bit b at time t + 1 is bit b at time t from the state at time 1
+        state = {b: anf.compose(update) for b, anf in state.items()}

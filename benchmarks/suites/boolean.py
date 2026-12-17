@@ -6,12 +6,15 @@ from pathlib import Path
 
 import numpy as np
 
+import FRLab
+
 from FRLab.BooleanLogic import AND, VAR, XOR
 from FRLab.BooleanLogic.BooleanANF import BooleanANF
 from FRLab.BooleanLogic.ChainingGeneration.Templates import (
     arman_template,
     fast_template,
 )
+from FRLab.BooleanLogic.GradedANF import GradedANF
 from FRLab.BooleanLogic.Optimization import operation_count, optimize
 
 from FRLab.FeedbackFunctions import CMPR, FeedbackFunction
@@ -88,8 +91,11 @@ def write_update(kind):
     if kind == "latex":
         return same_every_time(lambda: [cmpr.generate_latex() for _ in range(20)][-1])
     if kind == "c":
-        return same_every_time(lambda: [[line for f in cmpr.fn_list for line in f.generate_c()]
-                                        for _ in range(20)][-1])
+        return same_every_time(lambda: [
+            [line for f in cmpr.fn_list for line in f.generate_c()] for _ in range(20)
+        ][-1])
+
+    # VHDL is written to a file:
     folder = Path(tempfile.mkdtemp(prefix="frlab-bench-"))
 
     def vhdl():
@@ -103,18 +109,21 @@ def write_update(kind):
 # ── ANF ──────────────────────────────────────────────────────────────────────
 
 _CIRCUITS = {
-    # A random DAG: gates sharing nodes, mixing AND, XOR, OR and NOT.
+    # a random DAG: gates sharing nodes, mixing AND, XOR, OR and NOT
     "random_dag": lambda: targets.random_dag(16, 60, 5),
-    # A deep chain: each gate reads the one before, so depth is the size.
+    # a deep chain: each gate reads the one before, so depth is the size
     "deep_chain": lambda: _chain(14, 120),
-    # Wide: a few large ANDs and XORs over many variables.
+    # wide: a few large ANDs and XORs over many variables
     "wide": lambda: XOR(*[AND(*[VAR(i) for i in range(start, start + 5)]) for start in range(0, 40, 2)]),
-    # The majority of 11 variables: symmetric, an OR of 462 ANDs.
+    # the majority of 11 variables: symmetric, an OR of 462 ANDs
     "majority_11": lambda: targets.majority(11),
 }
 
 
-def _chain(num_vars: int, length: int):
+def _chain(
+    num_vars: int,
+    length: int
+):
     rng = random.Random(9)
     node = VAR(0)
     for step in range(length):
@@ -123,13 +132,16 @@ def _chain(num_vars: int, length: int):
     return node
 
 
-# Translations per repetition: the small circuits translate in a few
-# milliseconds, so each repetition translates them several times.
+# translations per repetition: the small circuits translate in a few
+# milliseconds, so each repetition translates them several times
 _TRANSLATIONS = {"random_dag": 10, "deep_chain": 10, "wide": 20, "majority_11": 1}
 
 
-@benchmark("Translate the {kind} circuit to ANF, {times} times, checked against the circuit on 64 seeded states.",
-           cases={name: {"kind": name, "times": _TRANSLATIONS[name]} for name in _CIRCUITS})
+@benchmark(
+    "Translate the {kind} circuit to ANF, {times} times, checked against the circuit "
+    "on 64 seeded states.",
+    cases={name: {"kind": name, "times": _TRANSLATIONS[name]} for name in _CIRCUITS}
+)
 def translate_anf(kind, times):
     circuit = _CIRCUITS[kind]()
     width = circuit.max_idx() + 1
@@ -151,9 +163,13 @@ def translate_anf(kind, times):
                   "tfunction_16": {"kind": "tfunction_16", "steps": 6},
                   "crossjoin_20": {"kind": "crossjoin_20", "steps": 7}})
 def anf_equations(kind, steps):
-    fn = {"cmpr_23": lambda: targets.cmpr("cmpr23"), "fibonacci_32": lambda: targets.fibonacci(32),
-          "tfunction_16": lambda: targets.tfunction(16), "crossjoin_20": lambda: targets.crossjoin(20)}[kind]()
+    fn = {
+        "cmpr_23": lambda: targets.cmpr("cmpr23"), "fibonacci_32": lambda: targets.fibonacci(32),
+        "tfunction_16": lambda: targets.tfunction(16), "crossjoin_20": lambda: targets.crossjoin(20)
+    }[kind]()
     output = XOR(AND(VAR(0), VAR(1)), VAR(2), AND(VAR(fn.size // 2), VAR(fn.size - 3)))
+
+    # a secret state, and the keystream it gives
     secret = FeedbackRegister((0b10110011100011110000111 * 0x9E37) % (1 << fn.size) or 1, fn)
     bits = [int(b) for b in secret._state]
     keystream = [int(output.eval(r._state)) for r in secret.copy().run(steps, compiled=False)]
@@ -174,6 +190,67 @@ def anf_arithmetic():
 
     def poly():
         return BooleanANF([sorted(rng.sample(range(20), rng.randint(1, 2))) for _ in range(12)])
+
+    factors = [poly() for _ in range(5)]
+    extras = [poly() for _ in range(8)]
+
+    def compute():
+        product = factors[0]
+        for factor in factors[1:]:
+            product = product * factor
+        for extra in extras:
+            product = product + extra
+        assert product.degree() <= 10
+        return len(product)
+    return same_every_time(compute)
+
+
+@benchmark("The product of two seeded random BooleanANFs of 1,500 monomials of degree up to 3 over 128 "
+           "variables, on up to {threads} thread(s) (FRLab.set_num_threads).",
+           cases={"1_thread": {"threads": 1}, "4_threads": {"threads": 4}})
+def anf_product(threads):
+    rng = random.Random(8)
+    f, g = (
+        BooleanANF(
+            {frozenset(rng.sample(range(128), rng.randint(1, 3))) for _ in range(1500)}, fast_init=True
+        )
+        for _ in range(2)
+    )
+    pairs = len(f) * len(g)
+    # a fresh process runs each benchmark, so the setting ends with it
+    FRLab.set_num_threads(threads)
+
+    def compute():
+        product = f * g
+        assert pairs // 2 < len(product) <= pairs
+        return len(product)
+    return same_every_time(compute)
+
+
+@benchmark("Write a BooleanANF of 50,000 seeded random monomials of degree up to 4 over 64 variables "
+           "as a BooleanFunction, one AND for each monomial.")
+def anf_to_function():
+    rng = random.Random(14)
+    anf = BooleanANF(
+        {frozenset(rng.sample(range(64), rng.randint(1, 4))) for _ in range(50_000)}, fast_init=True
+    )
+
+    def compute():
+        function = anf.to_BooleanFunction()
+        assert len(function.args) == len(anf)
+        return len(function.args)
+    return same_every_time(compute)
+
+
+@benchmark(
+    "The same arithmetic as anf_arithmetic, on GradedANF: the product of 5 seeded random sums "
+    "of 12 monomials of degree up to 2 over 20 variables, then its sum with 8 more."
+)
+def graded_anf_arithmetic():
+    rng = random.Random(6)
+
+    def poly():
+        return GradedANF([sorted(rng.sample(range(20), rng.randint(1, 2))) for _ in range(12)])
 
     factors = [poly() for _ in range(5)]
     extras = [poly() for _ in range(8)]
@@ -219,11 +296,13 @@ _SAT = {
 }
 
 
-# A SAT solver's time on one instance can vary by orders of magnitude from one
+# a SAT solver's time on one instance can vary by orders of magnitude from one
 # call to the next (the equivalence check below took 3 s once and 48 minutes the
 # next time), so each call is stopped at 10 s and counted at 10 s in the median;
-# the report notes every benchmark that hit it.
-@benchmark("SAT: {what}.", cases={name: {"kind": name, "what": what} for name, what in _SAT.items()}, limit=10.0)
+# the report notes every benchmark that hit it
+@benchmark(
+    "SAT: {what}.", cases={name: {"kind": name, "what": what} for name, what in _SAT.items()}, limit=10.0
+)
 def sat(kind, what):
     if kind == "satisfy_random_circuits":
         circuits = [targets.random_circuit(40, 2000, seed) for seed in range(10)]
@@ -235,12 +314,14 @@ def sat(kind, what):
                     assignment = [int(model.get(i, False)) for i in range(40)]
                     assert int(circuit.eval(assignment)) == 1
         return run
+
     if kind == "count_xor_models":
         xor = XOR(*[VAR(i) for i in range(12)])
 
         def run():
             assert sum(1 for _ in xor.enum_models()) == 2**11
         return run
+
     if kind == "equivalence_after_optimization":
         f = targets.random_anf(20, 60, 4, 12)
         optimized = optimize([f])[0]
@@ -248,6 +329,8 @@ def sat(kind, what):
         def run():
             assert f.functionally_equivalent(optimized)
         return run
+
+    # equivalence_of_unrolled_bits:
     unrolled = _unrolled_cmpr8().fn_list
     anfs = [f.translate_ANF() for f in unrolled]
 
@@ -268,7 +351,9 @@ _ANNIHILATED = {
     "random_6": lambda: targets.random_anf(6, 10, 3, 3),
     "random_8": lambda: targets.random_anf(8, 20, 4, 3),
     "majority_7": lambda: targets.majority(7),
-    "filter_8": lambda: XOR(AND(VAR(0), VAR(1), VAR(2)), AND(VAR(3), VAR(4)), VAR(5), AND(VAR(6), VAR(7), VAR(0))),
+    "filter_8": lambda: XOR(
+        AND(VAR(0), VAR(1), VAR(2)), AND(VAR(3), VAR(4)), VAR(5), AND(VAR(6), VAR(7), VAR(0))
+    ),
 }
 
 
@@ -295,9 +380,13 @@ def dag_operation(operation):
     return same_every_time(lambda: getattr(circuit, operation)().num_nodes())
 
 
-@benchmark("Generate the {template} template's chaining for the {kind} CMPR from fresh blocks, {times} times.",
-           cases={f"{template}_{kind}": {"template": template, "kind": kind, "times": 3 if template == "arman" else 50}
-                  for template in ("arman", "fast") for kind in ("cmpr28", "cmpr61")})
+@benchmark(
+    "Generate the {template} template's chaining for the {kind} CMPR from fresh blocks, {times} times.",
+    cases={
+        f"{template}_{kind}": {"template": template, "kind": kind, "times": 3 if template == "arman" else 50}
+        for template in ("arman", "fast") for kind in ("cmpr28", "cmpr61")
+    }
+)
 def chaining_generation(template, kind, times):
     build = arman_template if template == "arman" else fast_template
 

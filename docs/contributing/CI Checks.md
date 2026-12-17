@@ -7,12 +7,16 @@ Every PR runs the workflow **CI**, in this order:
    `merge-policy`.
 2. `maintainer approval` runs only for PRs from forks. A maintainer approves it
    before any of the PR's code runs.
-3. The code checks run: `pytest`, `docs-build`, `package`, and the advisory
-   `type-check and lint`.
-4. `tests-passed` passes when `pytest`, `docs-build`, and `package` all pass.
+3. `pytest` runs, once for each supported Python. Every version finishes and
+   reports, even when another has failed.
+4. `docs-build`, `package`, and the advisory `type-check and lint` run, only if
+   `pytest` passed on every version.
+5. `tests-passed` passes when `pytest`, `docs-build`, and `package` all pass.
 
-If `branch-policy` fails, the later checks are skipped. A PR can be merged only
-when `branch-policy` and `tests-passed` pass.
+If `branch-policy` fails, the later checks are skipped. If `pytest` fails,
+`docs-build`, `package`, and `type-check and lint` are skipped, and
+`tests-passed` fails. A PR can be merged only when `branch-policy` and
+`tests-passed` pass.
 
 **What `branch-policy` checks.** It lists every problem at once, in the run
 summary.

@@ -1,39 +1,94 @@
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from copy import deepcopy
-from functools import cached_property
+from functools import cached_property, wraps
 from typing import Any, Self
-
-import numba
-
-# for compiling to python
-import numpy as np  # noqa: F401 -- used by the source compile() execs
-from numba.core import types as nb_types
 
 from FRLab.JSON_Serialization import Serializable
 
 from FRLab.BooleanLogic import VAR, BooleanANF, BooleanFunction
+from FRLab.BooleanLogic.Dependents import invalidate_compiled, track_compiled
 from FRLab.BooleanLogic.Latex import LatexStyle, fill_template, partial_name
 from FRLab.BooleanLogic.Optimization import operation_count
 from FRLab.BooleanLogic.Optimization import optimize as optimize_functions
 
-u8 = nb_types.u8
-void = nb_types.void
+from FRLab.Compilation import CompiledUpdate, compile_update
+from FRLab.Compilation.Facts import Fact
 
+
+class _ListToken:
+    """Stands for one `_UpdateList` in the record of `Dependents`.
+
+    The record is keyed weakly by identity, and a list can be neither: it
+    compares by value and is unhashable. Each list holds a token instead,
+    and a copy of the list (deep, or by pickling) is made with a new one, so
+    a copy is a different key.
+    """
+
+
+class _UpdateList(list):
+    """The `fn_list` of a compiled update: changing the list discards the update.
+
+    `compile()` puts `fn_list` in one of these, so that `fn.fn_list[i] = g`, an
+    `append` or any other change to the list reaches `invalidate_compiled` the
+    way a change to one of its nodes does. Reading it is reading a list.
+    """
+
+    def __init__(self, items: Iterable[BooleanFunction] = ()):
+        super().__init__(items)
+        self.token = _ListToken()
+
+    # copies and pickles are rebuilt through __init__, so each gets its own token
+    # before any item is added (pickle would otherwise append before the token)
+    def __reduce__(self) -> tuple[type, tuple[list[BooleanFunction]]]:
+        return (_UpdateList, (list(self),))
+
+
+def _discarding_compiled(method: Callable) -> Callable:
+    @wraps(method)
+    def mutate(self, *args, **kwargs):
+        invalidate_compiled((self.token,))
+        return method(self, *args, **kwargs)
+    return mutate
+
+
+for _name in ("__setitem__", "__delitem__", "__iadd__", "__imul__", "append", "extend",
+              "insert", "pop", "remove", "clear", "reverse", "sort"):
+    setattr(_UpdateList, _name, _discarding_compiled(getattr(list, _name)))
 
 
 class FeedbackFunction(Serializable):
     fn_list: list[BooleanFunction]
     size: int
-    _compiled: Any
-    _compiled_inplace: Any
+    _compiled: CompiledUpdate | None
 
     def __init__(self, fn_list):
-        #convert update to a list of ANF<int> objects:
+        # convert update to a list of ANF<int> objects:
         self.fn_list = fn_list
         self.size = len(fn_list)
         self._compiled = None
-        self._compiled_inplace = None
+
+    def __setattr__(self,
+        name: str,
+        value: Any
+    ) -> None:
+        # a new fn_list makes everything derived from the old one stale
+        super().__setattr__(name, value)
+        if name == "fn_list":
+            self._invalidate()
+
+    def _invalidate(self) -> None:
+        """Discard everything derived from `fn_list`: the compiled update and the cached properties.
+
+        Called when `fn_list` is replaced or changed, by this class and by
+        `invalidate_compiled` when a node of a compiled update changes. A
+        register clocking this function afterwards asks for `compile()`
+        rather than running the update as it was.
+        """
+        self.__dict__["_compiled"] = None
+        for name in list(self.__dict__):
+            if isinstance(getattr(type(self), name, None), cached_property):
+                del self.__dict__[name]
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
         """Create a copy which shares no mutable state with the original.
@@ -41,9 +96,10 @@ class FeedbackFunction(Serializable):
         Every attribute is deep-copied through the shared `memo`, so anything
         reachable twice -- a node referenced by several bits, or an attribute
         pointing into `fn_list` -- is copied once and stays shared in the copy.
-        The compiled functions are the exception: they are immutable numba
-        dispatchers generated from `fn_list`, which the copy reproduces
-        exactly, so the copy shares them and runs compiled without recompiling.
+        The compiled update is the exception: it is immutable machine code
+        generated from `fn_list`, which the copy reproduces exactly, so the
+        copy shares it and runs compiled without recompiling. Changing the
+        copy's nodes discards it from the copy alone.
 
         :param memo: The `copy.deepcopy` memo, mapping `id` of an original to its copy.
         :type memo: dict[int, Any]
@@ -53,11 +109,21 @@ class FeedbackFunction(Serializable):
         new_obj = object.__new__(type(self))
         memo[id(self)] = new_obj
         for name, value in self.__dict__.items():
-            if name in ('_compiled', '_compiled_inplace'):
+            if name == '_compiled':
                 new_obj.__dict__[name] = value
             else:
                 new_obj.__dict__[name] = deepcopy(value, memo)
+
+        if new_obj.__dict__.get('_compiled') is not None:
+            track_compiled(new_obj, new_obj._compiled, [new_obj.fn_list.token, *new_obj.fn_list])
         return new_obj
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # unpickling: a compiled update arrives compiled again (CompiledUpdate
+        # pickles what it was compiled from), and is tracked like a new one
+        self.__dict__.update(state)
+        if state.get('_compiled') is not None:
+            track_compiled(self, self._compiled, [self.fn_list.token, *self.fn_list])
 
     # copies are always deep: a shallow copy would share fn_list with the original
     def __copy__(self) -> Self:
@@ -68,7 +134,9 @@ class FeedbackFunction(Serializable):
 
     def __getitem__(self, idx): return self.fn_list[idx]
 
-    def __setitem__(self, idx, val): self.fn_list[idx] = val
+    def __setitem__(self, idx, val):
+        self.fn_list[idx] = val
+        self._invalidate()
 
     def __len__(self): return self.size
 
@@ -114,12 +182,8 @@ class FeedbackFunction(Serializable):
         as describing the pre-flip layout.
         """
         new_indices = {i: self.size-1-i for i in range(self.size)}
+        # replacing fn_list discards what was derived from it (`_invalidate`)
         self.fn_list = [f.remap_indices(new_indices) for f in self.fn_list][::-1]
-
-        # derived caches are computed from fn_list, which was just replaced
-        for name in list(self.__dict__):
-            if isinstance(getattr(type(self), name, None), cached_property):
-                del self.__dict__[name]
 
 
     # Storage
@@ -181,13 +245,13 @@ class FeedbackFunction(Serializable):
         to implement JSON serialization for a custom object.
 
         For `FeedbackFunction` specifically, the `fn_list` attribute is stored as a list of ids,
-        each pointing to a previously stored `BooleanFunction`. The `_compiled` and `_compiled_inplace`
-        functions are hard to store (and easy to regenerate with `.compile()`), and so they are
-        simply not stored, and are viewed as an acceptable loss. The rest of the attributes in 
+        each pointing to a previously stored `BooleanFunction`. The compiled update, `_compiled`,
+        is machine code in this process (and easy to regenerate with `.compile()`), and so it is
+        simply not stored, and is viewed as an acceptable loss. The rest of the attributes in 
         `__dict__` are copied with no change. 
 
-        :param node_ids: A dictionary which maps each object to a unique id.
-        :type node_ids: dict[Any, int]
+        :param ids: A dictionary which maps each object to a unique id.
+        :type ids: dict[Any, int]
         :return: A dictionary which represents the JSON data for one object
         :rtype: dict[str, Any]
         """
@@ -196,16 +260,15 @@ class FeedbackFunction(Serializable):
         # fn_list:
         if 'fn_list' in JSON_data:
             JSON_data['fn_list'] = [ids[fn] for fn in self.fn_list]
-                # ignore the compiled version (not serializable)
+
+        # ignore the compiled version (not serializable)
         if '_compiled' in JSON_data:
             del JSON_data['_compiled']
-        if '_compiled_inplace' in JSON_data:
-            del JSON_data['_compiled_inplace']
 
         # cached_property results are stored in __dict__ alongside real
         # attributes, and several are ndarrays or other non-JSON types
-        # (update_matrix, CMPR's matrix caches). They are all derived from
-        # fn_list, so dropping them costs nothing but a recomputation.
+        # (update_matrix, CMPR's matrix caches); they are all derived from
+        # fn_list, so dropping them costs nothing but a recomputation
         for name in list(JSON_data):
             if isinstance(getattr(type(self), name, None), cached_property):
                 del JSON_data[name]
@@ -224,9 +287,9 @@ class FeedbackFunction(Serializable):
         and is decided by the class implementer.
 
         For `FeedbackFunction` specifically, the `fn_list` attribute is stored as a list of ids,
-        each pointing to a previously stored `BooleanFunction`. The `_compiled` and `_compiled_inplace`
-        functions are hard to store (and easy to regenerate with `.compile()`), and so they are
-        simply not stored, and are viewed as an acceptable loss. The rest of the attributes in 
+        each pointing to a previously stored `BooleanFunction`. The compiled update, `_compiled`,
+        is machine code in this process (and easy to regenerate with `.compile()`), and so it is
+        simply not stored, and is viewed as an acceptable loss. The rest of the attributes in 
         `__dict__` are copied with no change. 
 
         :param object_data: A dictionary which contains the fields and data of the
@@ -242,7 +305,7 @@ class FeedbackFunction(Serializable):
         # intantiate new object:
         new_obj = object.__new__(cls)
         for key,value in object_data.items():
-            # Use previously parsed functions for args
+            # use previously parsed functions for args
             if key == 'fn_list':
                 new_obj.fn_list = [parsed_objects[fn_id] for fn_id in value]
 
@@ -255,8 +318,8 @@ class FeedbackFunction(Serializable):
     # text generation
     # TODO: rename to match BF naming
     def write_VHDL(self, filename):
-        #writes a VHDL file
-        #Credit: Anna Hemingway
+        # writes a VHDL file
+        # Credit: Anna Hemingway
 
         # generate the assignments first: each subfunction split out of a bit
         # becomes a signal, and every one of them has to be declared up front
@@ -275,6 +338,7 @@ class FeedbackFunction(Serializable):
                 if node not in overrides:
                     overrides[node] = f'fn_{i}_{j+1}'
 
+        # declare every signal an assignment writes, other than the next state
         subfunction_signals = [
             line.split(" <= ")[0] for line in assignments
             if not line.startswith("next_state(")
@@ -319,6 +383,7 @@ begin
 end run;
 
 """
+
         with open(filename, "w", encoding="utf-8") as f:
             f.write(vhdl_str)
 
@@ -466,7 +531,7 @@ end run;
         The statements read the current state from the array `array_name` and
         write bit i of the next state to `output_name[i]`, highest bit first.
         They use only `^`, `&`, `|` and `1 - x`, so they are valid numba code
-        over integer bits; `compile` is built on this. The two arrays must be
+        over integer bits; `compile` falls back on this. The two arrays must be
         distinct, since bits are written before all of them have been read.
 
         :param output_name: The name of the array the next state is written to.
@@ -504,51 +569,92 @@ end run;
                 subfunction_prefix = f"fn_{i}",
                 overrides = overrides
             )
+
             # a subfunction named here is reused by the bits written after it
             for j, node in enumerate(self.fn_list[i].subfunctions()):
                 if node not in overrides:
                     overrides[node] = f"fn_{i}_{j+1}"
+
         return lines
 
-    def compile(self, optimize: bool = True):
-        """Compile the update with numba, and return the compiled function.
+    def compilation_facts(self) -> list[Fact]:
+        """What this family knows about blocks of its update, for the compiler.
 
-        Two functions are built and stored: `_compiled(state)` returns the next
-        state as a new array, and `_compiled_inplace(state, buffer)` writes it
-        into `buffer`, which is what `FeedbackRegister` clocks with. Both are
-        the statements of `generate_python`, wrapped in a function.
+        Each fact (`FRLab.Compilation.Facts`) describes the next value of a
+        block of bits in a few word operations, such as a shift or a product
+        modulo a polynomial, and gives `compile()` a packed form of the update,
+        which `period()` runs on. A fact is checked against `fn_list` as it is
+        when `compile()` runs, and whatever it does not account for is compiled
+        gate by gate beside it, so a fact describes the family's construction
+        and need not follow later changes to `fn_list`. A family outside the
+        library reports facts by overriding this method.
 
-        :param optimize: Passed to `generate_python`. True (the default)
-            compiles the optimized form of the update when it saves operations:
-            updates with shared or redundant logic then clock faster, and
-            compile faster too, there being less code to compile, while an
-            update the optimizer cannot improve is compiled exactly as written.
-            False always compiles each bit's function as written.
-        :type optimize: bool
-        :return: The compiled `_compiled` function.
-        :rtype: Callable
+        :return: The facts, their blocks disjoint; none by default.
+        :rtype: list[Fact]
         """
-        exec_locals = {}
-        for name, signature, setup, output_name, result in (
-            ("_compiled", "curr_state", "next_state = np.zeros_like(curr_state)", "next_state", "return next_state"),
-            ("_compiled_inplace", "curr_state,output_buffer", "", "output_buffer", "return"),
-        ):
-            lines = self.generate_python(output_name, "curr_state", optimize=optimize)
-            lines = ([setup] if setup else []) + lines + [result]
-            exec_str = f"def {name}({signature}):\n" + "".join(f"    {line}\n" for line in lines)
-            exec(exec_str, globals(), exec_locals)
+        return []
 
-        # u8[:](u8[:])
-        self._compiled = numba.njit()(
-            exec_locals["_compiled"]
+    def compile(self,
+        optimize: bool = True,
+        backend: str = "llvm",
+        opt_level: int | None = None
+    ) -> CompiledUpdate:
+        """Compile the update to machine code, and return the compiled update.
+
+        The result is a `CompiledUpdate`, stored as `_compiled`, which
+        `FeedbackRegister` clocks, runs and finds periods with. Called on a
+        state, a one-dimensional `uint8` array, it returns the next state;
+        called on an array with one state per row, it returns the next state
+        of each row; `out=` writes the result into a given array instead. It
+        can also be passed into a `numba.njit` function and called there the
+        same way.
+
+        Changing the update discards the compiled update: replacing or
+        changing `fn_list`, assigning `fn[i]`, or changing one of its nodes
+        through the node's methods (`add_arguments`, `remove_arguments`, any
+        method called with `in_place=True`) sets `_compiled` back to None, and
+        a register then asks for `compile()` instead of clocking the update as
+        it was. Assigning a node's `args` directly is not seen.
+
+        The update is lowered gate by gate to LLVM IR and compiled for this
+        processor (docs/architecture/compilation/Compilation Design.md).
+        An update holding a node class other than the built-in gates, `VAR`
+        and a 0/1 `CONST` is compiled from `generate_python` with numba
+        instead, as every update was before.
+
+        :param optimize: True (the default) compiles the optimized form of the
+            update when it saves operations (see `generate_python`): updates
+            with shared or redundant logic then clock faster, and compile
+            faster too, while an update the optimizer cannot improve is
+            compiled exactly as written. False always compiles each bit's
+            function as written.
+        :type optimize: bool
+        :param backend: "llvm" (the default), or "numba" to compile the
+            statements of `generate_python` with numba.
+        :type backend: str
+        :param opt_level: LLVM's optimization level, 0 to 3. None (the
+            default) chooses 3, or 0 for an update so large that optimizing it
+            would take longer than it saves; 0 compiles fastest.
+        :type opt_level: int | None
+        :return: The compiled update.
+        :rtype: CompiledUpdate
+        """
+        compiled = compile_update(
+            self.fn_list,
+            lambda: self.generate_python("next_state", "curr_state", optimize=optimize),
+            optimize=optimize,
+            backend=backend,
+            opt_level=opt_level,
+            facts=self.compilation_facts() if backend == "llvm" else (),
         )
 
-        # void(u8[:],u8[:])
-        self._compiled_inplace = numba.njit()(
-            exec_locals["_compiled_inplace"]
-        )
-
-        return self._compiled
+        # changing the list or any node in it now discards the compiled update;
+        # set through __dict__, as assigning fn_list discards it straight away
+        if not isinstance(self.fn_list, _UpdateList):
+            self.__dict__["fn_list"] = _UpdateList(self.fn_list)
+        self._compiled = compiled
+        track_compiled(self, compiled, [self.fn_list.token, *self.fn_list])
+        return compiled
 
     # Function unrolling (possibly remove)
     def iterator(self, n):
@@ -592,6 +698,6 @@ end run;
             anf = BooleanANF.from_BooleanFunction(f)
             if anf.degree() > 1:
                 return False
-            if not allow_affine and frozenset() in anf.terms:
+            if not allow_affine and () in anf:
                 return False
         return True

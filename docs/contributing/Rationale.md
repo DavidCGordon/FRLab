@@ -102,7 +102,7 @@ move, so the copy of `publish.yml` that runs is always one merged into `main`.
 
 **Why is benchmarking a workflow of its own?**
 So that it can start from tags, as Publish does, without being part of
-anything that matters more. A benchmark run takes about 80 minutes. Inside CD it
+anything that matters more. A benchmark run takes about 110 minutes. Inside CD it
 would keep CD busy for its branch that long: CD handles one push per branch at
 a time, and GitHub keeps only one run waiting, so a third merge would cancel
 the second's run, and with it a candidate tag and a branch's cleanup. Inside

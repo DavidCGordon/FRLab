@@ -1,14 +1,16 @@
 # Other libs
+import numpy as np
 
 from FRLab.BooleanLogic import AND, CONST, VAR
 
+from FRLab.Compilation.Facts import Fact, Increment
+
 from FRLab.FeedbackFunctions import CMPR, MPR
 
-from FRLab.Tools.RootCounting.Combinatorics import powerset
 from FRLab.Tools.RootCounting.JordanSet import JordanSet
 
 # Linear Complexity and Monomial estimation
-from FRLab.Tools.RootCounting.MonomialProfile import MonomialProfile, TermSet
+from FRLab.Tools.RootCounting.MonomialProfile import MonomialProfile
 from FRLab.Tools.RootCounting.RootExpression import RootExpression
 
 # Single bit MPR
@@ -61,19 +63,39 @@ class TFunction(CMPR):
         self.fn_list[-1].add_arguments(CONST(True))
         self.induction_order = list(range(self.size-1,-1,-1))
 
+    def compilation_facts(self) -> list[Fact]:
+        """The counter as one addition, bit n-1 its least significant digit; chaining is compiled beside it.
+
+        :return: An `Increment` over the whole state.
+        :rtype: list[Fact]
+        """
+        return [Increment(0, self.size, reversed=True)]
+
     def monomial_profiles(self, force_default: bool = False) -> list[MonomialProfile]:
         mps = []
         for i in range(self.size):
-            mps.append(MonomialProfile([
-                TermSet({i:1 for i in index_set},{i:1 for i in index_set})
-                for index_set in powerset(range(i))
-            ] + [TermSet({i:1},{i:1})]))
+            # one term for every set of the bits below bit i, each a block of
+            # one variable, and one term for bit i alone: row s of the first
+            # 2^i takes the blocks at the 1 bits of s
+            counts = np.full((2**i + 1, i + 1), -1, np.int64)
+            below = (np.arange(2**i)[:, None] >> np.arange(i)[None, :]) & 1
+            counts[:-1, :i][below == 1] = 1
+            counts[-1, i] = 1
+
+            mps.append(MonomialProfile.from_arrays(range(i + 1), [1] * (i + 1), counts))
+
         return mps[::-1]
 
-    def root_expressions(self, locked_list: list[int] | None = None, force_default: bool = False) -> list[RootExpression]:
-        #return super().root_expressions(locked_list, force_default)
+    def root_expressions(self,
+        locked_list: list[int] | None = None,
+        force_default: bool = False
+    ) -> list[RootExpression]:
+        # return super().root_expressions(locked_list, force_default)
         res = []
         for i in range(self.size):
-            roots = JordanSet({},set(range(1,2**i+2)))
+            # every Jordan length from 1 to 2^i + 1; the expression reads a
+            # range without listing it
+            roots = JordanSet({}, range(1, 2**i + 2))
             res.append(RootExpression({():{roots}}))
+
         return res[::-1]

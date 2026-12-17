@@ -104,6 +104,20 @@ output_fn = VAR(0)
 stream = [int(output_fn.eval(reg._state)) for reg in F.run(20, compiled=False)]
 print(stream)
 
+# The same stream from a numba loop (compile M3 and the output first):
+import numba
+
+@numba.njit
+def keystream(reg, f, n):
+    values = np.empty(n, np.uint8)
+    for t, r in enumerate(reg.run(n)):
+        values[t] = f(r)
+    return values
+
+M3.compile()
+F = FeedbackRegister(1, M3)
+print(keystream(F, output_fn.compile(), 20).tolist() == stream)   # True; F lands at t=20
+
 # Collecting states:
 F = FeedbackRegister(1, M3)
 states = [reg._state.copy() for reg in F.run(10, compiled=False)]
@@ -122,6 +136,16 @@ g = AND(VAR(3), VAR(4))
 # Replace VAR(0) → g, VAR(1) → VAR(1), VAR(2) → VAR(2)
 composed = f.compose([g, VAR(1), VAR(2)])   # input_map[i] replaces VAR(i)
 print(composed.dense_str())
+```
+
+### BooleanANF.compose() — the same on polynomials
+
+```python
+from FRLab.BooleanLogic import BooleanANF
+p = BooleanANF.from_BooleanFunction(f)
+images = [BooleanANF.from_BooleanFunction(x) for x in (g, VAR(1), VAR(2))]
+print(p.compose(images) == BooleanANF.from_BooleanFunction(composed))   # True
+# p.compose(update), update the ANFs of fn.fn_list, clocks an equation one step
 ```
 
 ### BooleanFunction.eval_ANF() — symbolic substitution
@@ -290,7 +314,7 @@ print("round-trip identical:", C.dense_str() == C2.dense_str())
 - **State is mutable and shared** — `reg._state` in a `run()` loop points to the register's live array. It is overwritten each cycle. Use `reg._state.copy()` to persist a snapshot.
 - **`run(n)` convention** — yields n states (t=0 through t=n-1). Register is at t=n after the loop. Two successive `run(a)` + `run(b)` calls cover t=0 to t=a+b-1 without overlap.
 - **`seed()` with ndarray** — stores the reference without copying. Pass a copy (`arr.copy()`) if the array might change.
-- **`eval()` returns `np.uint8`** — use `int(val)` when printing or comparing if you want clean output.
+- **`eval()`, `reg[i]` and `for bit in reg` give Python ints**, not `np.uint8`: sums do not wrap at 256, and `reg[0] - reg[1]` can be negative.
 - **`SymbolicEqGenerator(fn, output_fn, limit)` yields `limit+1` equations** — t=0 through t=limit inclusive.
 - **`translate_ANF=True`** in `insert_equation` — always keep this unless you know the equation is already in ANF form.
 - **ANF display quirk** — single-variable monomials display as `AND(VAR(i))` (one-arg AND = identity). This is correct.
